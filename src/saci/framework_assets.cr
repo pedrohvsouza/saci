@@ -1,0 +1,75 @@
+require "digest/sha256"
+
+module Saci
+  # JavaScript that ships inside the framework (Turbo Drive, the Stimulus
+  # loader), served by Saci itself so apps never copy vendored files:
+  #
+  # ```text
+  # /saci/turbo_drive-<sha256>.js
+  # /saci/stimulus-<sha256>.js
+  # ```
+  #
+  # `turbo_drive_tags` / `stimulus_tags` reference these URLs instead of
+  # inlining the scripts, so the browser downloads them once and caches
+  # them (`Cache-Control: public, max-age=31536000, immutable`; the digest
+  # changes whenever the vendored source does). Being same-origin files,
+  # they also run under the default `default-src 'self'` policy without a
+  # nonce, which keeps pages free of per-request values and so compatible
+  # with ETag/304 caching.
+  #
+  # `Middleware::FrameworkAssets` (installed by default) answers these
+  # paths from memory. A request for an older digest (a page rendered by
+  # the previous deploy) gets the current file with `Cache-Control:
+  # no-cache`, so it works without being pinned in caches.
+  module FrameworkAssets
+    PREFIX        = "/saci/"
+    CONTENT_TYPE  = "text/javascript; charset=utf-8"
+    CACHE_CONTROL = "public, max-age=31536000, immutable"
+    PATH_RE       = /\A([a-z_]+)-([0-9a-f]{64})\.js\z/
+
+    # One served file. The digest is the SHA-256 of `body`.
+    class Asset
+      getter name : String
+      getter body : String
+      getter digest : String
+      getter path : String
+      getter etag : String
+
+      def initialize(@name : String, @body : String)
+        @digest = Digest::SHA256.hexdigest(@body)
+        @path = "#{PREFIX}#{@name}-#{@digest}.js"
+        @etag = %("#{@digest}")
+      end
+    end
+
+    TURBO_DRIVE = Asset.new("turbo_drive", TurboDrive::JS)
+    STIMULUS    = Asset.new("stimulus", Stimulus::JS)
+
+    def self.turbo_drive : Asset
+      TURBO_DRIVE
+    end
+
+    def self.stimulus : Asset
+      STIMULUS
+    end
+
+    def self.all : Array(Asset)
+      [TURBO_DRIVE, STIMULUS]
+    end
+
+    def self.[]?(name : String) : Asset?
+      all.find { |asset| asset.name == name }
+    end
+
+    # `{asset, current}` for a request path under `PREFIX`, where `current`
+    # is false for a digest that does not match the file being served.
+    def self.match(path : String) : {Asset, Bool}?
+      return nil unless path.starts_with?(PREFIX)
+      m = PATH_RE.match(path[PREFIX.size..])
+      return nil unless m
+      asset = self[m[1]]?
+      return nil unless asset
+      {asset, m[2] == asset.digest}
+    end
+  end
+end

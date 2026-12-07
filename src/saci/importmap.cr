@@ -197,15 +197,23 @@ module Saci
     end
 
     # `<script type="importmap">` plus optional modulepreload links. JSON is
-    # escaped for inline use; preload hrefs are HTML-escaped.
-    def self.importmap_tags(manifest : Manifest = default, preload : Bool = true) : String
+    # escaped for inline use; preload hrefs are HTML-escaped. An import map
+    # is an inline script as far as CSP goes, so a policy without
+    # `'unsafe-inline'` needs `script-src 'self' 'nonce'` and `nonce:` (the
+    # controller helper passes the request's nonce when the policy uses
+    # one); the preload links carry it too, as in Rails.
+    def self.importmap_tags(manifest : Manifest = default, preload : Bool = true, *, nonce : String? = nil) : String
       String.build do |io|
-        io << %(<script type="importmap">)
+        io << %(<script type="importmap")
+        Saci.nonce_attribute(io, nonce)
+        io << '>'
         io << escape_json_for_script(manifest.to_json)
         io << %(</script>)
         if preload
           manifest.preloads.each do |entry|
-            io << %(\n<link rel="modulepreload" href=") << HTML.escape(resolve(entry)) << %(">)
+            io << %(\n<link rel="modulepreload" href=") << HTML.escape(resolve(entry)) << '"'
+            Saci.nonce_attribute(io, nonce)
+            io << '>'
           end
         end
       end

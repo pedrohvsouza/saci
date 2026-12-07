@@ -25,10 +25,11 @@ not supported.
   `method_missing` or `eval`. Controller dispatch, job lookup, mailbox
   routing, polymorphic associations and named routes are generated at
   compile time by macros and `inherited` hooks. As a result:
-  - Any public method on a controller that takes no arguments is an
-    action. Make helpers private or give them parameters.
-  - Avoid public zero-argument methods that take a block, and public
-    zero-argument class methods, in controllers.
+  - Any public method on a controller that takes no arguments and no
+    block is an action. Make helpers private or give them parameters.
+    Methods that take a block (such as a named `around_action`
+    filter) are never actions.
+  - Avoid public zero-argument class methods in controllers.
   - Dynamic finders are declared explicitly: `define_finders :email`.
 - **Static types.** Model columns carry types
   (`column title : String`) and every attribute is nilable. Job

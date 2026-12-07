@@ -835,8 +835,7 @@ module Saci
       prefix = normalize_prefix(path)
       name_prefix = name_as ? name_as.to_s : (last_segment(path).presence || "")
       router.routes.each do |route|
-        new_pattern = (prefix + route.pattern).gsub(/\/+/, "/")
-        new_pattern = "/" if new_pattern.empty?
+        new_pattern = Router.join_path(prefix, route.pattern)
         regex, names = self.class.compile(new_pattern)
         mounted_router = router
         handler = Handler.new do |ctx, params|
@@ -852,7 +851,7 @@ module Saci
       end
       router.named_routes.each do |name, named|
         helper = prefix_name(name_prefix, name)
-        @named_routes[helper] = NamedRoute.new(helper, (prefix + named.pattern).gsub(/\/+/, "/"),
+        @named_routes[helper] = NamedRoute.new(helper, Router.join_path(prefix, named.pattern),
           named.http_methods, named.controller, named.action, named.defaults, named.direct)
       end
       router.direct_routes.each do |name, named|
@@ -861,7 +860,7 @@ module Saci
           named.action, named.defaults, named.direct, named.direct_required)
       end
       router.ws_routes.each do |regex, names, pattern, handler|
-        new_pattern = (prefix + pattern).gsub(/\/+/, "/")
+        new_pattern = Router.join_path(prefix, pattern)
         new_regex, new_names = self.class.compile(new_pattern)
         @ws_routes << {new_regex, new_names, new_pattern, handler}
       end
@@ -1555,10 +1554,27 @@ module Saci
     end
 
     private def normalize_pattern(pattern : String) : String
-      full = current_prefix + pattern
+      Router.join_path(current_prefix, pattern)
+    end
+
+    # Joins a scope/namespace/mount prefix and a route path. As in Rails,
+    # `"/"` (or `""`) inside a scope is the scope's own path: `get "/"`
+    # under `scope(":locale")` registers `/:locale`, not `/:locale/`, and
+    # `root` inside `namespace :admin` is `/admin`. A top-level `"/"`
+    # stays `/`. Requests are matched exactly, so `/pt/` does not match
+    # `/:locale` (no route matches a trailing slash it does not declare).
+    # A relative path gets its separator (`"posts"` under `/admin` is
+    # `/admin/posts`); one starting with `(` or `.` attaches directly, so
+    # `"(/:page)"` and `".:format"` still extend the prefix.
+    def self.join_path(prefix : String, pattern : String) : String
+      first = pattern[0]?
+      separator = first && (first.alphanumeric? || first.in?(':', '*', '_', '-', '~')) ? "/" : ""
+      full = prefix + separator + pattern
       full = "/" + full unless full.starts_with?("/")
       full = full.gsub(/\/+/, "/")
-      full = "/" if full.empty?
+      if full.size > 1 && full.ends_with?('/') && !prefix.empty? && pattern.strip('/').empty?
+        full = full.rchop
+      end
       full
     end
 

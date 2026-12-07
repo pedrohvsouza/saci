@@ -147,24 +147,26 @@ module Saci
                      [file.not_nil!]
                    end
 
+        source = initializers_run_source(selected)
+        puts "Running #{selected.size} initializer#{selected.size == 1 ? "" : "s"} in app context..."
+        Inspect::Runner.exec_source("initializers", source, [] of String, [] of String)
+      end
+
+      def self.initializers_run_source(selected : Array(String)) : String
         name = Util.shard_name(Dir.current)
-        source = String.build do |io|
+        String.build do |io|
           io << Inspect::Runner.framework_require_line << "\n"
           io << "require \"file_utils\"\n"
           io << Inspect::Runner.driver_require_line(name)
           io << "require \"../config/environments/*\"\n" if Dir.exists?("config/environments")
           io << Util.app_requires("../src", ["models", "controllers", "channels", "jobs", "mailers"])
-          io << "\nFileUtils.mkdir_p(\"db\")\n"
-          io << "env_name = ENV.fetch(\"APP_ENV\", \"development\")\n"
-          io << Inspect::Runner.db_url_line(Inspect::Runner.db_default(name))
-          io << "Saci::Record.connect(db_url)\n"
+          io << "\nenv_name = ENV.fetch(\"APP_ENV\", \"development\")\n"
+          io << Inspect::Runner.connect_app_line(Inspect::Runner.db_default(name))
           io << "Saci::I18n.reload!\n"
           selected.each do |path|
             io << "require \"#{Inspect::Runner.relative_from_tmp(path)}\"\n"
           end
         end
-        puts "Running #{selected.size} initializer#{selected.size == 1 ? "" : "s"} in app context..."
-        Inspect::Runner.exec_source("initializers", source, [] of String, [] of String)
       end
 
       def self.initializer_files : Array(String)

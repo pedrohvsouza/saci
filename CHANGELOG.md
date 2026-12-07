@@ -2,6 +2,78 @@
 
 ## Unreleased
 
+- **Turbo Drive and Stimulus run under the default CSP, as cached files.**
+  `turbo_drive_tags` and `stimulus_tags` no longer inline the vendored
+  scripts (about 700 lines) into every page: Saci serves them as
+  fingerprinted same-origin files, `/saci/turbo_drive-<sha256>.js` and
+  `/saci/stimulus-<sha256>.js`, through the new
+  `Saci::Middleware::FrameworkAssets` (in the default stack, after
+  `Compression`) with `Cache-Control: public, max-age=31536000,
+  immutable`, an `ETag` and `304`s. An outdated digest gets the current
+  file with `no-cache`. Being `'self'` scripts, they now run under the
+  `default-src 'self'` policy `saci new` generates (the inline scripts
+  were blocked, so Turbo and Stimulus did nothing in a fresh app) and add
+  no per-request value to pages, so ETag/304 caching still works. The
+  Stimulus module manifest moves to a `<script type="application/json"
+  data-stimulus-modules>` data block the loader reads
+  (`window.__SACI_STIMULUS_MODULES__` still works). `inline: true` keeps
+  the old inline output.
+- **CSP nonces on framework script tags.** `turbo_drive_tags`,
+  `stimulus_tags`, `importmap_tags` / `javascript_importmap_tags` and
+  `pwa_tags` take `nonce:` at the `Views`/module level (default none). The
+  controller helpers pass the request's nonce when the response's CSP
+  (enforced or report-only) uses `'nonce'`, via the new
+  `SecureHeaders.policy_nonce(response)`, and none otherwise, so pages
+  stay byte-identical across requests unless the policy asks for nonces.
+  The import map's `modulepreload` links carry it too, as in Rails. Turbo
+  Drive gives re-run inline `<body>` scripts the nonce from `<meta
+  name="csp-nonce">` (`csp_meta_tag`) after a page swap. The development
+  CSP check no longer mistakes `<script`/`style=` text inside inline
+  JavaScript for markup.
+- **`Saci::Job::Db.start_worker`.** The `:db` queue adapter has a
+  built-in polling worker: one fiber claims due jobs into the free
+  `concurrency` slots (`queues:` selects queues, default the configured
+  ones), waits `poll_interval` (default 1s) when there is nothing to
+  claim, wakes early for in-process enqueues and finished jobs,
+  heartbeats every `heartbeat_interval` and prunes stale supervision rows
+  at start. It registers a `Saci.on_shutdown` hook, so
+  `listen_gracefully` stops it once requests have drained, giving running
+  jobs up to `shutdown_timeout` (30s) before removing the process row.
+  `stop_worker`, `worker`, `worker_running?` and `running_jobs` go with
+  it. It is started explicitly, never by setting the adapter; `saci new`
+  boot files start it when `Saci::Job.queue_adapter == :db` (and not for
+  `saci routes --boot`). New process-wide shutdown hooks:
+  `Saci.on_shutdown { ... }` /
+  `Deploy::GracefulShutdown.on_shutdown`, run by every graceful shutdown
+  after its own hooks.
+- **`get "/"` inside a scope is the scope's path.**
+  `r.scope(":locale") { |s| s.get "/", HomeController, :index }` now
+  registers `/:locale` (it was `/:locale/`, so `/pt` was a 404), and
+  `root` inside `namespace :admin` is `/admin` (was `/admin/`), as in
+  Rails. `mount` joins prefixes the same way (an engine's root is
+  `/blog`), relative paths get their separator (`get "posts"` under
+  `/admin` is `/admin/posts`, it was `/adminposts`), and `saci routes`
+  shows the same paths. A top-level `"/"` stays `/`. Requests still match
+  exactly: `/pt/` does not match `/:locale`. New `Router.join_path`.
+- **Named `around_action` filters may be public.** A block-taking method
+  (`def with_locale(&)`, or any method that `yield`s) is no longer
+  treated as a zero-argument action, so `around_action :with_locale` with
+  a public `with_locale(&)` compiles (it failed with "is expected to be
+  invoked with a block") in the defining controller, its subclasses and
+  with `skip_around_action`.
+- **CLI runners use the app's databases.** `saci runner`, `console`,
+  `task`, `initializers`, `db:seed` and `db:seed:replant` connect through
+  the new `Saci::Record.connect_app(env, default_url)`: a block
+  registered with `Saci::Record.connect_with { |env| ... }` (from an
+  initializer, for apps that connect through their own code), else
+  `config/database.yml`, `DATABASE_URL`, then the `db/<app>_<env>.db`
+  default. Without a block the connection opens on the first database
+  lookup, so a seed file that connects by itself no longer creates an
+  empty default database (and the runners no longer create `db/` up
+  front). Like `runner`, `task` now loads `config/initializers/*` and
+  `db:seed:replant` loads `config/environments/*` and
+  `config/initializers/*`.
+
 - **Per-database `db:version`, `db:migrate:status` and `db:schema:dump`.**
   They take `--database=NAME` (or `--database NAME`) like `db:migrate` /
   `db:rollback`, and each database is read against its own migrations:

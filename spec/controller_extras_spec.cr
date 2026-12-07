@@ -63,6 +63,42 @@ class SpecExtrasAroundChildController < SpecExtrasAroundController
   skip_around_action :extras_outer
 end
 
+# Named around filters declared *public* with a block (the Rails idiom):
+# the dispatcher must not treat them as zero-argument actions.
+class SpecExtrasPublicAroundController < Saci::Controller
+  include SpecExtrasEvents
+
+  around_action :with_locale
+  around_action :with_tag
+
+  def index
+    extras_event("action:#{Saci::I18n.locale}")
+    render json: {ok: true}
+  end
+
+  def with_locale(&) : Nil
+    Saci::I18n.with_locale("pt") { yield }
+  end
+
+  # `yield` without a declared block parameter.
+  def with_tag(&)
+    extras_event("tag-pre")
+    yield
+    extras_event("tag-post")
+  end
+end
+
+class SpecExtrasPublicAroundChildController < SpecExtrasPublicAroundController
+  def show
+    extras_event("show:#{Saci::I18n.locale}")
+    render json: {ok: true}
+  end
+end
+
+class SpecExtrasPublicAroundSkipController < SpecExtrasPublicAroundController
+  skip_around_action :with_locale, only: [:index]
+end
+
 class SpecExtrasAroundBlockController < Saci::Controller
   include SpecExtrasEvents
 
@@ -502,6 +538,10 @@ def spec_extras_router : Saci::Router
     r.get "/around", SpecExtrasAroundController, :index
     r.get "/around/boom", SpecExtrasAroundController, :boom
     r.get "/around-child", SpecExtrasAroundChildController, :index
+    r.get "/public-around", SpecExtrasPublicAroundController, :index
+    r.get "/public-around/child", SpecExtrasPublicAroundChildController, :index
+    r.get "/public-around/child/show", SpecExtrasPublicAroundChildController, :show
+    r.get "/public-around/skip", SpecExtrasPublicAroundSkipController, :index
     r.get "/around-block", SpecExtrasAroundBlockController, :index
     r.get "/around-block/boom", SpecExtrasAroundBlockController, :boom
     r.get "/around-block/other", SpecExtrasAroundBlockController, :other
@@ -606,6 +646,33 @@ describe "controller extras (integration)" do
     resp = session.not_nil!.get("/around-child")
     resp.status_code.should eq(200)
     events(resp).should eq("before;inner-pre;action;inner-post;after;")
+  end
+
+  it "runs a public named around_action that takes a block" do
+    resp = session.not_nil!.get("/public-around")
+    resp.status_code.should eq(200)
+    events(resp).should eq("tag-pre;action:pt;tag-post;")
+    Saci::I18n.locale.should_not eq("pt")
+  end
+
+  it "inherits public block-taking around filters" do
+    resp = session.not_nil!.get("/public-around/child")
+    events(resp).should eq("tag-pre;action:pt;tag-post;")
+    resp = session.not_nil!.get("/public-around/child/show")
+    events(resp).should eq("tag-pre;show:pt;tag-post;")
+  end
+
+  it "skips an inherited public block-taking around filter" do
+    resp = session.not_nil!.get("/public-around/skip")
+    resp.status_code.should eq(200)
+    events(resp).should eq("tag-pre;action:#{Saci::I18n.default_locale};tag-post;")
+  end
+
+  it "never dispatches block-taking methods as actions" do
+    ctx = HTTP::Server::Context.new(HTTP::Request.new("GET", "/"), HTTP::Server::Response.new(IO::Memory.new))
+    controller = SpecExtrasPublicAroundChildController.new(ctx, Saci::Params.new, :with_locale)
+    expect_raises(Saci::ActionNotFound) { controller.call_action(:with_locale) }
+    expect_raises(Saci::ActionNotFound) { controller.call_action(:with_tag) }
   end
 
   it "supports around_action blocks with only:" do

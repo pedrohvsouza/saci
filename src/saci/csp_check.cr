@@ -68,6 +68,9 @@ module Saci
     def self.csp_violations(policy : String, html : String, host : String? = nil) : Array(String)
       directives = parse_csp(policy)
       problems = [] of String
+      # Script bodies are code, not markup: "<script" or "style=" inside
+      # inline JavaScript (comments, strings) must not count as tags.
+      html = strip_script_bodies(html)
 
       if sources = csp_directive(directives, "style-src-elem", "style-src", "default-src")
         html.scan(STYLE_ELEMENT_RE) do |match|
@@ -142,6 +145,29 @@ module Saci
       end
 
       problems.uniq
+    end
+
+    SCRIPT_CLOSE_RE = /<\/script\s*>/i
+
+    # *html* with the content of every `<script>` element removed (tags
+    # kept), so the scans above only see real markup.
+    def self.strip_script_bodies(html : String) : String
+      return html unless html.matches?(SCRIPT_ELEMENT_RE)
+      String.build do |io|
+        pos = 0
+        while (m = SCRIPT_ELEMENT_RE.match(html, pos))
+          open_end = m.end(0)
+          io << html[pos...open_end]
+          close = SCRIPT_CLOSE_RE.match(html, open_end)
+          unless close
+            pos = html.size
+            break
+          end
+          io << close[0]
+          pos = close.end(0)
+        end
+        io << html[pos..] if pos < html.size
+      end
     end
 
     # `"default-src 'self'; style-src 'self' https:"` -> directive => sources.

@@ -15,7 +15,8 @@
  * and non-HTML responses are never intercepted.
  *
  * Inline <script> elements inside the new <body> are re-created so they run
- * after a swap. There is no prefetch cache and no morphing: the entire body
+ * after a swap, carrying the nonce from `<meta name="csp-nonce">` (the
+ * current page's, which its Content-Security-Policy accepts) when present. There is no prefetch cache and no morphing: the entire body
  * is replaced, which is the documented G70 subset.
  */
 (function () {
@@ -104,14 +105,21 @@
       });
   }
 
+  function cspNonce() {
+    var meta = document.querySelector('meta[name="csp-nonce"]');
+    return meta ? meta.getAttribute("content") : null;
+  }
+
   function activateScripts(root) {
     var scripts = root.querySelectorAll("script");
+    var nonce = cspNonce();
     for (var i = 0; i < scripts.length; i++) {
       var oldScript = scripts[i];
       var script = document.createElement("script");
       for (var j = 0; j < oldScript.attributes.length; j++) {
         script.setAttribute(oldScript.attributes[j].name, oldScript.attributes[j].value);
       }
+      if (nonce) script.nonce = nonce;
       script.textContent = oldScript.textContent;
       oldScript.replaceWith(script);
     }

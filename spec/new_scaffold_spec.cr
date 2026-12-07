@@ -216,9 +216,20 @@ describe "saci new scaffold" do
       csp.should contain(%("default-src 'self'"))
       csp.should contain("https://fonts.googleapis.com")
       csp.should contain("csp_nonce")
+      csp.should contain("turbo_drive_tags")
       proxies = read_file(dir, "config", "initializers", "trusted_proxies.cr")
       proxies.should contain("config.trusted_proxies = Saci::Middleware::RemoteIp::PRIVATE_NETWORKS.dup")
       proxies.should contain("forward_headers: true")
+    end
+  end
+
+  it "starts the :db job worker from the boot file" do
+    with_new_app("newworker") do |dir|
+      boot = read_file(dir, "src", "newworker.cr")
+      boot.should contain("if Saci::Job.queue_adapter == :db")
+      boot.should contain("Saci::Job::Db.start_worker(poll_interval: 1.second)")
+      boot.index!("start_worker").should be < boot.index!("listen_gracefully")
+      read_file(dir, "config", "queue.yml").should contain("Saci::Job::Db.start_worker")
     end
   end
 

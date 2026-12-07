@@ -6,6 +6,7 @@ require "./importmap"
 require "./turbo_drive"
 require "./stimulus"
 require "./pwa"
+require "./framework_assets"
 
 module Saci
   # Additional Turbo tag helpers (G73). `turbo_frame_tag` already lives on
@@ -63,21 +64,25 @@ module Saci
     end
 
     # Import map + modulepreload links (see `Saci::Importmap`).
-    def self.importmap_tags(manifest : Importmap::Manifest = Importmap.default, preload : Bool = true) : String
-      Importmap.importmap_tags(manifest, preload: preload)
+    def self.importmap_tags(manifest : Importmap::Manifest = Importmap.default, preload : Bool = true, *, nonce : String? = nil) : String
+      Importmap.importmap_tags(manifest, preload: preload, nonce: nonce)
     end
 
     # Rails-compatible alias for `importmap_tags`.
-    def self.javascript_importmap_tags(manifest : Importmap::Manifest = Importmap.default, preload : Bool = true) : String
-      Importmap.importmap_tags(manifest, preload: preload)
+    def self.javascript_importmap_tags(manifest : Importmap::Manifest = Importmap.default, preload : Bool = true, *, nonce : String? = nil) : String
+      Importmap.importmap_tags(manifest, preload: preload, nonce: nonce)
     end
 
-    def self.turbo_drive_tags(enabled : Bool? = nil) : String
-      TurboDrive.turbo_drive_tags(enabled)
+    # External `/saci/turbo_drive-<sha256>.js` by default; see
+    # `Saci::TurboDrive` for `nonce:` and `inline:`.
+    def self.turbo_drive_tags(enabled : Bool? = nil, *, nonce : String? = nil, inline : Bool = false) : String
+      TurboDrive.turbo_drive_tags(enabled, nonce: nonce, inline: inline)
     end
 
-    def self.stimulus_tags(manifest : Stimulus::Manifest = Stimulus.manifest) : String
-      Stimulus.stimulus_tags(manifest)
+    # External `/saci/stimulus-<sha256>.js` by default; see
+    # `Saci::Stimulus` for `nonce:` and `inline:`.
+    def self.stimulus_tags(manifest : Stimulus::Manifest = Stimulus.manifest, *, nonce : String? = nil, inline : Bool = false) : String
+      Stimulus.stimulus_tags(manifest, nonce: nonce, inline: inline)
     end
 
     def self.pwa_tags(manifest_path : String = "/manifest.json",
@@ -85,14 +90,16 @@ module Saci
                       theme_color : String? = nil,
                       icon : String? = nil,
                       scope : String = "/",
-                      register : Bool = true) : String
+                      register : Bool = true,
+                      nonce : String? = nil) : String
       PWA.pwa_tags(
         manifest_path: manifest_path,
         service_worker: service_worker,
         theme_color: theme_color,
         icon: icon,
         scope: scope,
-        register: register
+        register: register,
+        nonce: nonce
       )
     end
 
@@ -104,21 +111,26 @@ module Saci
   # Controller wrappers so ECR templates can call the helpers directly. The
   # existing `turbo_frame_tag` lives in turbo.cr and is intentionally not
   # redefined here.
+  #
+  # Script tags get this request's CSP nonce when the response's policy
+  # uses one (`'nonce'` in `script-src`, see `SecureHeaders.policy_nonce`)
+  # and none otherwise: a nonce nothing checks would only put a
+  # per-request value into every page, defeating ETag/304 caching.
   class Controller
     def importmap_tags(manifest : Importmap::Manifest = Importmap.default, preload : Bool = true) : String
-      Views.importmap_tags(manifest, preload)
+      Views.importmap_tags(manifest, preload, nonce: SecureHeaders.policy_nonce(response))
     end
 
     def javascript_importmap_tags(manifest : Importmap::Manifest = Importmap.default, preload : Bool = true) : String
-      Views.importmap_tags(manifest, preload)
+      importmap_tags(manifest, preload)
     end
 
-    def turbo_drive_tags(enabled : Bool? = nil) : String
-      Views.turbo_drive_tags(enabled)
+    def turbo_drive_tags(enabled : Bool? = nil, *, inline : Bool = false) : String
+      Views.turbo_drive_tags(enabled, nonce: SecureHeaders.policy_nonce(response), inline: inline)
     end
 
-    def stimulus_tags(manifest : Stimulus::Manifest = Stimulus.manifest) : String
-      Views.stimulus_tags(manifest)
+    def stimulus_tags(manifest : Stimulus::Manifest = Stimulus.manifest, *, inline : Bool = false) : String
+      Views.stimulus_tags(manifest, nonce: SecureHeaders.policy_nonce(response), inline: inline)
     end
 
     def pwa_tags(manifest_path : String = "/manifest.json",
@@ -133,7 +145,8 @@ module Saci
         theme_color: theme_color,
         icon: icon,
         scope: scope,
-        register: register
+        register: register,
+        nonce: SecureHeaders.policy_nonce(response)
       )
     end
 

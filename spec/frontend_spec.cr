@@ -153,8 +153,11 @@ describe "Saci::TurboDrive" do
       Saci.config.turbo_drive = true
       tags = Saci::TurboDrive.turbo_drive_tags
       tags.should contain(%(<meta name="turbo-drive" content="enabled">))
-      tags.should contain(%(<script type="module" data-turbo-drive>))
-      tags.should contain("SaciTurboDrive")
+      tags.should contain(%(<script type="module" src="#{Saci::FrameworkAssets.turbo_drive.path}" data-turbo-drive></script>))
+      tags.should_not contain("SaciTurboDrive")
+      inline = Saci::TurboDrive.turbo_drive_tags(inline: true)
+      inline.should contain(%(<script type="module" data-turbo-drive>))
+      inline.should contain("SaciTurboDrive")
       Saci.turbo_drive?.should be_true
     ensure
       Saci.config.turbo_drive = previous
@@ -185,8 +188,14 @@ describe "Saci::Stimulus" do
     manifest.to_h["world"].should eq("controllers/world_controller")
     tags = Saci::Stimulus.stimulus_tags(manifest)
     tags.should contain(%(<meta name="stimulus-controllers" content="hello world">))
-    tags.should contain(%(window.__SACI_STIMULUS_MODULES__ = {"hello":"controllers/hello_controller","world":"controllers/world_controller"};))
-    tags.should contain(%(<script type="module" data-stimulus>))
+    tags.should contain(%(<script type="application/json" data-stimulus-modules>{"hello":"controllers/hello_controller","world":"controllers/world_controller"}</script>))
+    tags.should contain(%(<script type="module" src="#{Saci::FrameworkAssets.stimulus.path}" data-stimulus></script>))
+    # The manifest data block precedes the loader that reads it.
+    tags.index!("data-stimulus-modules").should be < tags.index!("data-stimulus>")
+    inline = Saci::Stimulus.stimulus_tags(manifest, inline: true)
+    inline.should contain(%(window.__SACI_STIMULUS_MODULES__ = {"hello":"controllers/hello_controller","world":"controllers/world_controller"};))
+    inline.should contain(%(<script type="module" data-stimulus>))
+    inline.should contain("SaciStimulus")
   end
 
   it "vendors data-controller, data-action, targets and values support" do
@@ -303,7 +312,7 @@ describe "frontend tag helpers" do
       response = app.get("/frontend")
       response.status_code.should eq(200)
       response.body.should contain(%(<script type="importmap">))
-      response.body.should contain(%(<script type="module" data-turbo-drive>))
+      response.body.should contain(%(<script type="module" src="#{Saci::FrameworkAssets.turbo_drive.path}" data-turbo-drive></script>))
       response.body.should contain(%(data-stimulus))
       response.body.should contain(%(<link rel="manifest" href="/manifest.json">))
       response.body.should contain(%(<turbo-cable-stream-source channel="Saci::Turbo::StreamsChannel" stream="room:1">))

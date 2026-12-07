@@ -395,24 +395,26 @@ module Saci
         check_production_guard!(ctx[:env], opts[:force])
         seed_path = Inspect::Seed.resolve
         raise Error.new("No db/seed.cr (or db/seeds.cr) found. Create one first.") unless seed_path
-        name = ctx[:name]
-        default_url = New.db_url_default(name, ctx[:kind], "\#{env_name}")
-        source = String.build do |io|
+        source = seed_replant_source(seed_path, ctx[:kind], ctx[:name])
+        run_generated("db:seed:replant", source, ["--all"].select { |_| opts[:all] }, opts[:flags])
+      end
+
+      def self.seed_replant_source(seed_path : String, kind : String, name : String = Util.shard_name(Dir.current)) : String
+        String.build do |io|
           io << Inspect::Runner.framework_require_line << "\n"
           io << "require \"file_utils\"\n"
           io << Inspect::Runner.driver_require_line(name)
+          io << "require \"../config/environments/*\"\n" if Dir.exists?("config/environments")
+          io << Inspect::Runner.initializers_require_line
           io << Util.models_require("../src") if Dir.exists?("src/models")
           io << Util.internal_require("db_tasks") << "\n"
-          io << "\nFileUtils.mkdir_p(\"db\")\n"
-          io << "env_name = ENV.fetch(\"APP_ENV\", \"development\")\n"
-          io << Inspect::Runner.db_url_line(default_url)
-          io << "Saci::Record.connect(db_url)\n"
+          io << "\nenv_name = ENV.fetch(\"APP_ENV\", \"development\")\n"
+          io << Inspect::Runner.connect_app_line(New.db_url_default(name, kind, "\#{env_name}"))
           io << "Saci::DBTasks.register_named_databases!\n"
           io << "count = Saci::DBTasks.clean_databases!(ARGV.includes?(\"--all\"))\n"
           io << "puts \"Truncated \#{count} table(s).\"\n"
-          io << "require \"#{Inspect::Runner.relative_from_tmp(seed_path.not_nil!)}\"\n"
+          io << "require \"#{Inspect::Runner.relative_from_tmp(seed_path)}\"\n"
         end
-        run_generated("db:seed:replant", source, ["--all"].select { |_| opts[:all] }, opts[:flags])
       end
 
       def self.create(args : Array(String)) : Int32

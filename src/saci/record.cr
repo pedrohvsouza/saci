@@ -14,6 +14,7 @@ require "./record/fts"
 require "./record/clean"
 require "./record/secure_token"
 require "./record/encryption"
+require "./record/app_connection"
 
 module Saci
   # ActiveRecord-equivalent ORM (crystal-db: SQLite, PostgreSQL, MySQL).
@@ -263,18 +264,21 @@ module Saci
       adapter = adapter_for_url(url) # fail fast on unknown schemes
       db = DB.open(url)
       apply_sqlite_tuning(db, url) if adapter == :sqlite
+      cancel_pending_app_connection if name == "primary"
       @@databases_mutex.synchronize { @@databases[name] = db }
       @@database_urls_mutex.synchronize { @@database_urls[name] = url }
       db
     end
 
     def self.database(name : String) : DB::Database
+      open_pending_app_connection
       @@databases_mutex.synchronize do
         @@databases[name]? || raise "Unknown database #{name.inspect} (known: #{@@databases.keys.inspect}). Register it with Saci::Record.establish_connection."
       end
     end
 
     def self.configuration_names : Array(String)
+      open_pending_app_connection
       @@databases_mutex.synchronize { @@databases.keys }
     end
 
@@ -292,6 +296,7 @@ module Saci
     end
 
     def self.connection=(db : DB::Database) : Nil
+      cancel_pending_app_connection
       @@connection = db
       if adapter_for_name("primary") == :sqlite
         apply_sqlite_tuning(db, @@database_urls_mutex.synchronize { @@database_urls["primary"]? })
@@ -304,6 +309,7 @@ module Saci
     # connection/transaction may be active (tuning would deadlock on the
     # pool mutex in that situation).
     def self.assign_primary(db : DB::Database) : Nil
+      cancel_pending_app_connection
       @@connection = db
       @@databases_mutex.synchronize { @@databases["primary"] = db }
     end

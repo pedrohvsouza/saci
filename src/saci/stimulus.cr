@@ -1,5 +1,6 @@
 require "json"
 require "html"
+require "./framework_assets"
 
 module Saci
   # Minimal Stimulus-compatible controller layer (G71), vendored without npm.
@@ -21,6 +22,16 @@ module Saci
   # `window.__SACI_STIMULUS_MODULES__` using dynamic `import()` (so it works
   # with `Saci::Importmap`), or explicit classes registered with
   # `window.SaciStimulus.register("hello", class extends SaciStimulus.Controller {...})`.
+  #
+  # The loader is an external, fingerprinted file served by Saci
+  # (`/saci/stimulus-<sha256>.js`, see `Saci::FrameworkAssets`); the module
+  # manifest travels in a `<script type="application/json"
+  # data-stimulus-modules>` data block, which CSP does not treat as a
+  # script. Module scripts run in document order, so app modules placed
+  # after `stimulus_tags` see `window.SaciStimulus`. `inline: true` embeds
+  # the loader and manifest in one inline module script instead; `nonce:`
+  # adds a CSP nonce to the script tag (the controller helper passes the
+  # request's nonce whenever the response's policy uses one).
   #
   # Implemented subset: `data-controller` scanning, `data-action` event
   # binding (including `.prevent`/`.stop`/`.self`/`.once`/`.capture` and
@@ -102,18 +113,28 @@ module Saci
       default.stimulus_controllers
     end
 
-    # Meta marker plus the loader module script. Module specifiers are passed
-    # as escaped JSON; the loader JSON parses `data-*-value` attributes.
-    def self.stimulus_tags(manifest : Manifest = default) : String
+    # Meta marker, the module manifest and the loader module script. Module
+    # specifiers are passed as escaped JSON; the loader JSON parses
+    # `data-*-value` attributes.
+    def self.stimulus_tags(manifest : Manifest = default, *, nonce : String? = nil, inline : Bool = false) : String
       modules_json = escape_json_for_script(manifest.to_h.to_json)
       names = manifest.controllers.map(&.identifier).join(" ")
 
       String.build do |io|
         io << %(<meta name="stimulus-controllers" content=") << HTML.escape(names) << %(">)
-        io << %(\n<script type="module" data-stimulus>)
-        io << %(window.__SACI_STIMULUS_MODULES__ = ) << modules_json << ";\n"
-        io << JS
-        io << %(</script>)
+        if inline
+          io << %(\n<script type="module" data-stimulus)
+          Saci.nonce_attribute(io, nonce)
+          io << '>'
+          io << %(window.__SACI_STIMULUS_MODULES__ = ) << modules_json << ";\n"
+          io << JS
+          io << %(</script>)
+        else
+          io << %(\n<script type="application/json" data-stimulus-modules>) << modules_json << %(</script>)
+          io << %(\n<script type="module" src=") << FrameworkAssets.stimulus.path << %(" data-stimulus)
+          Saci.nonce_attribute(io, nonce)
+          io << %(></script>)
+        end
       end
     end
 

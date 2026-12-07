@@ -491,3 +491,93 @@ describe "controller/view helper integration" do
     Saci::Views.model_name(Post).route_key.should eq("posts")
   end
 end
+
+# "/" inside a scope/namespace/mount is the scope's own path (Rails).
+def scope_root_router : Saci::Router
+  Saci::Router.new.draw do |r|
+    r.root RouteHelpersHomeController, :index
+    r.scope(":locale", constraints: {"locale" => /pt|en/}, as: :localized) do |s|
+      s.get "/", RouteHelpersHomeController, :index, as: :home
+      s.resources "posts", RouteHelpersPostsController, only: [:index, :show]
+    end
+    r.namespace :admin do |a|
+      a.root RouteHelpersHomeController, :index
+      a.get "", RouteHelpersPostsController, :index, as: :dashboard
+    end
+    r.scope("/blank") do |s|
+      s.get "/trailing/", RouteHelpersPostsController, :index, as: :trailing
+    end
+  end
+end
+
+describe "scope root routes" do
+  it "maps get \"/\" inside a scope to the scope path itself" do
+    router = scope_root_router
+    patterns = router.routes.map { |route| {route.http_method, route.pattern} }
+    patterns.should contain({"GET", "/:locale"})
+    patterns.should_not contain({"GET", "/:locale/"})
+    patterns.should contain({"GET", "/admin"})
+    patterns.should_not contain({"GET", "/admin/"})
+    patterns.should contain({"GET", "/"})
+    patterns.should contain({"GET", "/:locale/posts"})
+    patterns.should contain({"GET", "/:locale/posts/:id"})
+  end
+
+  it "recognizes the scope root and keeps the top-level root" do
+    router = scope_root_router
+    router.recognize_path("/").not_nil!.pattern.should eq("/")
+    pt = router.recognize_path("/pt").not_nil!
+    pt.pattern.should eq("/:locale")
+    pt.params["locale"].should eq("pt")
+    router.recognize_path("/en/posts/3").not_nil!.action.should eq(:show)
+    router.recognize_path("/de").should be_nil
+    router.recognize_path("/admin").not_nil!.name.should eq("admin_root")
+    # Paths are matched exactly, as for every other route: a trailing slash
+    # the route does not declare does not match.
+    router.recognize_path("/pt/").should be_nil
+    router.recognize_path("/admin/").should be_nil
+  end
+
+  it "builds named helpers for scope roots without a trailing slash" do
+    router = scope_root_router
+    router.path_for(:root).should eq("/")
+    router.path_for(:localized_home, locale: "pt").should eq("/pt")
+    router.path_for(:localized_posts, locale: "en").should eq("/en/posts")
+    router.path_for(:admin_root).should eq("/admin")
+    router.path_for(:admin_dashboard).should eq("/admin")
+  end
+
+  it "keeps an explicit trailing slash on non-root paths" do
+    scope_root_router.path_for(:trailing).should eq("/blank/trailing/")
+  end
+
+  it "serves GET /pt through the full stack" do
+    Saci::TestSession.serve(scope_root_router) do |app|
+      app.get("/pt").status_code.should eq(200)
+      app.get("/pt").body.should eq("home")
+      app.get("/admin").status_code.should eq(200)
+      app.get("/").body.should eq("home")
+    end
+  end
+
+  it "joins mount prefixes the same way" do
+    inner = Saci::Router.new.draw do |r|
+      r.root RouteHelpersHomeController, :index
+    end
+    outer = Saci::Router.new
+    outer.mount inner, at: "/blog", as: :blog
+    outer.routes.map(&.pattern).should eq(["/blog"])
+    outer.path_for(:blog_root).should eq("/blog")
+  end
+
+  it "Router.join_path" do
+    Saci::Router.join_path("", "/").should eq("/")
+    Saci::Router.join_path("", "").should eq("/")
+    Saci::Router.join_path("/:locale", "/").should eq("/:locale")
+    Saci::Router.join_path("/:locale", "").should eq("/:locale")
+    Saci::Router.join_path("/a", "b").should eq("/a/b")
+    Saci::Router.join_path("/a", "/b/").should eq("/a/b/")
+    Saci::Router.join_path("/a", "(/:page)").should eq("/a(/:page)")
+    Saci::Router.join_path("", "b").should eq("/b")
+  end
+end

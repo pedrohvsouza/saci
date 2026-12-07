@@ -42,6 +42,24 @@ module Saci
       !response.saci_csp_nonce.nil?
     end
 
+    CSP_REPORT_ONLY_HEADER = "Content-Security-Policy-Report-Only"
+
+    # The response's nonce when its CSP (enforced or report-only) refers to
+    # it, i.e. the policy contains the `'nonce'` placeholder; nil otherwise.
+    # Never generates one. Framework tag helpers use this so pages only
+    # carry a nonce when the policy will check it.
+    def self.policy_nonce(response : HTTP::Server::Response) : String?
+      nonce = response.saci_csp_nonce
+      return nil if nonce.nil?
+      source = "'nonce-#{nonce}'"
+      {CSP_HEADER, CSP_REPORT_ONLY_HEADER}.each do |name|
+        if (policy = response.headers[name]?) && policy.includes?(source)
+          return nonce
+        end
+      end
+      nil
+    end
+
     # Replaces `'nonce'` / `{{nonce}}` placeholders with a single-quoted
     # nonce source. Policies without a placeholder are returned untouched
     # (static `csp`/`skip_csp` behavior is preserved) and no nonce is

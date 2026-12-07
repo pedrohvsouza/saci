@@ -196,6 +196,29 @@ describe "Saci::Record.clean_database! (SQLite)" do
     end
   end
 
+  it "cleans every connected database with plain foreign keys, parents declared first" do
+    with_clean_db do |db, _|
+      path = File.tempname("saci_clean_database_jobs", ".db")
+      jobs = Saci::Record.establish_connection("clean_db_jobs", "sqlite3://#{path}")
+      begin
+        jobs.exec "CREATE TABLE batches (id INTEGER PRIMARY KEY)"
+        jobs.exec "CREATE TABLE runs (id INTEGER PRIMARY KEY, batch_id INTEGER NOT NULL REFERENCES batches(id))"
+        jobs.exec "INSERT INTO batches (id) VALUES (1)"
+        jobs.exec "INSERT INTO runs (id, batch_id) VALUES (1, 1)"
+        expect_raises(Exception, /FOREIGN KEY/) { jobs.exec "DELETE FROM batches" }
+
+        Saci::Record.clean_all!
+        clean_db_assert_clean(db)
+        clean_db_count(jobs, "batches").should eq(0)
+        clean_db_count(jobs, "runs").should eq(0)
+        jobs.using_connection { |conn| conn.scalar("PRAGMA foreign_keys").should eq(1) }
+      ensure
+        Saci::Record.remove_connection("clean_db_jobs")
+        ["", "-wal", "-shm"].each { |s| File.delete(path + s) if File.exists?(path + s) }
+      end
+    end
+  end
+
   it "returns the number of emptied tables through DBTasks" do
     with_clean_db do |db, _|
       # 5 base tables (schema_migrations excluded) + 5 virtual tables.

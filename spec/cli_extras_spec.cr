@@ -737,8 +737,8 @@ describe "saci db:* surface" do
           Saci::CLI::Db.url_for("db_yml", "sqlite", "development").should eq("sqlite3://./db/other.db")
         end
         line = "db_url = Saci::ConfigFile.database_url(env_name) || ENV.fetch(\"DATABASE_URL\""
-        Saci::CLI::Inspect::Runner.wrapper_source(code_body: "1").should contain(line)
-        Saci::CLI::TaskCommand.runner_source("x").should contain(line)
+        Saci::CLI::Inspect::Runner.wrapper_source(code_body: "1").should contain("Saci::Record.connect_app(env_name, ")
+        Saci::CLI::TaskCommand.runner_source("x").should contain("Saci::Record.connect_app(env_name, ")
         opts = Saci::CLI::Db.parse_action_args([] of String)
         Saci::CLI::Db.external_source("version", "db_yml", "sqlite", opts).should contain(line)
         Saci::CLI::Db.create_drop_source("create", "postgres", "db_yml").should contain("Saci::ConfigFile.database_url(env_name) || ENV.fetch(\"DATABASE_URL\"")
@@ -765,6 +765,69 @@ describe "saci db:* surface" do
         end
         File.read("task_marker.txt").should eq("0")
         File.exists?("db/db_yml_task_development.db").should be_false
+      end
+    end
+  end
+
+  it "runs db:seed without opening the default database when the seed connects itself" do
+    with_extras_app(name: "seed_own_db") do |dir|
+      Dir.cd(dir) do
+        link_framework_lib!
+        File.write("db/seed.cr", <<-CRYSTAL)
+          Saci::Record.connect("sqlite3://./db/app_development.sqlite3")
+          Saci::Record.connection.exec("CREATE TABLE seeded (id INTEGER)")
+          CRYSTAL
+        without_database_env do
+          Saci::CLI.run(["db:seed"]).should eq(0)
+        end
+        File.exists?("db/app_development.sqlite3").should be_true
+        File.exists?("db/seed_own_db_development.db").should be_false
+      end
+    end
+  end
+
+  it "runs runner code against the databases of a connect_with initializer" do
+    with_extras_app(name: "runner_connector") do |dir|
+      Dir.cd(dir) do
+        link_framework_lib!
+        Dir.mkdir_p("config/initializers")
+        File.write("config/initializers/databases.cr", <<-CRYSTAL)
+          Saci::Record.connect_with do |env|
+            Saci::Record.connect("sqlite3://./db/app_\#{env}.sqlite3")
+            Saci::Record.establish_connection("jobs", "sqlite3://./db/jobs_\#{env}.sqlite3")
+          end
+          CRYSTAL
+        code = "File.write(\"runner_marker.txt\", Saci::Record.configuration_names.sort.join(\",\"))"
+        without_database_env do
+          Saci::CLI::Inspect::Runner.run_code(code).should eq(0)
+        end
+        File.read("runner_marker.txt").should eq("jobs,primary")
+        File.exists?("db/app_development.sqlite3").should be_true
+        File.exists?("db/runner_connector_development.db").should be_false
+      end
+    end
+  end
+
+  it "connects every app-context runner through Saci::Record.connect_app" do
+    with_extras_app(name: "connect_app_sources") do |dir|
+      Dir.cd(dir) do
+        Dir.mkdir_p("config/initializers")
+        File.write("config/initializers/databases.cr", "X = 1\n")
+        line = "Saci::Record.connect_app(env_name, \"sqlite3://./db/connect_app_sources_\#{env_name}.db\")"
+        sources = {
+          "runner"           => Saci::CLI::Inspect::Runner.wrapper_source(code_body: "1"),
+          "task"             => Saci::CLI::TaskCommand.runner_source("x"),
+          "db:seed:replant"  => Saci::CLI::Db.seed_replant_source("db/seed.cr", "sqlite"),
+          "initializers run" => Saci::CLI::Info.initializers_run_source(["config/initializers/databases.cr"]),
+        }
+        sources.each do |label, src|
+          fail "#{label} does not connect through connect_app" unless src.includes?(line)
+          src.should_not contain("Saci::Record.connect(db_url)")
+          src.should_not contain("FileUtils.mkdir_p(\"db\")")
+        end
+        sources["task"].should contain("require \"../config/initializers/*\"")
+        replant = sources["db:seed:replant"]
+        replant.index("../config/initializers/*").not_nil!.should be < replant.index("clean_databases!").not_nil!
       end
     end
   end

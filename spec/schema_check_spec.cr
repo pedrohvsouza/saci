@@ -256,6 +256,20 @@ describe "Saci::Record.check_schema!" do
           "Table \"sc_posts_sc_tags\" exists in the database but has no registered model (missing model?)",
         ])
 
+        # Framework-only named databases (the jobs/cache split) never see
+        # the app's models.
+        jobs_path = "/tmp/opencode/saci_schema_check_jobs_#{Random.rand(1_000_000_000)}.db"
+        jobs = Saci::Record.establish_connection("sc_jobs", "sqlite3://#{jobs_path}")
+        begin
+          Saci::Job::Db.ensure_schema!(jobs)
+          Saci::Cache::DbStore.ensure_schema!(jobs)
+          jobs.exec("CREATE TABLE \"schema_migrations\" (\"name\" VARCHAR(255) PRIMARY KEY)")
+          Saci::Record.check_schema!(jobs).should be_empty
+        ensure
+          Saci::Record.remove_connection("sc_jobs")
+          File.delete(jobs_path) if File.exists?(jobs_path)
+        end
+
         # An explicit database name wins over the registry lookup.
         Saci::Record.check_schema!(primary, models, database_name: "sc_platform").should contain(
           "Model SchemaCheckRole (table \"sc_roles\") has no matching table in the database (missing migration?)")

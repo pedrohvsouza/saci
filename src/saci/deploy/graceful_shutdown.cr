@@ -11,7 +11,7 @@ module Saci
     #
     # ```
     # shutdown = Saci::Deploy::GracefulShutdown.new(timeout: 10.seconds)
-    # shutdown.on_shutdown { Saci::Job.stop }
+    # shutdown.on_shutdown { Saci::Recurring.stop }
     # Saci::Application.new(router).listen_gracefully(3000, shutdown: shutdown)
     # ```
     #
@@ -52,6 +52,27 @@ module Saci
       @shutting_down = Atomic(Bool).new(false)
 
       def initialize(@timeout : Time::Span = 10.seconds, @signals : Array(Signal) = [Signal::TERM, Signal::INT])
+      end
+
+      @@global_hooks = [] of Proc(Nil)
+      @@global_hooks_mutex = Mutex.new
+
+      # Registers a process-wide callback that every `GracefulShutdown` runs
+      # after its own hooks, i.e. once in-flight requests have drained. For
+      # components that are started at boot and own no shutdown instance,
+      # such as `Saci::Job::Db.start_worker`. `Saci.on_shutdown` is the
+      # short form.
+      def self.on_shutdown(&block : -> Nil) : Nil
+        @@global_hooks_mutex.synchronize { @@global_hooks << block }
+      end
+
+      def self.global_hooks : Array(Proc(Nil))
+        @@global_hooks_mutex.synchronize { @@global_hooks.dup }
+      end
+
+      # Forgets the process-wide hooks (spec isolation).
+      def self.clear_global_hooks : Nil
+        @@global_hooks_mutex.synchronize { @@global_hooks.clear }
       end
 
       # Registers a callback run after draining (or after the deadline).
@@ -171,7 +192,7 @@ module Saci
       end
 
       private def run_hooks : Nil
-        hooks = @hooks_mutex.synchronize { @hooks.dup }
+        hooks = @hooks_mutex.synchronize { @hooks.dup } + GracefulShutdown.global_hooks
         hooks.each do |hook|
           begin
             hook.call

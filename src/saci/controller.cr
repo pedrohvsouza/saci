@@ -42,8 +42,10 @@ module Saci
   # * Any public zero-argument instance method is dispatchable as an action
   #   (same as Rails). Keep helpers private or give them parameters.
   #   (`respond_to`/`request_format` are excluded explicitly.)
-  # * Avoid public zero-argument `&block` methods in controllers: they cannot
-  #   be called without a block, which breaks dispatcher codegen.
+  # * Methods that take a block (`def with_locale(&)`, or any method that
+  #   `yield`s) are never actions, public or not: the dispatcher could not
+  #   call them without one. That keeps named `around_action` filters, which
+  #   must take a block, safe to declare public (the Rails idiom).
   # * Avoid public zero-argument `def self.x` methods; they may confuse the
   #   dispatcher. Regular `def self.x` helpers *with* parameters are fine.
   class Controller
@@ -581,7 +583,7 @@ module Saci
             {% for i in 0..10 %}
               {% if t && t.name != "Saci::Controller" %}
                 {% for m in t.methods %}
-                  {% if m.args.empty? && m.visibility == :public && !emitted.includes?(m.name.stringify) && ![:initialize, :call_action, :run_before_filters, :run_after_filters, :run_rescue, :__saci_own_skip?, :respond_to, :request_format, :performed?, :context, :params, :action_name, :request, :response, :filter_applies?, :register_skip, :skip_match?, :status_code_for, :verify_authenticity_token, :form_authenticity_token, :content, :stale?, :fresh_when, :default_url_options, :authenticate_with_http_basic, :authenticate_with_http_token, :__saci_apply_params_wrapper].includes?(m.name.symbolize) %}
+                  {% if m.args.empty? && !m.accepts_block? && m.visibility == :public && !emitted.includes?(m.name.stringify) && ![:initialize, :call_action, :run_before_filters, :run_after_filters, :run_rescue, :__saci_own_skip?, :respond_to, :request_format, :performed?, :context, :params, :action_name, :request, :response, :filter_applies?, :register_skip, :skip_match?, :status_code_for, :verify_authenticity_token, :form_authenticity_token, :content, :stale?, :fresh_when, :default_url_options, :authenticate_with_http_basic, :authenticate_with_http_token, :__saci_apply_params_wrapper].includes?(m.name.symbolize) %}
             when {{m.name.symbolize}}
               {{m.name.id}}
               nil

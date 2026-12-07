@@ -28,14 +28,17 @@ module Saci
     # WelcomeJob.perform_later({user_id: 1}) # INSERT, survives restarts
     # Saci::Job::Db.drain                    # run everything due, inline
     #
-    # # …or supervise in your server process (entrypoint):
-    # spawn do
-    #   loop do
-    #     Saci::Job::Db.work_once
-    #     sleep 1.second
-    #   end
-    # end
+    # # …or run them continuously in your server process (entrypoint):
+    # Saci::Job::Db.start_worker(poll_interval: 1.second)
     # ```
+    #
+    # `start_worker` polls in a background fiber and runs up to
+    # `concurrency` jobs at once (see `Worker`). It is started explicitly,
+    # never by setting the adapter, so `saci` tasks, migrations, consoles
+    # and specs that load the app do not start consuming jobs; generated
+    # apps call it from the boot file when the adapter is `:db`. It stops
+    # by itself during `listen_gracefully`'s shutdown, after in-flight
+    # requests have drained.
     #
     # Semantics and features:
     # * at-least-once; jobs MUST be idempotent. Claims are arbitrated by
@@ -69,6 +72,9 @@ module Saci
       @@worker_id : String? = nil
       @@queues : Array(String)? = nil
       @@enqueue_after_commit : Bool = false
+      @@worker : Worker? = nil
+      @@worker_mutex = Mutex.new
+      @@shutdown_hook_registered = false
 
       # Explicit database (defaults to `Record.connection`, i.e. primary).
       # `queues:` restricts `drain`/`work_once` to those queue names when no
@@ -324,16 +330,19 @@ module Saci
         if defer_enqueue?(db)
           Record.defer_after_commit(db) do
             begin
-              enqueue_internal(db, class_name, queue, payload_json, run_at,
+              id = enqueue_internal(db, class_name, queue, payload_json, run_at,
                 priority, unique_mode, unique_key, batch_id)
+              wake_worker if id > 0
             rescue ex
               Job.report_error(class_name, ex)
             end
           end
           return -1_i64
         end
-        enqueue_internal(db, class_name, queue, payload_json, run_at,
+        id = enqueue_internal(db, class_name, queue, payload_json, run_at,
           priority, unique_mode, unique_key, batch_id)
+        wake_worker if id > 0
+        id
       end
 
       private def self.defer_enqueue?(db : DB::Database) : Bool
@@ -392,13 +401,20 @@ module Saci
       def self.work_once(db : DB::Database = target_db, queue : String? = nil) : Int32
         ensure_schema!(db)
         heartbeat!(db)
+        exact_queue = queue
+        claim_and_spawn(db, exact_queue, exact_queue.nil? ? queues : nil)
+      end
+
+      # :nodoc:
+      # Claims up to the free concurrency slots and runs each job in its own
+      # fiber; the body of `work_once` without the schema/heartbeat upkeep,
+      # which `Worker` does on its own schedule.
+      def self.claim_and_spawn(db : DB::Database, queue : String?, selected : Array(String)?) : Int32
         slots = concurrency - running_count
         return 0 if slots <= 0
-        exact_queue = queue
-        configured = exact_queue.nil? ? queues : nil
         claimed = 0
         slots.times do
-          row = claim_one(db, exact_queue, configured)
+          row = claim_one(db, queue, selected)
           break unless row
           claimed += 1
           running_increment
@@ -410,10 +426,205 @@ module Saci
               Job.report_error(row.class_name, ex)
             ensure
               running_decrement
+              # A free slot: let the worker claim the next job now.
+              wake_worker
             end
           end
         end
         claimed
+      end
+
+      # Jobs claimed by this process that are still running.
+      def self.running_jobs : Int32
+        running_count
+      end
+
+      # Starts the polling worker for this process (idempotent: returns the
+      # running one). It ensures the schema, prunes supervision rows older
+      # than `prune_after`, then loops: claim due jobs into free
+      # `concurrency` slots (from `queues:`, else the configured `queues`),
+      # sleep `poll_interval` when there is nothing to claim, heartbeat every
+      # `heartbeat_interval`. In-process enqueues and finished jobs wake it
+      # early. Errors (database down, …) go to `Job.on_error` and the loop
+      # carries on.
+      #
+      # The worker registers a `Saci.on_shutdown` hook, so
+      # `listen_gracefully` stops it once requests have drained: no new
+      # claims, up to `shutdown_timeout` for running jobs, then its
+      # supervision row is removed. Jobs still running at the deadline keep
+      # their lock and are reclaimed after `lock_timeout` (at-least-once).
+      def self.start_worker(poll_interval : Time::Span = 1.second,
+                            queues : Array(String)? = nil,
+                            db : DB::Database? = nil,
+                            heartbeat_interval : Time::Span = 60.seconds,
+                            shutdown_timeout : Time::Span = 30.seconds,
+                            prune_after : Time::Span = 5.minutes) : Worker
+        register_hook = false
+        worker = @@worker_mutex.synchronize do
+          existing = @@worker
+          if existing && existing.running?
+            existing
+          else
+            fresh = Worker.new(db: db, poll_interval: poll_interval, queues: queues,
+              heartbeat_interval: heartbeat_interval, shutdown_timeout: shutdown_timeout,
+              prune_after: prune_after)
+            @@worker = fresh
+            unless @@shutdown_hook_registered
+              @@shutdown_hook_registered = true
+              register_hook = true
+            end
+            fresh.start
+          end
+        end
+        Saci.on_shutdown { stop_worker; nil } if register_hook
+        worker
+      end
+
+      # Stops the worker started by `start_worker` (see there). Returns true
+      # when no job was left running. Safe to call when none is running.
+      def self.stop_worker(timeout : Time::Span? = nil) : Bool
+        worker = @@worker_mutex.synchronize { @@worker }
+        return true unless worker
+        worker.stop(timeout || worker.shutdown_timeout)
+      end
+
+      # The worker started by `start_worker`, if any.
+      def self.worker : Worker?
+        @@worker_mutex.synchronize { @@worker }
+      end
+
+      def self.worker_running? : Bool
+        worker.try(&.running?) || false
+      end
+
+      private def self.wake_worker : Nil
+        @@worker_mutex.synchronize { @@worker }.try(&.wake)
+      end
+
+      # Polling loop behind `Db.start_worker`: one fiber that claims jobs
+      # into the `concurrency` slots (each job runs in its own fiber, as in
+      # `work_once`) and waits `poll_interval`, or until woken, when there
+      # is nothing to claim.
+      class Worker
+        getter poll_interval : Time::Span
+        getter heartbeat_interval : Time::Span
+        getter shutdown_timeout : Time::Span
+        getter prune_after : Time::Span
+        getter queues : Array(String)?
+
+        @db : DB::Database?
+        @started = Atomic(Bool).new(false)
+        @running = Atomic(Bool).new(false)
+        @stopping = Atomic(Bool).new(false)
+        @wake = Channel(Nil).new(1)
+        @done = Channel(Nil).new
+        @stop_mutex = Mutex.new
+        @stopped_result : Bool? = nil
+        @last_heartbeat : Time::Instant? = nil
+
+        def initialize(@db : DB::Database? = nil, @poll_interval : Time::Span = 1.second,
+                       @queues : Array(String)? = nil, @heartbeat_interval : Time::Span = 60.seconds,
+                       @shutdown_timeout : Time::Span = 30.seconds, @prune_after : Time::Span = 5.minutes)
+          raise ArgumentError.new("job worker: poll_interval must be positive") if @poll_interval <= Time::Span.zero
+        end
+
+        # True from `start` until the polling loop has exited.
+        def running? : Bool
+          @running.get
+        end
+
+        def stopping? : Bool
+          @stopping.get
+        end
+
+        def start : self
+          return self unless @started.compare_and_set(false, true)
+          @running.set(true)
+          spawn(name: "saci-job-db-worker") { run_loop }
+          self
+        end
+
+        # Ends the wait early (a job was enqueued in this process or a slot
+        # was freed). Never blocks.
+        def wake : Nil
+          select
+          when @wake.send(nil)
+          else
+          end
+        end
+
+        # Stops claiming, waits up to *timeout* for the loop and for running
+        # jobs, then removes this worker's supervision row. Returns true when
+        # no job was left running. Idempotent.
+        def stop(timeout : Time::Span = shutdown_timeout) : Bool
+          @stop_mutex.synchronize do
+            if result = @stopped_result
+              return result
+            end
+            deadline = Time.instant + timeout
+            @stopping.set(true)
+            wake
+            if @started.get
+              remaining = deadline - Time.instant
+              select
+              when @done.receive?
+              when timeout(remaining > Time::Span.zero ? remaining : 1.millisecond)
+              end
+            end
+            while Db.running_jobs > 0 && Time.instant < deadline
+              sleep 10.milliseconds
+            end
+            drained = Db.running_jobs == 0
+            begin
+              Db.stop_process!(database)
+            rescue
+              # Supervision rows are diagnostic; a stale one is pruned later.
+            end
+            @stopped_result = drained
+            drained
+          end
+        end
+
+        private def database : DB::Database
+          @db || Db.target_db
+        end
+
+        private def run_loop : Nil
+          prepared = false
+          until @stopping.get
+            claimed = 0
+            begin
+              db = database
+              unless prepared
+                Db.ensure_schema!(db)
+                Db.prune_processes!(@prune_after, db)
+                prepared = true
+              end
+              heartbeat(db)
+              claimed = Db.claim_and_spawn(db, nil, @queues || Db.queues)
+            rescue ex
+              Job.report_error("Saci::Job::Db::Worker", ex)
+            end
+            # Claimed something: look again at once (a full set of slots
+            # claims nothing and waits below).
+            next if claimed > 0 && !@stopping.get
+            select
+            when @wake.receive
+            when timeout(@poll_interval)
+            end
+          end
+        ensure
+          @running.set(false)
+          @done.close
+        end
+
+        private def heartbeat(db : DB::Database) : Nil
+          now = Time.instant
+          last = @last_heartbeat
+          return if last && now - last < @heartbeat_interval
+          @last_heartbeat = now
+          Db.heartbeat!(db)
+        end
       end
 
       # Claims due jobs and runs them inline until none remain. Returns the

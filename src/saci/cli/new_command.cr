@@ -404,8 +404,14 @@ module Saci
         - **Graceful shutdown.** `src/#{name}.cr` calls
           `listen_gracefully`, which traps `SIGTERM`/`SIGINT`, stops accepting
           connections, waits for in-flight requests up to
-          `SACI_SHUTDOWN_TIMEOUT` (default 10s), then runs shutdown hooks.
+          `SACI_SHUTDOWN_TIMEOUT` (default 10s), then runs shutdown hooks
+          (including `Saci.on_shutdown` ones, such as stopping the `:db` job
+          worker, which lets running jobs finish for up to 30s).
           Plain `Saci::Application#listen` keeps its original behaviour.
+        - **Jobs.** With `Saci::Job.queue_adapter = :db`, the boot file starts
+          `Saci::Job::Db.start_worker`, so jobs run inside the server process.
+          To run them elsewhere instead, remove that call there and start the
+          worker from a separate binary.
         - **Server model.** Crystal's stdlib HTTP server is single-process and
           has no Puma-style cluster/workers. `SACI_THREADS` maps to Crystal
           execution contexts and only takes effect when compiled with
@@ -575,6 +581,15 @@ module Saci
         router = Router.new.draw do |r|
           r.get "/up", HealthController, :show
           r.root HomeController, :index
+        end
+
+        # Durable jobs: with `Saci::Job.queue_adapter = :db` (set it in an
+        # initializer; config/queue.yml documents the choice per environment)
+        # this process also runs them. The worker polls every second, runs up
+        # to `Saci::Job::Db.concurrency` jobs at once and stops after in-flight
+        # requests drain on SIGTERM/SIGINT. Not started by `saci routes --boot`.
+        if Saci::Job.queue_adapter == :db && ENV[Saci::Application::ROUTES_DUMP_ENV]? != "1"
+          Saci::Job::Db.start_worker(poll_interval: 1.second)
         end
 
         Deploy.boot_summary(app: "#{name}", db_url: db_url, server: server_config)
@@ -1240,6 +1255,11 @@ module Saci
         # schema migrated; `redis` stores them in Redis (see Saci::Job::Redis,
         # which reads REDIS_URL); `async` is the in-process default and is lost
         # on restart. Read it with `Saci.config_for(:queue)["adapter"].as_s`.
+        #
+        # This file is descriptive: set `Saci::Job.queue_adapter = :db` (and
+        # `Saci::Job::Db.configure(concurrency: ...)`) in an initializer. The
+        # boot file then starts `Saci::Job::Db.start_worker`, which polls every
+        # `poll_interval` seconds (change it there) and stops on shutdown.
         development:
           adapter: async
           concurrency: 2
@@ -2045,16 +2065,22 @@ module Saci
         # development Saci logs a warning when a page contains markup the
         # policy blocks.
         #
-        # Prefer stylesheets and scripts under src/assets. When you need more:
+        # Prefer stylesheets and scripts under src/assets. `turbo_drive_tags`
+        # and `stimulus_tags` need nothing here: Saci serves their scripts as
+        # same-origin files (/saci/turbo_drive-<digest>.js, ...). When you
+        # need more:
         #
         # * an external origin: add it to the matching directive, e.g. Google
         #   Fonts needs "style-src 'self' https://fonts.googleapis.com" and
         #   "font-src 'self' https://fonts.gstatic.com";
         # * an inline <style>/<script>: add 'nonce' to style-src/script-src
         #   (Saci replaces it with a per-request nonce) and render the tag as
-        #   <style nonce="<%= csp_nonce %>">. A nonce changes on every request,
-        #   so avoid it on pages served with ETag/stale? caching: a 304 brings
-        #   a new nonce that no longer matches the cached body.
+        #   <style nonce="<%= csp_nonce %>">. Saci's own inline tags
+        #   (`importmap_tags`, `pwa_tags`, `inline: true` Hotwire tags) add
+        #   the nonce by themselves once the policy has 'nonce'. A nonce
+        #   changes on every request, so avoid it on pages served with
+        #   ETag/stale? caching: a 304 brings a new nonce that no longer
+        #   matches the cached body.
         #   style="..." attributes cannot use nonces (only 'unsafe-inline' in
         #   style-src-attr allows them); move them into a stylesheet;
         # * per controller: `csp "..."` or `skip_csp` (see Saci::SecureHeaders).

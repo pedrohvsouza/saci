@@ -104,6 +104,7 @@ module Saci
       @middleware.use(Middleware::RequestBodyLimit.new(self))
       @middleware.use(Middleware::ShowExceptions.new(self))
       @middleware.use(Middleware::Compression.new(self))
+      @middleware.use(Middleware::FrameworkAssets.new(self))
     end
 
     # These delegate so `Saci.force_ssl = ...` and `config.force_ssl = ...`

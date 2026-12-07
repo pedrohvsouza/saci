@@ -207,8 +207,7 @@ module Saci
         end
 
         private def self.full_path(prefixes : Array(String), path : String) : String
-          p = path.starts_with?("/") ? path : "/#{path}"
-          (prefixes.join("") + p).gsub(/\/+/, "/")
+          Saci::Router.join_path(prefixes.join(""), path)
         end
 
         # Mirrors Router registration order (index, new, show, create,
@@ -325,13 +324,11 @@ module Saci
             io << "require \"../config/environments/*\"\n" if Dir.exists?("config/environments")
             # Like Rails' runner: initializers and app/services-style dirs
             # are part of the app context (models often call services).
-            io << "require \"../config/initializers/*\"\n" if Dir.exists?("config/initializers") && !Dir.glob("config/initializers/*.cr").empty?
+            io << initializers_require_line
             io << Util.app_requires("../src", ["services", "models", "controllers", "channels", "jobs", "mailers"])
             io << "require \"../lib/tasks/*\"\n" if tasks_present
-            io << "\nFileUtils.mkdir_p(\"db\")\n"
-            io << "env_name = ENV.fetch(\"APP_ENV\", \"development\")\n"
-            io << db_url_line(db_default(name))
-            io << "Saci::Record.connect(db_url)\n"
+            io << "\nenv_name = ENV.fetch(\"APP_ENV\", \"development\")\n"
+            io << connect_app_line(db_default(name))
             io << "Saci::I18n.reload!\n"
             if rf = require_file
               io << "require \"#{relative_from_tmp(rf)}\"\n"
@@ -372,6 +369,19 @@ module Saci
         # convention default). Expects `env_name` defined before it.
         def self.db_url_line(default_url : String) : String
           "db_url = Saci::ConfigFile.database_url(env_name) || ENV.fetch(\"DATABASE_URL\", \"#{default_url}\")\n"
+        end
+
+        def self.initializers_require_line : String
+          return "" unless Dir.exists?("config/initializers") && !Dir.glob("config/initializers/*.cr").empty?
+          "require \"../config/initializers/*\"\n"
+        end
+
+        # Connects like the app (`Saci::Record.connect_app`): a
+        # `connect_with` block from an initializer, else config/database.yml,
+        # DATABASE_URL, then the convention default, opened on first use.
+        # Expects `env_name` defined before it.
+        def self.connect_app_line(default_url : String) : String
+          "Saci::Record.connect_app(env_name, \"#{default_url}\")\n"
         end
 
         def self.driver_require_line(name : String) : String

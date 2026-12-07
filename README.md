@@ -333,6 +333,10 @@ end
 
 - `resources` generates the seven REST actions (`only:` and `except:`
   filter them). Nested resources become `/posts/:post_id/comments`.
+- Inside `scope`/`namespace`, `get "/"` (and `root`) is the scope's own
+  path: `r.scope(":locale") { |s| s.get "/", HomeController, :index }`
+  answers `/pt`. Paths match exactly, so `/pt/` is a different path and
+  does not match.
   `shallow`, `concern`, `direct`, `resolve` and `mount` behave as in Rails.
 - Segments can carry literal prefixes and suffixes (`/~:user`,
   `/avatars/:name.png`). Parenthesized groups such as `(.:format)` are
@@ -557,6 +561,21 @@ Record.connected_to("analytics") { Event.count }
   `db:migrate:status --database=analytics` and `db:version
   --database=analytics` report on that database alone, and `db:schema:dump
   --database=analytics` writes its snapshot to `db/analytics_schema.cr`.
+- **CLI runners connect like the app.** `saci runner`, `console`, `task`,
+  `initializers`, `db:seed` and `db:seed:replant` load the app's
+  initializers and call `Record.connect_app(env, default)`.
+  An app that connects through its own code registers that code from an
+  initializer:
+
+  ```crystal
+  # config/initializers/databases.cr
+  require "../databases"
+  Saci::Record.connect_with { |env| MyApp::Databases.connect!(env) }
+  ```
+
+  Without one, primary comes from `config/database.yml`, then
+  `DATABASE_URL`, then `db/<app>_<env>.db`, opened on first use, so a
+  seed file that connects by itself never creates the default file.
 - Write `?` placeholders and double-quoted identifiers everywhere. Saci
   rewrites placeholders, quoting, auto-increment keys, `RETURNING` inserts
   and DDL for each adapter.
@@ -705,6 +724,16 @@ the full libraries, pin them from a CDN through the importmap. Turbo
 stream payloads go into `<template>` unescaped, so escape user input
 yourself.
 
+Saci serves the Turbo Drive and Stimulus scripts itself, as fingerprinted
+same-origin files (`/saci/turbo_drive-<sha256>.js`,
+`/saci/stimulus-<sha256>.js`, `Cache-Control: immutable`), so browsers
+download them once and the default `default-src 'self'` policy allows them
+with no nonce. `turbo_drive_tags(inline: true)` / `stimulus_tags(inline:
+true)` embed them instead. When the response's CSP uses `'nonce'`, the
+controller helpers (`turbo_drive_tags`, `stimulus_tags`, `importmap_tags`,
+`pwa_tags`) add the request's nonce to their script tags; the
+`Views.*` forms take `nonce:`.
+
 ## Rich text
 
 ```crystal
@@ -797,8 +826,12 @@ WelcomeJob.set(wait: 5.minutes, queue: :low).perform_later({email: "a@b.c"})
 - Adapters: `:async` (fiber, the development default), `:inline`,
   `:test` (records jobs instead of running them), and `:db` (durable,
   persisted in `saci_jobs` with a dead-letter table and claims via
-  `FOR UPDATE SKIP LOCKED`). Run `Job::Db.work_once` in a worker
-  loop or `drain` from scripts.
+  `FOR UPDATE SKIP LOCKED`). `Job::Db.start_worker(poll_interval:
+  1.second)` runs them continuously in background fibers (up to
+  `concurrency` at once, `queues:` to select) and stops after requests
+  drain in `listen_gracefully`; generated apps call it from the boot file
+  when the adapter is `:db`. `work_once` and `drain` remain for custom
+  loops and scripts.
 - `:redis` is the durable alternative when the app already runs Redis:
   `Job::Redis.configure(url: ENV["REDIS_URL"])`, then
   `Job::Redis.work_once`/`drain` the same way. It uses the built-in RESP2
@@ -1275,9 +1308,9 @@ Crystal is compiled and statically typed, which changes a few things:
 - **No `send`, `constantize` or `method_missing`.** Controllers, routes,
   jobs, mailboxes and models generate their dispatch code at compile time
   through macros and `inherited` hooks. Any public method on a controller
-  that takes no arguments becomes an action. Avoid public zero-argument
-  methods that take a block, and public zero-argument class methods, in
-  controllers.
+  that takes no arguments and no block becomes an action (block-taking
+  methods, such as named `around_action` filters, never do). Avoid public
+  zero-argument class methods in controllers.
 - **Templates are compiled.** ECR is compiled into the binary and
   `<%= %>` does not escape.
 - **Static types at the edges.** Columns, route helpers and job payloads

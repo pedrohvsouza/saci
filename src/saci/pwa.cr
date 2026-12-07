@@ -153,13 +153,17 @@ module Saci
 
     # `<link rel="manifest">`, optional theme-color/apple-touch-icon, and the
     # service-worker registration script. Pass `service_worker: nil` (or
-    # `register: false`) to omit registration.
+    # `register: false`) to omit registration. The registration script is
+    # inline: `nonce:` lets it run under a `script-src 'self' 'nonce'`
+    # policy (the controller helper passes the request's nonce when the
+    # policy uses one).
     def self.pwa_tags(manifest_path : String = "/manifest.json",
                       service_worker : String? = "/service-worker.js",
                       theme_color : String? = nil,
                       icon : String? = nil,
                       scope : String = "/",
-                      register : Bool = true) : String
+                      register : Bool = true,
+                      nonce : String? = nil) : String
       String.build do |io|
         io << %(<link rel="manifest" href=") << HTML.escape(manifest_path) << %(">)
         if color = theme_color
@@ -169,7 +173,9 @@ module Saci
           io << %(\n<link rel="apple-touch-icon" href=") << HTML.escape(apple_icon) << %(">)
         end
         if register && (worker = service_worker)
-          io << "\n<script>\n"
+          io << "\n<script"
+          Saci.nonce_attribute(io, nonce)
+          io << ">\n"
           io << "if (\"serviceWorker\" in navigator) {\n"
           io << "  window.addEventListener(\"load\", function () {\n"
           io << "    navigator.serviceWorker.register(" << script_json(worker)

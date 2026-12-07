@@ -3,8 +3,10 @@
  *
  * A deliberately small subset of Hotwire Stimulus:
  *   - scans `data-controller="hello world"` and instantiates registered classes
- *   - resolves unregistered identifiers from `window.__SACI_STIMULUS_MODULES__`
- *     (identifier => ES module specifier) using dynamic `import()`
+ *   - resolves unregistered identifiers from the module manifest
+ *     (identifier => ES module specifier) using dynamic `import()`; the
+ *     manifest is read from `<script type="application/json"
+ *     data-stimulus-modules>` and/or `window.__SACI_STIMULUS_MODULES__`
  *   - binds `data-action="click->hello#greet"` (also `keydown.esc->...`,
  *     `.prevent`, `.stop`, `.self`, `.once`, `.capture`, `.passive`)
  *   - provides `this.targets.find/findAll/has` over
@@ -24,7 +26,17 @@
 (function () {
   "use strict";
 
-  var modules = Object.assign({}, window.__SACI_STIMULUS_MODULES__ || {});
+  function manifestFromDocument() {
+    var element = document.querySelector("script[data-stimulus-modules]");
+    if (!element) return {};
+    try {
+      return JSON.parse(element.textContent || "{}") || {};
+    } catch (_error) {
+      return {};
+    }
+  }
+
+  var modules = Object.assign({}, manifestFromDocument(), window.__SACI_STIMULUS_MODULES__ || {});
   var registry = new Map();
   var instances = new WeakMap();       // Element -> Map(identifier -> instance)
   var loading = new Map();             // identifier -> Promise

@@ -18,6 +18,13 @@ module Saci
   module Deploy
   end
 
+  # Runs *block* when the server shuts down gracefully (`listen_gracefully`
+  # on SIGTERM/SIGINT), after in-flight requests have drained. Process-wide;
+  # see `Deploy::GracefulShutdown.on_shutdown`.
+  def self.on_shutdown(&block : -> Nil) : Nil
+    Deploy::GracefulShutdown.on_shutdown(&block)
+  end
+
   class Application
     # Like `listen`, but installs SIGTERM/SIGINT handlers and waits for
     # in-flight requests before returning. `listen` is intentionally unchanged
@@ -25,9 +32,12 @@ module Saci
     #
     # ```
     # shutdown = Saci::Deploy::GracefulShutdown.new(timeout: 10.seconds)
-    # shutdown.on_shutdown { Saci::Job.stop }
+    # shutdown.on_shutdown { Saci::Recurring.stop }
     # app.listen_gracefully(3000, "0.0.0.0", shutdown: shutdown)
     # ```
+    #
+    # Hooks registered with `Saci.on_shutdown` run too, after these
+    # (`Saci::Job::Db.start_worker` stops its worker that way).
     def listen_gracefully(port : Int32 = 3000, host : String = "127.0.0.1", shutdown : Deploy::GracefulShutdown? = nil, reuse_port : Bool? = nil) : Nil
       boot
       Saci::GCTuner.start_from_env
