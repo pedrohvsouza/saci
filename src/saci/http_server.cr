@@ -21,6 +21,12 @@ module Saci
   # `socket_buffer_size` (`Saci.config.socket_buffer_size`, 8 KiB by default)
   # is applied before the first read, so a request never allocates the big
   # buffers. `nil` keeps the stdlib default.
+  #
+  # Accepted TCP sockets get `TCP_NODELAY`. A response larger than the
+  # socket buffer leaves in several writes, and with Nagle on, the last one
+  # waits for the client's delayed ACK (~40ms on Linux) on every keep-alive
+  # request. Writes are already coalesced by the buffer, so Nagle adds
+  # nothing but that stall.
   class HTTPServer < ::HTTP::Server
     property socket_buffer_size : Int32?
 
@@ -29,6 +35,13 @@ module Saci
     end
 
     private def handle_client(io : IO)
+      if io.is_a?(TCPSocket)
+        begin
+          io.tcp_nodelay = true
+        rescue Socket::Error
+          # The client already hung up; the stdlib handles the closed socket.
+        end
+      end
       if (size = @socket_buffer_size) && io.is_a?(IO::Buffered)
         begin
           io.buffer_size = size
