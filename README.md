@@ -1089,6 +1089,19 @@ user.signed_id(purpose: "login", expires_in: 15.minutes)
   resets.
 - **Tokens**: `JWT` (HS256/384/512), `TOTP` (codes,
   provisioning URIs, backup codes), and `has_two_factor` for models.
+- **Phone codes**: `OTP.send_code(phone, purpose: "login", ip: ip)` sends
+  a one-time code by SMS or WhatsApp, and `OTP.verify(phone, code,
+  purpose: "login", ip: ip)` checks it. Only HMACs of the code and the
+  phone are stored (`saci_otp_codes`). Codes expire (`expires_in`), lock
+  after `max_attempts`, work once and cannot be resent before
+  `resend_cooldown`. Each send counts against `Throttle` per phone and per
+  IP (`phone_limit`, `ip_limit`), and each check per IP
+  (`verify_ip_limit`). Use `Throttle.store = :db` when several processes
+  send codes. Delivery adapters work like the mailer ones: `:log` (the
+  default), `:test` (`OTP.last_code(phone)`, `OTP::TestHelpers`),
+  `OTP::TwilioDelivery`, `OTP::WebhookDelivery`, or a subclass of
+  `OTP::HttpDeliveryMethod`. `OTP.create_table(self)` creates the table
+  from a migration, and `OTP.prune` deletes expired codes.
 - **Secrets**: `SECRET_KEY_BASE` or encrypted credentials. Production
   refuses to boot without a secret.
 - **Keyed hashes**: `Crypto.hmac_hex(:national_id_index, value)` is an
