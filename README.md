@@ -990,12 +990,28 @@ Throttle.throttle("logins/ip", limit: 5, period: 1.minute) do |ctx|
 end
 Throttle.safelist { |ctx| Throttle.client_ip(ctx) == "127.0.0.1" }
 Throttle.store = Throttle::RedisStore.new(ENV["REDIS_URL"])
+Throttle.store = :db                       # database-backed, no Redis needed
+
+# Outside a request (per phone, per account, background work):
+if retry_after = Throttle.hit("otp/phone", phone, limit: 3, period: 10.minutes)
+  # over the limit; retry_after is in seconds
+end
 ```
 
 Fixed windows. Throttled requests get 429 with `Retry-After`; blocklisted
 requests get 403. If the store is unreachable, requests are allowed and a
 warning is logged. In controllers, `rate_limit to:, within:` uses the
 same store.
+
+Stores: `MemoryStore` (the default, one process), `RedisStore`, and
+`DbStore`, which shares counters between processes through any
+SQLite, PostgreSQL or MySQL database. `Throttle.store = :db` uses the
+primary database (the same default as `:db` jobs and the cache);
+`DbStore.new(url: ...)` or `DbStore.new(database: "cache")` use another
+one. Each hit is a single upsert into `saci_throttle_counters`; ended
+windows are pruned by the store about once a minute, or with
+`store.prune` from a recurring job. The table is created on first use, or
+from a migration with `Saci::Throttle::DbStore.create_table(self)`.
 
 `client_ip` is the address `Middleware::RemoteIp` resolved. It never reads
 `X-Forwarded-For` itself, because clients can send any value there. Behind

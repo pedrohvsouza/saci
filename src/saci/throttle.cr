@@ -2,7 +2,8 @@ require "set"
 
 module Saci
   # Rack::Attack-style throttling (fixed windows, in-process by default,
-  # Redis-shared across processes with `Throttle::RedisStore`).
+  # shared across processes with `Throttle::RedisStore` or
+  # `Throttle::DbStore`).
   #
   # ```
   # Saci::Throttle.throttle("logins/ip", limit: 5, period: 1.minute) do |ctx|
@@ -161,7 +162,7 @@ module Saci
     @@store_mutex = Mutex.new
 
     # Counter backend (default: in-process `MemoryStore`). Swap for
-    # `RedisStore` to share windows across processes:
+    # `RedisStore` or `DbStore` to share windows across processes:
     # `Saci::Throttle.store = Saci::Throttle::RedisStore.new(url)`.
     def self.store : Store
       @@store_mutex.synchronize { @@store }
@@ -169,6 +170,17 @@ module Saci
 
     def self.store=(store : Store) : Nil
       @@store_mutex.synchronize { @@store = store }
+    end
+
+    # `Saci::Throttle.store = :db` (the primary database, see `DbStore`)
+    # or `= :memory`.
+    def self.store=(kind : Symbol) : Nil
+      case kind
+      when :memory then self.store = MemoryStore.new
+      when :db     then self.store = DbStore.new
+      else
+        raise ArgumentError.new("Unknown throttle store #{kind.inspect} (expected :memory or :db, or assign a Saci::Throttle::Store)")
+      end
     end
 
     def self.throttle(name : String | Symbol, limit : Int32, period : Time::Span, &discriminator : HTTP::Server::Context -> String?) : Nil
@@ -262,29 +274,47 @@ module Saci
       return nil if @@mutex.synchronize { @@rules.empty? }
       return nil if safelisted?(context)
       rules = @@mutex.synchronize { @@rules.dup }
-      store = @@store_mutex.synchronize { @@store }
-      now = Time.utc.to_unix
       rules.each do |rule|
         key = rule.key_for.call(context)
         next if key.nil?
-        period_secs = rule.period.total_seconds.to_i
-        period_secs = 1 if period_secs < 1
-        window = now // period_secs
-        bucket = "#{rule.name}:#{key}:#{window}"
-        ttl = ((window + 1) * period_secs - now).to_i
-        ttl = 1 if ttl < 1
-        count = begin
-          store.increment(bucket, window, period_secs.to_i64, ttl)
-        rescue ex : Exception
-          STDERR.puts("warning: saci throttle store unreachable (#{ex.message}); allowing request (fail-open)")
-          next
-        end
-        if count > rule.limit
-          retry_after = (window + 1) * period_secs - now
-          return retry_after > 0 ? retry_after.to_i : 0
+        if retry_after = hit(rule.name, key, limit: rule.limit, period: rule.period)
+          return retry_after
         end
       end
       nil
     end
+
+    # Counts one hit for `key` under the rule `name` outside of a request
+    # (background work, per-phone or per-account limits) and answers like
+    # `check`: nil when allowed, or the seconds until the window resets
+    # once the count goes over `limit`. Uses the configured `store`, with
+    # the same fail-open behavior.
+    #
+    # ```
+    # if retry_after = Saci::Throttle.hit("otp/phone", phone, limit: 3, period: 10.minutes)
+    #   return too_many_requests(retry_after)
+    # end
+    # ```
+    def self.hit(name : String | Symbol, key : String, limit : Int32, period : Time::Span) : Int32?
+      store = @@store_mutex.synchronize { @@store }
+      now = Time.utc.to_unix
+      period_secs = period.total_seconds.to_i64
+      period_secs = 1_i64 if period_secs < 1
+      window = now // period_secs
+      bucket = "#{name}:#{key}:#{window}"
+      ttl = ((window + 1) * period_secs - now).to_i
+      ttl = 1 if ttl < 1
+      count = begin
+        store.increment(bucket, window, period_secs, ttl)
+      rescue ex : Exception
+        STDERR.puts("warning: saci throttle store unreachable (#{ex.message}); allowing request (fail-open)")
+        return nil
+      end
+      return nil unless count > limit
+      retry_after = (window + 1) * period_secs - now
+      retry_after > 0 ? retry_after.to_i : 0
+    end
   end
 end
+
+require "./throttle_db"
