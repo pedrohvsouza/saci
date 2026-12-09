@@ -570,6 +570,35 @@ Post.transaction(isolation: :serializable) { post.lock!; ... }
   File.open("db/raw/sectors.csv") { |io| Record.copy_from("raw_sectors", %w[code name population], io, header: true) }
   School.copy_from(rows.each.map { |r| {code: r[0], name: r[1]} }, columns: [:code, :name])
   ```
+- **Read-only models and materialized views**: `read_only` in a model
+  (typically one backed by a view) makes `save`, `update`,
+  `update_columns`, `touch` and `destroy` raise `ReadOnlyRecord`;
+  `Post.readonly.to_a` and `record.readonly!` do the same per record.
+  On PostgreSQL, migrations get `create_materialized_view(name, sql,
+  with_data: true)` (reversible), `drop_materialized_view` and
+  `refresh_materialized_view(name, concurrently: false)`; at runtime use
+  `Record.refresh_materialized_view(name)` or `Model.refresh_materialized_view`
+  (`concurrently: true` keeps the view readable but needs a unique
+  index, added with `add_index`). `Record.materialized_view_exists?` and
+  `Record.materialized_views` introspect them, schema dumps keep them
+  with their indexes (recreated after tables and views), and
+  `check_schema!` compares a view-backed model with the view's columns.
+  Materialized views raise `ArgumentError` on SQLite and MySQL.
+
+  ```crystal
+  create_materialized_view :sector_indicators, <<-SQL
+    SELECT s.id AS sector_id, count(e.id) AS enrolled FROM sectors s LEFT JOIN enrollments e ON e.sector_id = s.id GROUP BY s.id
+  SQL
+  add_index :sector_indicators, :sector_id, unique: true
+
+  class SectorIndicator < ApplicationRecord
+    read_only
+    column sector_id : Int64, primary: true
+    column enrolled : Int64
+  end
+
+  SectorIndicator.refresh_materialized_view(concurrently: true)
+  ```
 
 ## Databases
 

@@ -507,9 +507,8 @@ module Saci
         spawn(annotations: @annotations + comments.to_a.map { |c| c.to_s })
       end
 
-      # `readonly` — Rails marks loaded records read-only. Saci has no
-      # per-record read-only enforcement, so this is a documented marker
-      # (the flag is preserved across chaining but does not block writes).
+      # `readonly` — records loaded by this query are read-only: saving,
+      # updating, touching or destroying them raises `ReadOnlyRecord`.
       def readonly(value : Bool = true) : Query(T)
         spawn(readonly_flag: value)
       end
@@ -693,6 +692,7 @@ module Saci
             results << (sti_column ? load_sti_row(rs, ad, col_types, sti_column) : load_indexed_row(rs, ad, col_types))
           end
         end
+        results.each(&.readonly!) if @readonly_flag
         unless (@includes.empty? && @nested_includes.empty?) || results.empty?
           preloaded = [] of Saci::Record::Base
           results.each { |r| preloaded << r }
