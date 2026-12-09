@@ -6,6 +6,7 @@ require "json"
 require "big"
 require "./record/inflector"
 require "./record/errors"
+require "./record/types"
 require "./record/query"
 require "./record/base"
 require "./record/migration"
@@ -87,7 +88,11 @@ module Saci
     # Array(String)`), stored natively as `TEXT[]` on PostgreSQL and as
     # JSON text on SQLite/MySQL. `BigDecimal` covers exact `Decimal`
     # columns (money) after G297 — stored as canonical text on SQLite.
-    alias Value = String | Int32 | Int64 | Float32 | Float64 | Bool | Time | Bytes | Array(String) | BigDecimal | Nil
+    # Numeric arrays and `Hash(String, String)` follow the same rule
+    # (native `INTEGER[]`/`HSTORE` on PostgreSQL, JSON text elsewhere);
+    # `UUID` is native on PostgreSQL and canonical text elsewhere.
+    # `CustomValue` carries attributes of types added with `register_type`.
+    alias Value = String | Int16 | Int32 | Int64 | Float32 | Float64 | Bool | Time | Bytes | UUID | Array(String) | Array(Int32) | Array(Int64) | Array(Float64) | Hash(String, String) | BigDecimal | CustomValue | Nil
 
     # Database adapters, detected from the connection URL scheme
     # (`sqlite3://` → `:sqlite`, `postgres(ql)://` → `:postgres`,
@@ -607,6 +612,12 @@ module Saci
     # (TEXT affinity preserves every digit; NUMERIC affinity would coerce
     # through REAL); PostgreSQL/MySQL parse the string into their native
     # NUMERIC/DECIMAL type without a Float64 round-trip.
+    #
+    # `UUID` binds natively on PostgreSQL and as its canonical lowercase
+    # text elsewhere. Numeric arrays bind as PG arrays on PostgreSQL and
+    # JSON text elsewhere; `Hash(String, String)` binds as an `hstore`
+    # literal on PostgreSQL and JSON text elsewhere. Values of a type
+    # added with `register_type` go through that type's `to_db`.
     def self.to_db(v : Object, adapter : Adapter = :sqlite) : Value
       case v
       when Nil                                           then nil
@@ -614,8 +625,16 @@ module Saci
       when Time                                          then adapter == :sqlite ? v.to_rfc3339 : v
       when BigDecimal                                    then v.to_s
       when String, Int32, Int64, Float32, Float64, Bytes then v
-      when Array(String)                                 then adapter == :postgres ? v : v.to_json
+      when Int16                                         then adapter == :postgres ? v : v.to_i32
+      when UUID                                          then adapter == :postgres ? v : v.to_s
+      when Array(String), Array(Int32), Array(Int64), Array(Float64)
+        adapter == :postgres ? v : v.to_json
+      when Hash(String, String) then adapter == :postgres ? hstore_literal(v) : v.to_json
+      when CustomValue          then v.to_db(adapter).as(Value)
       else
+        if custom = custom_value?(v)
+          return custom.to_db(adapter).as(Value)
+        end
         raise ArgumentError.new("Unsupported query value: #{v.inspect} (#{v.class})")
       end
     end
@@ -629,6 +648,7 @@ module Saci
       when String then v.strip.empty?
       when Bytes  then v.empty?
       when Array  then v.empty?
+      when Hash   then v.empty?
       else             false
       end
     end
@@ -682,7 +702,13 @@ module Saci
       when String        then "'#{default.gsub("'", "''")}'"
       when Time          then "'#{default.to_rfc3339}'"
       when Array(String) then "'#{default.to_json.gsub("'", "''")}'"
-      else                    nil
+      when UUID          then "'#{default}'"
+      when Array(Int32), Array(Int64), Array(Float64)
+        adapter == :postgres ? "'{#{default.join(",")}}'" : "'#{default.to_json}'"
+      when Hash(String, String)
+        literal = adapter == :postgres ? hstore_literal(default) : default.to_json
+        "'#{literal.gsub("'", "''")}'"
+      else nil
       end
     end
 
@@ -697,11 +723,13 @@ module Saci
     # PostgreSQL, `DATETIME(fsp)` on MySQL, ignored on SQLite).
     def self.db_type(logical : Symbol, adapter : Adapter, enum_values : Array(String)? = nil, enum_type : String? = nil, precision : Int32? = nil, scale : Int32? = nil) : String
       case logical
-      when :string  then "VARCHAR(255)"
-      when :text    then "TEXT"
-      when :integer then "INTEGER"
-      when :bigint  then adapter == :sqlite ? "INTEGER" : "BIGINT"
-      when :float   then adapter == :sqlite ? "REAL" : (adapter == :postgres ? "DOUBLE PRECISION" : "DOUBLE")
+      when :string   then "VARCHAR(255)"
+      when :text     then "TEXT"
+      when :integer  then "INTEGER"
+      when :bigint   then adapter == :sqlite ? "INTEGER" : "BIGINT"
+      when :smallint then adapter == :sqlite ? "INTEGER" : "SMALLINT"
+      when :float    then adapter == :sqlite ? "REAL" : (adapter == :postgres ? "DOUBLE PRECISION" : "DOUBLE")
+      when :real     then adapter == :mysql ? "FLOAT" : "REAL"
       when :decimal
         # SQLite's NUMERIC/REAL affinity would round exact decimals through
         # a binary float. `TEXT_DECIMAL` has TEXT affinity, so the canonical
@@ -753,9 +781,17 @@ module Saci
         end
         # PostgreSQL stores string arrays natively (`TEXT[]`, bound as a PG
         # array); elsewhere they are JSON-encoded text (like `:json`).
-      when :string_array then adapter == :postgres ? "TEXT[]" : "TEXT"
-      when :serial       then adapter == :postgres ? "BIGSERIAL" : (adapter == :mysql ? "BIGINT" : "INTEGER")
-      else                    raise ArgumentError.new("Unknown column type #{logical}")
+      when :string_array  then adapter == :postgres ? "TEXT[]" : "TEXT"
+      when :integer_array then adapter == :postgres ? "INTEGER[]" : "TEXT"
+      when :bigint_array  then adapter == :postgres ? "BIGINT[]" : "TEXT"
+      when :float_array   then adapter == :postgres ? "DOUBLE PRECISION[]" : "TEXT"
+      when :serial        then adapter == :postgres ? "BIGSERIAL" : (adapter == :mysql ? "BIGINT" : "INTEGER")
+      else
+        if type = registered_migration_type?(logical)
+          type.db_type(adapter)
+        else
+          raise ArgumentError.new("Unknown column type #{logical}")
+        end
       end
     end
 
@@ -924,6 +960,49 @@ module Saci
           rs.read(String?)
         end
       when "Bytes" then rs.read(Bytes?)
+      when "Int16"
+        case v = rs.read
+        when Nil    then nil
+        when Number then v.to_i16
+        else             to_i16(v.to_s)
+        end
+      when "Float32"
+        case v = rs.read
+        when Nil    then nil
+        when Number then v.to_f32
+        else             to_f32(v.to_s)
+        end
+      when "UUID"
+        case v = rs.read
+        when Nil    then nil
+        when UUID   then v
+        when String then to_uuid(v)
+        when Bytes  then to_uuid(v)
+        else             to_uuid(v.to_s)
+        end
+      when "Array(Int32)", "Array(Int64)", "Array(Float64)"
+        els = case v = rs.read
+              when Array  then driver_array_elements(v)
+              when String then parse_json_array(v)
+              when Bytes  then parse_json_array(String.new(v))
+              else             nil
+              end
+        return nil unless els
+        case col_type
+        when "Array(Int32)" then int32_elements(els)
+        when "Array(Int64)" then int64_elements(els)
+        else                     float64_elements(els)
+        end
+      when "Hash(String, String)"
+        case v = rs.read
+        when Nil                  then nil
+        when Hash(String, String) then v
+        when String               then parse_string_hash?(v)
+        when JSON::PullParser     then parse_string_hash?(v.read_raw)
+        when Bytes
+          adapter == :postgres ? decode_hstore_binary(v) : parse_string_hash?(String.new(v))
+        else nil
+        end
         # `:string_array` (`column tags : Array(String)`): PostgreSQL
         # decodes `TEXT[]` to a native array; SQLite/MySQL read back the
         # JSON-encoded text `to_db` wrote.
@@ -936,7 +1015,12 @@ module Saci
         when Bytes         then parse_string_array?(String.new(v))
         else                    nil
         end
-      else rs.read(String?)
+      else
+        if type = registered_type?(col_type)
+          type.read_value(rs, adapter)
+        else
+          rs.read(String?)
+        end
       end
     end
   end

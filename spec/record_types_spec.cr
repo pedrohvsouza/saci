@@ -1,0 +1,370 @@
+require "spec"
+require "file_utils"
+require "../src/saci"
+require "../src/saci/testing"
+
+{% if env("PG_URL") %}
+  require "pg"
+{% end %}
+
+record TypesMoney, cents : Int64 do
+  def to_s(io : IO) : Nil
+    io << cents
+  end
+end
+
+class TypesMoneyType < Saci::Record::Type(TypesMoney)
+  def db_type(adapter : Saci::Record::Adapter) : String
+    adapter == :postgres ? "BIGINT" : "INTEGER"
+  end
+
+  def to_db(value : TypesMoney, adapter : Saci::Record::Adapter) : Saci::Record::Value
+    value.cents
+  end
+
+  def from_db(raw : Saci::Record::Value) : TypesMoney?
+    Saci::Record.to_i64(raw).try { |cents| TypesMoney.new(cents) }
+  end
+
+  def as_json(value : TypesMoney) : JSON::Any
+    JSON::Any.new(value.cents)
+  end
+end
+
+Saci::Record.register_type(TypesMoney, TypesMoneyType.new, migration_type: :money_cents)
+
+record TypesUnregistered, x : Int32
+
+class TypesCreate < Saci::Record::Migration
+  def change
+    create_table :types_authors, id: :uuid do |t|
+      t.string :name
+      t.timestamps
+    end
+    create_table :types_posts, id: :uuid do |t|
+      t.references :types_author, type: :uuid
+      t.string :title
+    end
+    create_table :types_samples do |t|
+      t.uuid :token
+      t.smallint :rank
+      t.real :ratio
+      t.integer_array :small_ids
+      t.bigint_array :big_ids
+      t.float_array :scores
+      t.hstore :meta
+      t.column :price, :money_cents
+    end
+  end
+end
+
+class TypesAuthor < Saci::Record::Base
+  table "types_authors"
+  column id : UUID, primary: true
+  column name : String
+  timestamps
+
+  has_many :types_posts, class_name: TypesPost, foreign_key: :types_author_id
+end
+
+class TypesPost < Saci::Record::Base
+  table "types_posts"
+  column id : UUID, primary: true
+  column types_author_id : UUID
+  column title : String
+
+  belongs_to :types_author, class_name: TypesAuthor
+end
+
+class TypesSample < Saci::Record::Base
+  table "types_samples"
+  column id : Int64, primary: true
+  column token : UUID
+  column rank : Int16
+  column ratio : Float32
+  column small_ids : Array(Int32)
+  column big_ids : Array(Int64)
+  column scores : Array(Float64)
+  column meta : Hash(String, String)
+  column price : TypesMoney
+end
+
+class TypesBroken < Saci::Record::Base
+  table "types_samples"
+  column id : Int64, primary: true
+  column thing : TypesUnregistered
+end
+
+TYPES_DB_PATH = "/tmp/opencode/saci_record_types_test.db"
+
+def types_db : DB::Database
+  Saci::Record::Base.connection.as(DB::Database)
+end
+
+def types_sample_round_trip
+  token = UUID.v4
+  s = TypesSample.create!(token: token, rank: 7_i16, ratio: 1.5_f32, small_ids: [1, 2, 3],
+    big_ids: [9_000_000_000_i64], scores: [0.5, 2.25], meta: {"a" => "1", "quote\"d" => "x=>y"},
+    price: TypesMoney.new(1999))
+  got = TypesSample.find(s.id)
+  got.token.should eq(token)
+  got.rank.should eq(7_i16)
+  got.ratio.should eq(1.5_f32)
+  got.small_ids.should eq([1, 2, 3])
+  got.big_ids.should eq([9_000_000_000_i64])
+  got.scores.should eq([0.5, 2.25])
+  got.meta.should eq({"a" => "1", "quote\"d" => "x=>y"})
+  got.price.should eq(TypesMoney.new(1999))
+  got.changed?.should be_false
+
+  TypesSample.where(token: token).count.should eq(1)
+  TypesSample.where(token: token.to_s.upcase).count.should eq(1)
+  TypesSample.where(price: TypesMoney.new(1999)).count.should eq(1)
+  TypesSample.where(price: TypesMoney.new(1)).count.should eq(0)
+  TypesSample.where(price: [TypesMoney.new(1), TypesMoney.new(1999)]).count.should eq(1)
+  TypesSample.find_by(rank: 7_i16).try(&.id).should eq(s.id)
+
+  got.price = TypesMoney.new(2500)
+  got.price_changed?.should be_true
+  got.price_was.should eq(TypesMoney.new(1999))
+  got.save!
+  got.saved_change_to_price?.should be_true
+  got.price_previously_was.should eq(TypesMoney.new(1999))
+  TypesSample.find(s.id).price.should eq(TypesMoney.new(2500))
+
+  got.price = TypesMoney.new(2500)
+  got.price_changed?.should be_false
+
+  empty = TypesSample.create!(small_ids: [] of Int32, meta: {} of String => String)
+  TypesSample.find(empty.id).small_ids.should eq([] of Int32)
+  TypesSample.find(empty.id).meta.should eq({} of String => String)
+  TypesSample.find(empty.id).price.should be_nil
+end
+
+def types_uuid_end_to_end
+  author = TypesAuthor.create!(name: "Ana")
+  author.id.should be_a(UUID)
+  id = author.id.not_nil!
+
+  TypesAuthor.find(id).name.should eq("Ana")
+  TypesAuthor.find(id.to_s).name.should eq("Ana")
+  TypesAuthor.find(id.to_s.upcase).name.should eq("Ana")
+  TypesAuthor.find?("not-a-uuid").should be_nil
+  expect_raises(Saci::Record::RecordNotFound) { TypesAuthor.find(UUID.v4) }
+  TypesAuthor.where(id: id).count.should eq(1)
+  TypesAuthor.where(id: [id, UUID.v4]).count.should eq(1)
+  TypesAuthor.all.not(id: id).count.should eq(TypesAuthor.count - 1)
+
+  explicit = UUID.v4
+  TypesAuthor.create!(id: explicit, name: "Bia").id.should eq(explicit)
+  from_string = TypesAuthor.create!(id: "6F9619FF-8B86-D011-B42D-00CF4FC964FF", name: "Cid")
+  from_string.id.should eq(UUID.new("6f9619ff-8b86-d011-b42d-00cf4fc964ff"))
+  TypesAuthor.find("6f9619ff-8b86-d011-b42d-00cf4fc964ff").name.should eq("Cid")
+
+  post = TypesPost.new(title: "Hello")
+  post.types_author = author
+  post.save!
+  post.types_author_id.should eq(id)
+  TypesPost.find(post.id).types_author.try(&.name).should eq("Ana")
+  TypesAuthor.find(id).types_posts.map(&.title).should eq(["Hello"])
+  TypesPost.includes(:types_author).to_a.first.types_author.try(&.id).should eq(id)
+  TypesAuthor.includes(:types_posts).where(id: id).to_a.first.types_posts.size.should eq(1)
+  TypesPost.where(types_author_id: id.to_s).count.should eq(1)
+
+  json = JSON.parse(author.to_json)
+  json["id"].as_s.should eq(id.to_s)
+  author.as_json(only: ["id"])["id"].should eq(JSON::Any.new(id.to_s))
+
+  a = TypesAuthor.find(id)
+  a.name = "Ana Maria"
+  a.changed.should eq(["name"])
+  a.id = UUID.v4
+  a.id_changed?.should be_true
+  a.id_was.should eq(id)
+  a.id_change.should eq([id, a.id] of Saci::Record::Value)
+
+  ids = [UUID.v4, UUID.v4]
+  TypesAuthor.insert_all([{id: ids[0], name: "X"}, {id: ids[1].to_s, name: "Y"}]).should eq(2)
+  TypesAuthor.find(ids[1]).name.should eq("Y")
+  TypesAuthor.insert_all([{name: "Generated"}])
+  TypesAuthor.find_by(name: "Generated").try(&.id).should be_a(UUID)
+  returned = TypesAuthor.upsert_all([{id: ids[0], name: "X2"}], returning: [:id, :name])
+  returned = returned.as(Array(Hash(String, Saci::Record::Value)))
+  Saci::Record.to_uuid(returned.first["id"]).should eq(ids[0])
+  TypesAuthor.find(ids[0]).name.should eq("X2")
+
+  TypesSample.insert_all([{price: TypesMoney.new(42), token: UUID.v4}])
+  TypesSample.where(price: TypesMoney.new(42)).count.should eq(1)
+end
+
+describe "model column types" do
+  before_all do
+    FileUtils.mkdir_p(File.dirname(TYPES_DB_PATH))
+    File.delete(TYPES_DB_PATH) if File.exists?(TYPES_DB_PATH)
+    Saci::Record::Base.connection = DB.open("sqlite3://#{TYPES_DB_PATH}")
+    Saci::Record::Migrator.migrate(types_db, [TypesCreate] of Saci::Record::Migration.class)
+  end
+
+  after_all do
+    types_db.close
+  end
+
+  it "stores UUIDs as canonical text on SQLite" do
+    types_db.scalar("SELECT type FROM pragma_table_info('types_authors') WHERE name = 'id'").should eq("TEXT")
+    a = TypesAuthor.create!(name: "Text")
+    types_db.scalar(%(SELECT "id" FROM "types_authors" WHERE "name" = 'Text')).should eq(a.id.to_s)
+  end
+
+  it "round-trips UUID primary and foreign keys end to end" do
+    types_uuid_end_to_end
+  end
+
+  it "round-trips Int16, Float32, numeric arrays, string hashes and custom types" do
+    types_sample_round_trip
+  end
+
+  it "stores arrays and hashes as JSON text on SQLite" do
+    s = TypesSample.create!(small_ids: [4, 5], meta: {"k" => "v"})
+    types_db.scalar(%(SELECT "small_ids" FROM "types_samples" WHERE "id" = #{s.id})).should eq("[4,5]")
+    types_db.scalar(%(SELECT "meta" FROM "types_samples" WHERE "id" = #{s.id})).should eq(%({"k":"v"}))
+  end
+
+  it "serializes the new types to JSON" do
+    s = TypesSample.create!(token: UUID.new("6f9619ff-8b86-d011-b42d-00cf4fc964ff"), rank: 3_i16,
+      small_ids: [1], scores: [0.5], meta: {"a" => "b"}, price: TypesMoney.new(10))
+    json = JSON.parse(TypesSample.find(s.id).to_json)
+    json["token"].should eq(JSON::Any.new("6f9619ff-8b86-d011-b42d-00cf4fc964ff"))
+    json["rank"].should eq(JSON::Any.new(3_i64))
+    json["small_ids"].should eq(JSON.parse("[1]"))
+    json["scores"].should eq(JSON.parse("[0.5]"))
+    json["meta"].should eq(JSON.parse(%({"a":"b"})))
+    json["price"].should eq(JSON::Any.new(10_i64))
+    TypesSample.find(s.id).as_json["price"].should eq(JSON::Any.new(10_i64))
+  end
+
+  it "casts form strings into the declared types" do
+    s = TypesSample.new
+    s.__saci_set_attr("rank", "12")
+    s.__saci_set_attr("token", "6f9619ff-8b86-d011-b42d-00cf4fc964ff")
+    s.__saci_set_attr("price", "300")
+    s.__saci_set_attr("small_ids", "[1, 2]")
+    s.rank.should eq(12_i16)
+    s.token.should eq(UUID.new("6f9619ff-8b86-d011-b42d-00cf4fc964ff"))
+    s.price.should eq(TypesMoney.new(300))
+    s.small_ids.should eq([1, 2])
+    s.token = "garbage"
+    s.token.should be_nil
+  end
+
+  it "renders registered migration types and new logical types" do
+    Saci::Record.db_type(:money_cents, :sqlite).should eq("INTEGER")
+    Saci::Record.db_type(:money_cents, :postgres).should eq("BIGINT")
+    Saci::Record.db_type(:smallint, :postgres).should eq("SMALLINT")
+    Saci::Record.db_type(:smallint, :sqlite).should eq("INTEGER")
+    Saci::Record.db_type(:real, :postgres).should eq("REAL")
+    Saci::Record.db_type(:real, :mysql).should eq("FLOAT")
+    Saci::Record.db_type(:integer_array, :postgres).should eq("INTEGER[]")
+    Saci::Record.db_type(:bigint_array, :postgres).should eq("BIGINT[]")
+    Saci::Record.db_type(:float_array, :postgres).should eq("DOUBLE PRECISION[]")
+    Saci::Record.db_type(:float_array, :sqlite).should eq("TEXT")
+    expect_raises(ArgumentError, /built-in/) do
+      Saci::Record.register_type(TypesMoney, TypesMoneyType.new, migration_type: :uuid)
+    end
+  end
+
+  it "raises a clear error for a column type nobody registered" do
+    expect_raises(ArgumentError, /No column type registered for TypesUnregistered/) do
+      TypesBroken.new
+    end
+  end
+
+  it "dumps and reloads a UUID-keyed schema" do
+    dump = Saci::Record::Schema.dump(types_db)
+    dump.should contain(%(ColumnDef.new("id", :uuid, false, nil, true)))
+    tables = Saci::Record::Schema.introspect(types_db).select { |t| t.name.in?("types_authors", "types_posts") }
+    path = "#{TYPES_DB_PATH}.reload"
+    File.delete(path) if File.exists?(path)
+    db = DB.open("sqlite3://#{path}")
+    begin
+      Saci::Record::Schema.load(db, tables)
+      Saci::Record::Schema.introspect(db).map { |t| t.columns.map { |c| {c.name, c.logical_type} } }
+        .should eq(tables.map { |t| t.columns.map { |c| {c.name, c.logical_type} } })
+      db.scalar("SELECT type FROM pragma_table_info('types_authors') WHERE name = 'id'").should eq("TEXT")
+    ensure
+      db.close
+      File.delete(path) if File.exists?(path)
+    end
+  end
+end
+
+describe "hstore codec" do
+  it "builds hstore literals with escaping" do
+    Saci::Record.hstore_literal({"a" => "1", %(q"\\) => "v"}).should eq(%("a"=>"1", "q\\"\\\\"=>"v"))
+  end
+
+  it "decodes the binary hstore wire format" do
+    io = IO::Memory.new
+    io.write_bytes(2_i32, IO::ByteFormat::NetworkEndian)
+    io.write_bytes(1_i32, IO::ByteFormat::NetworkEndian)
+    io << "a"
+    io.write_bytes(1_i32, IO::ByteFormat::NetworkEndian)
+    io << "b"
+    io.write_bytes(1_i32, IO::ByteFormat::NetworkEndian)
+    io << "n"
+    io.write_bytes(-1_i32, IO::ByteFormat::NetworkEndian)
+    Saci::Record.decode_hstore_binary(io.to_slice).should eq({"a" => "b"})
+  end
+end
+
+{% if env("PG_URL") %}
+  describe "model column types on PostgreSQL" do
+    it "uses native uuid, smallint, real, arrays and hstore" do
+      url = ENV["PG_URL"]
+      db = Saci::Record.establish_connection("types_pg", url)
+      begin
+        ad = :postgres
+        Saci::Record.exec_compat(db, "CREATE EXTENSION IF NOT EXISTS hstore")
+        {"types_posts", "types_authors", "types_samples"}.each do |t|
+          Saci::Record.exec_compat(db, "DROP TABLE IF EXISTS #{Saci::Record.quote(t, ad)} CASCADE")
+        end
+        Saci::Record.exec_compat(db, %(DELETE FROM "schema_migrations" WHERE "name" = 'TypesCreate')) rescue nil
+        Saci::Record::Migrator.migrate(db, [TypesCreate] of Saci::Record::Migration.class)
+        types = {} of String => String
+        Saci::Record.query_compat(db, "SELECT column_name, udt_name FROM information_schema.columns WHERE table_name IN ('types_authors', 'types_samples')") do |rs|
+          rs.each { types[rs.read(String)] = rs.read(String) }
+        end
+        types["id"]?.should_not be_nil
+        types["token"].should eq("uuid")
+        types["rank"].should eq("int2")
+        types["ratio"].should eq("float4")
+        types["small_ids"].should eq("_int4")
+        types["big_ids"].should eq("_int8")
+        types["scores"].should eq("_float8")
+        types["meta"].should eq("hstore")
+        types["price"].should eq("int8")
+        Saci::Record.scalar_compat(db, "SELECT data_type FROM information_schema.columns WHERE table_name = 'types_authors' AND column_name = 'id'").should eq("uuid")
+
+        Saci::Record.connected_to("types_pg") do
+          types_uuid_end_to_end
+          types_sample_round_trip
+          s = TypesSample.create!(meta: {"k" => "v"})
+          Saci::Record.scalar_compat(db, "SELECT meta -> 'k' FROM types_samples WHERE id = ?", [s.id] of Saci::Record::Value).should eq("v")
+        end
+
+        dump = Saci::Record::Schema.dump(db)
+        dump.should contain(%(ColumnDef.new("id", :uuid, false, nil, true)))
+        dump.should contain("ColumnDef.new(\"types_author_id\", :uuid")
+      ensure
+        {"types_posts", "types_authors", "types_samples"}.each do |t|
+          Saci::Record.exec_compat(db, "DROP TABLE IF EXISTS #{Saci::Record.quote(t, :postgres)} CASCADE") rescue nil
+        end
+        db.close
+        Saci::Record.remove_connection("types_pg")
+      end
+    end
+  end
+{% else %}
+  pending "model column types on PostgreSQL (set PG_URL at compile time)" do
+    raise "needs PG_URL"
+  end
+{% end %}

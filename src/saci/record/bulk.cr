@@ -27,6 +27,8 @@ module Saci
     # `created_at` / `updated_at` are filled with `Time.utc` for models
     # declaring `timestamps` when a row omits them (explicit values are
     # honored). Validations and callbacks are skipped, like Rails.
+    # A `UUID` primary key missing from a row is generated (`UUID.v4`) on
+    # SQLite/MySQL; PostgreSQL applies the column default.
     #
     # Limitation: rows are sent in one statement (no automatic chunking),
     # so very large batches can hit adapter parameter limits.
@@ -60,6 +62,16 @@ module Saci
           end
         end
 
+        conn = connection
+        ad = Record.adapter_of(conn)
+        pk = __saci_primary_key
+        if ad != :postgres && __saci_column_type(pk) == "UUID"
+          normalized.each { |row| row[pk] = UUID.v4 if row[pk]?.nil? }
+        end
+        normalized.map! do |row|
+          row.to_h { |key, value| {key, __saci_coerce_column(key, value, keep_invalid: true).as(Value)} }
+        end
+
         if __saci_timestamps?
           now = Time.utc
           normalized.each do |row|
@@ -74,8 +86,6 @@ module Saci
         end
         return(ret_cols.empty? ? 0_i64 : [] of Hash(String, Value)) if columns.empty?
 
-        conn = connection
-        ad = Record.adapter_of(conn)
         table = Record.quote(table_name, ad)
         target = __saci_bulk_columns(unique_by)
         target = [__saci_primary_key] if target.empty?
@@ -172,10 +182,10 @@ module Saci
           h = {} of String => Value
           case row
           when NamedTuple
-            row.each { |k, v| h[k.to_s] = v.as(Value) }
+            row.each { |k, v| h[k.to_s] = Record.to_value(v) }
           when Hash
             row.each do |k, v|
-              h[k.to_s] = v.as(Value)
+              h[k.to_s] = Record.to_value(v)
             end
           else
             raise ArgumentError.new("insert_all/upsert_all rows must be NamedTuple or Hash (got #{row.class})")

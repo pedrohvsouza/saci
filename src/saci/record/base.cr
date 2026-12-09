@@ -47,12 +47,15 @@ module Saci
     # Post.where(published: true).order(views: :desc).limit(5).to_a
     # ```
     #
-    # Supported column types: `Int32`, `Int64`, `Float64`, `String`,
-    # `Bool`, `Time`, `Bytes` (all automatically nilable), plus logical
-    # types `Decimal` (exact `BigDecimal`-backed money — G297), `Date`
-    # (Time-backed), `JSON` (String-backed, with a `<name>_json` helper)
-    # and `Array(String)` (string arrays: native `TEXT[]` on PostgreSQL,
-    # JSON text elsewhere).
+    # Supported column types: `Int16`, `Int32`, `Int64`, `Float32`,
+    # `Float64`, `String`, `Bool`, `Time`, `Bytes`, `UUID` (all
+    # automatically nilable), plus logical types `Decimal` (exact
+    # `BigDecimal`-backed money — G297), `Date` (Time-backed), `JSON`
+    # (String-backed, with a `<name>_json` helper), `Array(String)`,
+    # `Array(Int32)`, `Array(Int64)`, `Array(Float64)` (native arrays on
+    # PostgreSQL, JSON text elsewhere) and `Hash(String, String)`
+    # (`hstore` on PostgreSQL, JSON text elsewhere). Other types are
+    # added with `Saci::Record.register_type`.
     class Base
       # Delegates to the module-global connection (see `Saci::Record` —
       # Crystal class variables are per-class, so connection state cannot
@@ -415,6 +418,11 @@ module Saci
       # `Array(String)` (string arrays, declared as
       # `column tags : Array(String)` for `t.string_array` columns) map to
       # physical column types for storage.
+      #
+      # `UUID`, `Int16`, `Float32`, `Array(Int32)`, `Array(Int64)`,
+      # `Array(Float64)` and `Hash(String, String)` (`hstore` on
+      # PostgreSQL) are built in as well. Any other type must have a
+      # converter registered with `Saci::Record.register_type`.
       macro column(decl, primary = false, default = nil)
         {% ctype = decl.type.stringify %}
         {% if ctype.ends_with?("?") %}
@@ -429,16 +437,16 @@ module Saci
         {% elsif ctype == "JSON" %}
           {% ptype = "String" %}
           {% stype = "String" %}
-        {% elsif ctype == "Array(String)" %}
-          {% ptype = "Array(String)" %}
-          {% stype = "Array(String)" %}
+        {% elsif ctype == "::UUID" %}
+          {% ptype = "UUID" %}
+          {% stype = "UUID" %}
         {% else %}
           {% ptype = ctype %}
           {% stype = ctype %}
         {% end %}
-        {% unless ["Int32", "Int64", "Float64", "String", "Bool", "Time", "Bytes", "Array(String)", "BigDecimal"].includes?(ptype) %}
-          {% raise "Saci::Record.column #{decl.var}: unsupported type #{ctype}. Supported: Int32, Int64, Float64, String, Bool, Time, Bytes, Decimal, Date, JSON, Array(String)." %}
-        {% end %}
+        {% custom = !["Int16", "Int32", "Int64", "Float32", "Float64", "String", "Bool", "Time", "Bytes", "UUID",
+                      "Array(String)", "Array(Int32)", "Array(Int64)", "Array(Float64)", "Hash(String, String)",
+                      "BigDecimal"].includes?(ptype) %}
         @{{decl.var.id}} : {{ptype.id}}?
 
         def {{decl.var.id}} : {{ptype.id}}?
@@ -448,7 +456,12 @@ module Saci
         def {{decl.var.id}}=(value : {{ptype.id}}?) : {{ptype.id}}?
           %old_attr = @{{decl.var.id}}
           @{{decl.var.id}} = value
-          __saci_track_write({{decl.var.stringify}}, %old_attr, @{{decl.var.id}})
+          {% if custom %}
+            %type = Saci::Record.type_for({{ptype.id}})
+            __saci_track_write({{decl.var.stringify}}, Saci::Record.wrap_custom(%old_attr, %type), Saci::Record.wrap_custom(@{{decl.var.id}}, %type))
+          {% else %}
+            __saci_track_write({{decl.var.stringify}}, %old_attr, @{{decl.var.id}})
+          {% end %}
           value
         end
 
@@ -461,6 +474,15 @@ module Saci
             @{{decl.var.id}} = %converted
             __saci_track_write({{decl.var.stringify}}, %old_attr, @{{decl.var.id}})
             %converted
+          end
+        {% end %}
+
+        {% if stype == "UUID" %}
+          def {{decl.var.id}}=(value : String) : UUID?
+            %old_attr = @{{decl.var.id}}
+            @{{decl.var.id}} = Saci::Record.to_uuid(value)
+            __saci_track_write({{decl.var.stringify}}, %old_attr, @{{decl.var.id}})
+            @{{decl.var.id}}
           end
         {% end %}
 
@@ -489,12 +511,20 @@ module Saci
 
         def {{decl.var.id}}_was : {{ptype.id}}?
           %was = __saci_attribute_was({{decl.var.stringify}})
-          %was.is_a?({{ptype.id}}) ? %was : nil
+          {% if custom %}
+            %was.is_a?(Saci::Record::TypedValue({{ptype.id}})) ? %was.value : nil
+          {% else %}
+            %was.is_a?({{ptype.id}}) ? %was : nil
+          {% end %}
         end
 
         def {{decl.var.id}}_previously_was : {{ptype.id}}?
           %was = __saci_attribute_previously_was({{decl.var.stringify}})
-          %was.is_a?({{ptype.id}}) ? %was : nil
+          {% if custom %}
+            %was.is_a?(Saci::Record::TypedValue({{ptype.id}})) ? %was.value : nil
+          {% else %}
+            %was.is_a?({{ptype.id}}) ? %was : nil
+          {% end %}
         end
 
         def saved_change_to_{{decl.var.id}} : Array(Saci::Record::Value)?
@@ -510,7 +540,11 @@ module Saci
         end
 
         def self.__saci_column_names : Array(Tuple(String, String))
-          previous_def + [{ {{decl.var.stringify}}, {{stype}} }]
+          {% if custom %}
+            previous_def + [{ {{decl.var.stringify}}, {{ptype.id}}.name }]
+          {% else %}
+            previous_def + [{ {{decl.var.stringify}}, {{stype}} }]
+          {% end %}
         end
 
         def __saci_set_attr(key : String, value : Saci::Record::Value) : Bool
@@ -524,25 +558,50 @@ module Saci
               @{{decl.var.id}} = Saci::Record.to_i64(value)
             {% elsif stype == "Int32" %}
               @{{decl.var.id}} = Saci::Record.to_i32(value)
+            {% elsif stype == "Int16" %}
+              @{{decl.var.id}} = Saci::Record.to_i16(value)
             {% elsif stype == "Float64" %}
               @{{decl.var.id}} = Saci::Record.to_f64(value)
+            {% elsif stype == "Float32" %}
+              @{{decl.var.id}} = Saci::Record.to_f32(value)
             {% elsif stype == "Bool" %}
               @{{decl.var.id}} = Saci::Record.to_bool(value)
             {% elsif stype == "Time" %}
               @{{decl.var.id}} = value.is_a?(Time) ? value : nil
             {% elsif stype == "Bytes" %}
               @{{decl.var.id}} = value.is_a?(Bytes) ? value : nil
+            {% elsif stype == "UUID" %}
+              @{{decl.var.id}} = Saci::Record.to_uuid(value)
             {% elsif stype == "Array(String)" %}
               @{{decl.var.id}} = Saci::Record.to_string_array(value)
+            {% elsif stype == "Array(Int32)" %}
+              @{{decl.var.id}} = Saci::Record.to_int32_array(value)
+            {% elsif stype == "Array(Int64)" %}
+              @{{decl.var.id}} = Saci::Record.to_int64_array(value)
+            {% elsif stype == "Array(Float64)" %}
+              @{{decl.var.id}} = Saci::Record.to_float64_array(value)
+            {% elsif stype == "Hash(String, String)" %}
+              @{{decl.var.id}} = Saci::Record.to_string_hash(value)
+            {% elsif custom %}
+              @{{decl.var.id}} = Saci::Record.cast_custom({{ptype.id}}, value)
             {% end %}
-            __saci_track_write({{decl.var.stringify}}, %old_attr, @{{decl.var.id}})
+            {% if custom %}
+              %type = Saci::Record.type_for({{ptype.id}})
+              __saci_track_write({{decl.var.stringify}}, Saci::Record.wrap_custom(%old_attr, %type), Saci::Record.wrap_custom(@{{decl.var.id}}, %type))
+            {% else %}
+              __saci_track_write({{decl.var.stringify}}, %old_attr, @{{decl.var.id}})
+            {% end %}
             return true
           end
           previous_def
         end
 
         def __saci_get_attr(key : String) : Saci::Record::Value
-          return @{{decl.var.id}} if key == {{decl.var.stringify}}
+          {% if custom %}
+            return Saci::Record.wrap_custom(@{{decl.var.id}}, Saci::Record.type_for({{ptype.id}})) if key == {{decl.var.stringify}}
+          {% else %}
+            return @{{decl.var.id}} if key == {{decl.var.stringify}}
+          {% end %}
           previous_def
         end
 
@@ -837,6 +896,7 @@ module Saci
       # attribute in the uniqueness check).
       def self.__saci_query_value(name : String, value, enum_labels : Bool = true)
         value = __saci_enum_query_value(name, value) if enum_labels
+        value = __saci_coerce_column(name, value)
         return value unless value.is_a?(String) && __saci_encrypts?
         __saci_encrypted_columns.each do |(col, deterministic, downcase)|
           if col == name && deterministic
@@ -844,6 +904,30 @@ module Saci
           end
         end
         value
+      end
+
+      # Declared type of column *name* (as listed by `__saci_column_names`).
+      def self.__saci_column_type(name : String) : String?
+        __saci_column_names.each { |(n, t)| return t if n == name }
+        nil
+      end
+
+      # Brings a condition value to the column's declared type where the
+      # database comparison depends on it: strings compared with a `UUID`
+      # column are parsed (an invalid one matches nothing), and values for
+      # a registered custom type go through its converter.
+      def self.__saci_coerce_column(name : String, value, keep_invalid : Bool = false)
+        case type_name = __saci_column_type(name)
+        when Nil then value
+        when "UUID"
+          value.is_a?(String) ? (Record.to_uuid(value) || (keep_invalid ? value : nil)) : value
+        else
+          if custom = Record.registered_type?(type_name)
+            value.nil? ? nil : custom.cast_value(Record.to_value(value))
+          else
+            value
+          end
+        end
       end
 
       # Decrypts encrypted columns of a freshly loaded row in place.
@@ -978,6 +1062,8 @@ module Saci
         attrs.each do |key, value|
           if value.is_a?(Saci::Record::Value)
             next if __saci_set_attr(key.to_s, value)
+          elsif custom = Saci::Record.custom_value?(value)
+            next if __saci_set_attr(key.to_s, custom)
           end
           # Nested attributes (`comments_attributes: [...]`) are not part of
           # the `Value` union; the generated setter hook handles them.
@@ -1243,6 +1329,7 @@ module Saci
         new_value : Value = case old
         when Nil        then delta
         when BigDecimal then old + BigDecimal.new(delta)
+        when Int16      then (old.to_i64 + delta).to_i16
         when Int32      then (old.to_i64 + delta).to_i32
         when Int64      then old + delta
         when Float32    then (old.to_f64 + delta).to_f32
@@ -1437,14 +1524,18 @@ module Saci
 
       private def insert_record : Nil
         pk = self.class.__saci_primary_key
+        pk_type = self.class.__saci_column_type(pk) || "Int64"
+        conn = self.class.connection
+        ad = Record.adapter_of(conn)
+        if pk_type == "UUID" && ad != :postgres && __saci_get_attr(pk).nil?
+          __saci_set_attr(pk, UUID.v4)
+        end
         pk_val = __saci_get_attr(pk)
         # Optimistic locking (G20): a new record starts at version 0 unless
         # the caller assigned one explicitly.
         if __saci_lock_column && __saci_get_attr("lock_version").nil?
           __saci_set_attr("lock_version", 0)
         end
-        conn = self.class.connection
-        ad = Record.adapter_of(conn)
         cols = self.class.__saci_column_names
         # Skip the nil primary key (autoincrement) and nil-valued columns so
         # DB-level DEFAULTs apply — Rails inserts only set attributes.
@@ -1454,9 +1545,9 @@ module Saci
         table = Record.quote(self.class.table_name, ad)
         if use_cols.empty?
           if ad == :postgres
-            new_id = nil
+            new_id : Value = nil
             Record.query_compat(conn, "INSERT INTO #{table} DEFAULT VALUES RETURNING #{Record.quote(pk, ad)}") do |rs|
-              rs.each { new_id = rs.read(Int64) }
+              rs.each { new_id = Record.read_typed(rs, pk_type, ad) }
             end
             __saci_set_attr(pk, new_id) if pk_val.nil?
           else
@@ -1479,7 +1570,7 @@ module Saci
             Record.query_compat(conn,
               "INSERT INTO #{table} (#{names.join(", ")}) VALUES (#{placeholders}) RETURNING #{Record.quote(pk, ad)}",
               values) do |rs|
-              rs.each { new_id = rs.read(Int64) }
+              rs.each { new_id = Record.read_typed(rs, pk_type, ad) }
             end
             __saci_set_attr(pk, new_id) if pk_val.nil?
           else
@@ -1740,7 +1831,7 @@ module Saci
       def self.find(id : Value) : self
         pk = __saci_primary_key
         ad = Record.adapter_of(connection)
-        where("#{Record.quote(pk, ad)} = ?", Record.to_db(id, ad)).first ||
+        where("#{Record.quote(pk, ad)} = ?", [Record.to_db(__saci_coerce_column(pk, id), ad)] of Value).first ||
           raise RecordNotFound.new("Couldn't find #{self.name} with '#{pk}'=#{id}")
       end
 
@@ -1748,7 +1839,7 @@ module Saci
       def self.find?(id : Value) : self?
         pk = __saci_primary_key
         ad = Record.adapter_of(connection)
-        where("#{Record.quote(pk, ad)} = ?", Record.to_db(id, ad)).first
+        where("#{Record.quote(pk, ad)} = ?", [Record.to_db(__saci_coerce_column(pk, id), ad)] of Value).first
       end
 
       def self.find_by(**conds : Object) : self?

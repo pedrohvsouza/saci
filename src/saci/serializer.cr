@@ -433,9 +433,17 @@ module Saci
         JSON::Any.new(v.map { |byte| JSON::Any.new(byte.to_i64) }.to_a)
       when Array(String)
         JSON::Any.new(v.map { |item| JSON::Any.new(item) }.to_a)
+      when Array(Int32), Array(Int64)
+        JSON::Any.new(v.map { |item| JSON::Any.new(item.to_i64) }.to_a)
+      when Array(Float64)
+        JSON::Any.new(v.map { |item| JSON::Any.new(item) }.to_a)
+      when Hash(String, String)
+        JSON::Any.new(v.transform_values { |item| JSON::Any.new(item) })
+      when Saci::Record::CustomValue
+        v.as_json
       when Bool
         JSON::Any.new(v)
-      when Int32
+      when Int16, Int32
         JSON::Any.new(v.to_i64)
       when Float32
         JSON::Any.new(v.to_f64)
@@ -473,6 +481,9 @@ module Saci
     # Unknown values degrade to their string form rather than failing a
     # whole render.
     def self.dump(value) : JSON::Any
+      if custom = Saci::Record.custom_value?(value)
+        return custom.as_json
+      end
       JSON.parse(value.to_json)
     rescue
       JSON::Any.new(value.to_s)
