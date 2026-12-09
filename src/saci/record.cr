@@ -19,6 +19,7 @@ require "./record/sql"
 require "./record/copy"
 require "./record/materialized_views"
 require "./record/read_only"
+require "./record/session_locks"
 
 module Saci
   # ActiveRecord-equivalent ORM (crystal-db: SQLite, PostgreSQL, MySQL).

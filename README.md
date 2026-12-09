@@ -657,6 +657,22 @@ Record.connected_to("analytics") { Event.count }
   transaction with foreign keys checked once before commit
   (`PRAGMA foreign_key_check`), so table rebuilds and rollbacks of
   self-referencing tables work with data in place.
+- **Advisory locks**: `Record.with_advisory_lock("etl:census") { ... }`
+  keeps two processes from running the block at once (`timeout:` raises
+  `AdvisoryLockTimeout` instead of waiting forever), and
+  `Record.try_advisory_lock(key) { ... }` returns false without waiting
+  when the lock is taken. PostgreSQL uses session advisory locks
+  (`pg_advisory_lock`, string keys hashed to 64 bits) and MySQL
+  `GET_LOCK`, both on one pinned connection; SQLite uses a row in
+  `saci_advisory_locks`, polled while waiting, and reclaims rows left by
+  dead processes on the same host. Nested calls for the same key re-enter.
+- **Statement timeouts**: `Record.with_statement_timeout(2.seconds) { ... }`
+  runs the block in a transaction where any slower statement is cancelled
+  and raises `StatementTimeout` (PostgreSQL `statement_timeout`; MySQL
+  `max_execution_time`, SELECTs only; SQLite raises `ArgumentError`). In
+  a controller, `statement_timeout 2.seconds, only: [:show]` wraps those
+  actions the same way (`database:` for a named database) and is skipped
+  on SQLite.
 - On OpenSSL ≥ 3.2, `crystal-pg` needs a two-symbol link shim (see
   [`live/README.md`](live/README.md)). `crystal-mysql` requires the server
   to accept `mysql_native_password`.
