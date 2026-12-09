@@ -22,7 +22,7 @@ module Saci
   # * The `alg` header never selects the algorithm on its own: the caller
   #   passes an allow-list (`algorithms:`), and the header must name one of
   #   those. `none` is always rejected, even if a caller lists it.
-  # * Signatures are compared in constant time (`Crypto::Subtle`).
+  # * Signatures are compared in constant time (`::Crypto::Subtle`).
   # * Base64url without padding is used on both sides.
   # * `exp`, `nbf`, `iat`, `iss`, `aud` and `sub` are validated when
   #   present (and when their `verify_*` switch is on). A small `leeway:`
@@ -196,7 +196,7 @@ module Saci
       signing_input = "#{encoded_header}.#{encoded_payload}"
       expected = hmac(digest_alg, key, signing_input)
       actual = base64url_decode(encoded_signature)
-      unless Crypto::Subtle.constant_time_compare(expected, actual)
+      unless ::Crypto::Subtle.constant_time_compare(expected, actual)
         raise InvalidSignature.new("signature verification failed")
       end
 
@@ -223,7 +223,7 @@ module Saci
 
       if wanted = issuer
         actual_issuer = payload["iss"]?.try(&.as_s?)
-        unless actual_issuer && Crypto::Subtle.constant_time_compare(wanted, actual_issuer)
+        unless actual_issuer && ::Crypto::Subtle.constant_time_compare(wanted, actual_issuer)
           raise InvalidClaim.new("'iss' does not match")
         end
       end
@@ -232,11 +232,11 @@ module Saci
         actual = payload["aud"]?
         matched = case raw = actual.try(&.raw)
                   when String
-                    Crypto::Subtle.constant_time_compare(wanted, raw)
+                    ::Crypto::Subtle.constant_time_compare(wanted, raw)
                   when Array
                     raw.any? do |entry|
                       candidate = entry.as_s?
-                      candidate && Crypto::Subtle.constant_time_compare(wanted, candidate)
+                      candidate && ::Crypto::Subtle.constant_time_compare(wanted, candidate)
                     end
                   else
                     false
@@ -246,7 +246,7 @@ module Saci
 
       if wanted = subject
         actual_subject = payload["sub"]?.try(&.as_s?)
-        unless actual_subject && Crypto::Subtle.constant_time_compare(wanted, actual_subject)
+        unless actual_subject && ::Crypto::Subtle.constant_time_compare(wanted, actual_subject)
           raise InvalidClaim.new("'sub' does not match")
         end
       end

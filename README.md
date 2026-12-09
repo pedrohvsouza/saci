@@ -524,6 +524,16 @@ Post.transaction(isolation: :serializable) { post.lock!; ... }
   (`change_column_null`/`change_column_default`), `add_column` and schema
   snapshots keep the flag. It is off by default and ignored on PostgreSQL
   and MySQL, which already enforce column types.
+- **Blind indexes**: `blind_index :national_id, key: :national_id_index,
+  normalize: ->(v : String) { v.gsub(/\D/, "") }` keeps only an HMAC of
+  the value in `national_id_bidx` (the clear value lives in memory and is
+  never written). `where(national_id: "...")`, `find_by` and `exists?`
+  query through the index. Keys come from `hmac_keys.<name>` in the
+  credentials (see `Saci::Crypto.hmac_hex`). Stored values start with the
+  key version (`v1:`); after adding a `v2` key, lookups match both
+  versions and assigning the value again rewrites the row with `v2`.
+  `t.blind_index :national_id` (or `add_blind_index`) creates the column
+  with a unique index.
 - **Full-text search**: in a migration, `create_fts_table :posts,
   [:title, :body]` creates an FTS5 virtual table with sync triggers and
   backfills it; rollback drops both. `tokenize: "unicode61
@@ -1081,6 +1091,11 @@ user.signed_id(purpose: "login", expires_in: 15.minutes)
   provisioning URIs, backup codes), and `has_two_factor` for models.
 - **Secrets**: `SECRET_KEY_BASE` or encrypted credentials. Production
   refuses to boot without a secret.
+- **Keyed hashes**: `Crypto.hmac_hex(:national_id_index, value)` is an
+  HMAC-SHA256 with a key from the credentials (`hmac_keys.<name>`, a
+  single secret or `v1:`/`v2:` versions, the highest one current), for
+  values you must match but never store, like the `blind_index` model
+  macro. A missing key raises `Crypto::MissingKey`.
 
 Saci vendors a small AES-GCM binding and pure-Crystal digests. On systems
 with OpenSSL ≥ 3.2, the stdlib `OpenSSL::Cipher` and `Digest` modules

@@ -216,7 +216,7 @@ module Saci
       encoded = raw[0...-66]
       return nil if encoded.empty?
       expected = OpenSSL::HMAC.hexdigest(:sha256, secret, encoded)
-      return nil unless Crypto::Subtle.constant_time_compare(expected, signature)
+      return nil unless ::Crypto::Subtle.constant_time_compare(expected, signature)
       unscoped_payload(String.new(Base64.decode(encoded)), purpose)
     rescue
       nil

@@ -201,6 +201,10 @@ type behind `Saci::`.
     `secret_key_base`; `previous_keys` handles rotation. There is no
     `ignore_case:`, compression or `encrypted_attribute?`, and
     `update_all`/`insert_all` write values unencrypted.
+  - `blind_index :national_id, key: :national_id_index, normalize: ...`
+    (in the spirit of the `blind_index` gem) keeps only a versioned HMAC
+    in `national_id_bidx` and lets `where`/`find_by` look the value up
+    through it. Keys live under `hmac_keys` in the credentials.
   - Single-table inheritance works as in Rails: subclass a model whose
     table has a `type` column (`class Car < Vehicle`). Subclasses share
     the table, store their full class name in `type`, only see their own

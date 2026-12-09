@@ -88,7 +88,7 @@ module Saci
     def self.tokens_match?(a : String?, b : String?) : Bool
       return false if a.nil? || b.nil? || a.empty? || b.empty?
       return false unless a.bytesize == b.bytesize
-      Crypto::Subtle.constant_time_compare(a, b)
+      ::Crypto::Subtle.constant_time_compare(a, b)
     end
 
     # One-time-pad mask: `base64(pad || pad XOR token)`.
@@ -215,7 +215,7 @@ module Saci
     private def self.per_form_matches?(cookie : String, unmasked : String) : Bool
       prefix = "#{cookie}#{ACTION_SEPARATOR}"
       return false unless unmasked.bytesize > prefix.bytesize
-      Crypto::Subtle.constant_time_compare(prefix, unmasked[0, prefix.bytesize])
+      ::Crypto::Subtle.constant_time_compare(prefix, unmasked[0, prefix.bytesize])
     end
   end
 end
