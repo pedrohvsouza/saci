@@ -278,6 +278,49 @@ describe "model column types" do
     end
   end
 
+  it "loads fixtures into UUID tables with stable label ids" do
+    dir = File.join(Dir.tempdir, "saci_types_fixtures_#{Random::Secure.hex(4)}")
+    Dir.mkdir_p(dir)
+    begin
+      File.write(File.join(dir, "types_authors.yml"), <<-YAML)
+        ana:
+          name: Ana
+        fixed:
+          id: 0f8fad5b-d9cb-469f-a165-70867728950e
+          name: Fixed
+        YAML
+      File.write(File.join(dir, "types_posts.yml"), <<-YAML)
+        hello:
+          title: Hello
+          types_author_id: types_authors.ana
+        pinned:
+          title: Pinned
+          types_author_id: 0f8fad5b-d9cb-469f-a165-70867728950e
+        YAML
+      File.write(File.join(dir, "types_samples.yml"), <<-YAML)
+        one:
+          small_ids: [1, 2]
+          scores: [1.5, 2]
+          meta:
+            color: blue
+          price: 500
+        YAML
+      Saci::Testing::Fixtures.load(dir)
+      ana_id = Saci::Testing::Fixtures.id_for("types_authors", "ana")
+      ana_id.should eq(UUID.v5_oid("ana"))
+      Saci::Testing::Fixtures.fetch(TypesAuthor, "types_authors", "ana").name.should eq("Ana")
+      Saci::Testing::Fixtures.fetch(TypesPost, "types_posts", "hello").types_author.try(&.name).should eq("Ana")
+      Saci::Testing::Fixtures.fetch(TypesPost, "types_posts", "pinned").types_author.try(&.name).should eq("Fixed")
+      sample = Saci::Testing::Fixtures.fetch(TypesSample, "types_samples", "one")
+      sample.small_ids.should eq([1, 2])
+      sample.scores.should eq([1.5, 2.0])
+      sample.meta.should eq({"color" => "blue"})
+      sample.price.should eq(TypesMoney.new(500))
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+
   it "dumps and reloads a UUID-keyed schema" do
     dump = Saci::Record::Schema.dump(types_db)
     dump.should contain(%(ColumnDef.new("id", :uuid, false, nil, true)))
