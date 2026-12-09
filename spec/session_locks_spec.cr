@@ -103,12 +103,16 @@ private def advisory_lock_behaviour(db : DB::Database) : Nil
 end
 
 describe "advisory locks and statement timeouts" do
+  previous_primary = nil.as(DB::Database?)
+
   before_all do
+    previous_primary = Saci::Record.database("primary") rescue nil
     File.delete(LOCKS_DB_PATH) if File.exists?(LOCKS_DB_PATH)
     Saci::Record.connection = DB.open("sqlite3://#{LOCKS_DB_PATH}")
   end
 
   after_all do
+    previous_primary.try { |db| Saci::Record.assign_primary(db) }
     File.delete(LOCKS_DB_PATH) if File.exists?(LOCKS_DB_PATH)
   end
 

@@ -39,7 +39,10 @@ private def raw_sql_capture(&) : Array(String)
 end
 
 describe "Saci::Record raw SQL helpers" do
+  previous_primary = nil.as(DB::Database?)
+
   before_all do
+    previous_primary = Saci::Record.database("primary") rescue nil
     File.delete(RAW_SQL_DB_PATH) if File.exists?(RAW_SQL_DB_PATH)
     Saci::Record.connection = DB.open("sqlite3://#{RAW_SQL_DB_PATH}")
     db = Saci::Record.connection.as(DB::Database)
@@ -48,6 +51,7 @@ describe "Saci::Record raw SQL helpers" do
   end
 
   after_all do
+    previous_primary.try { |db| Saci::Record.assign_primary(db) }
     File.delete(RAW_SQL_DB_PATH) if File.exists?(RAW_SQL_DB_PATH)
   end
 

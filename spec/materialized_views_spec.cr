@@ -35,7 +35,10 @@ private def mv_sqlite : DB::Database
 end
 
 describe "read-only models and materialized views" do
+  previous_primary = nil.as(DB::Database?)
+
   before_all do
+    previous_primary = Saci::Record.database("primary") rescue nil
     File.delete(MV_DB_PATH) if File.exists?(MV_DB_PATH)
     Saci::Record.connection = DB.open("sqlite3://#{MV_DB_PATH}")
     mv_sqlite.exec("CREATE TABLE mv_schools (id INTEGER PRIMARY KEY AUTOINCREMENT, sector TEXT, capacity INTEGER)")
@@ -43,6 +46,7 @@ describe "read-only models and materialized views" do
   end
 
   after_all do
+    previous_primary.try { |db| Saci::Record.assign_primary(db) }
     File.delete(MV_DB_PATH) if File.exists?(MV_DB_PATH)
   end
 

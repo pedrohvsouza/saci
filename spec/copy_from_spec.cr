@@ -44,7 +44,10 @@ private def copy_csv(rows : Int32) : IO::Memory
 end
 
 describe "Saci::Record.copy_from" do
+  previous_primary = nil.as(DB::Database?)
+
   before_all do
+    previous_primary = Saci::Record.database("primary") rescue nil
     File.delete(COPY_DB_PATH) if File.exists?(COPY_DB_PATH)
     Saci::Record.connection = DB.open("sqlite3://#{COPY_DB_PATH}")
     copy_sqlite.exec("CREATE TABLE copy_schools (id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT, name TEXT, capacity INTEGER, area REAL, budget TEXT_DECIMAL, public INTEGER, opened_at TEXT, tags TEXT, status INTEGER, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)")
@@ -52,6 +55,7 @@ describe "Saci::Record.copy_from" do
   end
 
   after_all do
+    previous_primary.try { |db| Saci::Record.assign_primary(db) }
     File.delete(COPY_DB_PATH) if File.exists?(COPY_DB_PATH)
   end
 
