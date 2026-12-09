@@ -293,6 +293,19 @@ A middleware is a plain `HTTP::Handler`. Built-in handlers can be disabled
 at runtime and still work as `insert_before` / `insert_after` / `swap`
 targets. `saci middleware` prints the resolved chain.
 
+Content types come from `Saci::MimeTypes`, which adds `.geojson`
+(`application/geo+json`), `.mvt` (`application/vnd.mapbox-vector-tile`)
+and `.pmtiles` (`application/vnd.pmtiles`) to Crystal's list; register
+more with `Saci::MimeTypes.register(".fgb", "application/vnd.flatgeobuf")`.
+GeoJSON and vector tiles are in the gzip middleware's default
+`content_types`. Fingerprinted files get
+`public, max-age=31536000, immutable`; `digest_pattern` decides which
+names count, e.g. tiles named with a short hash:
+
+```crystal
+config.public_file_server.digest_pattern = /-[0-9a-f]{8,}\.(pmtiles|mvt)\z/
+```
+
 Boot hooks:
 
 ```crystal

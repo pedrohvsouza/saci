@@ -37,6 +37,8 @@ module Saci
           "application/xml",
           "application/xhtml+xml",
           "image/svg+xml",
+          "application/geo+json",
+          "application/vnd.mapbox-vector-tile",
         ]
 
         def initialize

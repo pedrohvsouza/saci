@@ -1,5 +1,5 @@
-require "mime"
 require "uri"
+require "../mime_types"
 
 module Saci
   module Middleware
@@ -33,6 +33,8 @@ module Saci
     # `public, max-age=3600`. Fingerprinted files (`app-<sha256>.css`, as
     # written by `saci assets:precompile`) never change, so they get
     # `digest_cache_control` (`public, max-age=31536000, immutable`).
+    # `digest_pattern` decides which file names count as fingerprinted (for
+    # tiles or data files named with a shorter hash, for instance).
     class Static
       include HTTP::Handler
       include Conditional
@@ -44,6 +46,7 @@ module Saci
         # For files whose name carries a SHA-256 digest; nil falls back to
         # `cache_control`.
         property digest_cache_control : String? = "public, max-age=31536000, immutable"
+        property digest_pattern : Regex = DIGEST_FILENAME
         property index_files : Array(String) = ["index.html"]
         # How long the root's existence and its top-level entries are
         # remembered. Requests whose first path segment is not one of those
@@ -169,7 +172,8 @@ module Saci
 
         response.headers["ETag"] = etag
         response.headers["Last-Modified"] = HTTP.format_time(last_modified)
-        cache_control = Static.digested?(file) ? (settings.digest_cache_control || settings.cache_control) : settings.cache_control
+        digested = File.basename(file.to_s).matches?(settings.digest_pattern)
+        cache_control = digested ? (settings.digest_cache_control || settings.cache_control) : settings.cache_control
         if cache_control
           response.headers["Cache-Control"] = cache_control
         end
@@ -181,7 +185,7 @@ module Saci
         end
 
         response.status_code = 200
-        response.headers["Content-Type"] = MIME.from_filename(file.to_s, "application/octet-stream")
+        response.headers["Content-Type"] = MimeTypes.from_filename(file)
         response.headers["Content-Length"] = info.size.to_s
         apply_custom_headers(response)
 
