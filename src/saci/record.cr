@@ -201,9 +201,30 @@ module Saci
     end
 
     # Quotes an identifier for the adapter (`"x"` on SQLite/PostgreSQL,
-    # `` `x` `` on MySQL).
+    # `` `x` `` on MySQL). A dotted name is schema-qualified and each part
+    # is quoted on its own: `"staging.sectors"` renders `"staging"."sectors"`.
     def self.quote(name : String | Symbol, adapter : Adapter = :sqlite) : String
-      adapter == :mysql ? "`#{name}`" : "\"#{name}\""
+      q = adapter == :mysql ? '`' : '"'
+      s = name.to_s
+      return "#{q}#{s}#{q}" unless s.includes?('.') || s.includes?(q)
+      s.split('.').map { |part| "#{q}#{part.gsub(q.to_s, "#{q}#{q}")}#{q}" }.join('.')
+    end
+
+    # `"staging.sectors"` → `{"staging", "sectors"}`; an unqualified name
+    # has a nil schema.
+    def self.split_qualified(name : String | Symbol) : Tuple(String?, String)
+      s = name.to_s
+      if idx = s.rindex('.')
+        {s[0...idx], s[(idx + 1)..]}
+      else
+        {nil, s}
+      end
+    end
+
+    # Table name usable inside generated identifiers (index, constraint
+    # and rebuild names): `"staging.sectors"` → `"staging_sectors"`.
+    def self.identifier_slug(name : String | Symbol) : String
+      name.to_s.gsub('.', '_')
     end
 
     # Rewrites `?` placeholders to `$1, $2, …` for PostgreSQL; all other
