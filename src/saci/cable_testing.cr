@@ -16,7 +16,13 @@ class Saci::TestSession
     Saci::Cable.server
   end
 
+  # Opens a cable client. The session's `cookies` (e.g. from
+  # `sign_in_as`) go along unless `headers` brings its own `Cookie`.
   def cable_client(path : String = "/cable", headers : HTTP::Headers = HTTP::Headers.new) : Saci::Cable::TestClient
+    unless cookies.empty? || headers.has_key?("Cookie")
+      headers = headers.dup
+      cookies.add_request_headers(headers)
+    end
     Saci::Cable::TestClient.new(host, port, path, headers)
   end
 end
