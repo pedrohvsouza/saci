@@ -1,4 +1,5 @@
 require "uri"
+require "../http_range"
 require "../mime_types"
 
 module Saci
@@ -24,8 +25,12 @@ module Saci
     #   traversal/dotfile attempts return `404` directly and never touch disk
     #   outside the root.
     #
-    # Responses carry `ETag`, `Last-Modified`, `Cache-Control` (when configured)
-    # and answer `If-None-Match` / `If-Modified-Since` with `304 Not Modified`.
+    # Responses carry a strong `ETag`, `Last-Modified`, `Accept-Ranges` and
+    # `Cache-Control` (when configured), answer `If-None-Match` /
+    # `If-Modified-Since` with `304 Not Modified` and single byte ranges with
+    # `206 Partial Content` (see `Saci::HTTPRange`), so range readers such as
+    # PMTiles work against files in the public root. Content types come from
+    # `Saci::MimeTypes`.
     #
     # Unless `cache_control` is set explicitly, development and test send
     # `no-cache` (the browser revalidates every time, which the validators
@@ -167,7 +172,7 @@ module Saci
 
       private def serve(context : HTTP::Server::Context, file : Path, info : File::Info) : Nil
         response = context.response
-        etag = %(W/"#{info.modification_time.to_unix}-#{info.size}")
+        etag = HTTPRange.file_etag(info)
         last_modified = info.modification_time
 
         response.headers["ETag"] = etag
@@ -184,17 +189,11 @@ module Saci
           return
         end
 
-        response.status_code = 200
         response.headers["Content-Type"] = MimeTypes.from_filename(file)
-        response.headers["Content-Length"] = info.size.to_s
         apply_custom_headers(response)
 
-        return if context.request.method == "HEAD"
-
         begin
-          File.open(file) do |io|
-            IO.copy(io, response)
-          end
+          HTTPRange.send_file(context.request, response, file, info.size, etag, last_modified)
         rescue File::Error
           # The file disappeared between stat and open. Fall back to a plain
           # 404; headers may already be committed, but the status is the useful

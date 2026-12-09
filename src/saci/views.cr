@@ -4,6 +4,8 @@ require "./assets"
 require "./asset_tags"
 require "./view_helpers"
 require "./form_helpers"
+require "./http_range"
+require "./mime_types"
 
 module Saci
   # Shared view helpers (also exposed as controller instance methods so
@@ -669,15 +671,21 @@ module Saci
       Views.cache_key(collection, version: version)
     end
 
-    # Streams a file as a download (or inline).
-    def send_file(path : String, filename : String? = nil, content_type : String = "application/octet-stream", disposition : String = "attachment") : Nil
+    # Streams a file as a download (or inline). The content type defaults
+    # to the one registered for the file's extension (`Saci::MimeTypes`).
+    # Sets a strong `ETag` and `Last-Modified` unless the action already did,
+    # and answers single byte ranges (`Range` / `If-Range`) with `206` or
+    # `416` (see `Saci::HTTPRange`).
+    def send_file(path : String, filename : String? = nil, content_type : String? = nil, disposition : String = "attachment") : Nil
       name = filename || File.basename(path)
-      response.headers["Content-Type"] = content_type
+      info = File.info(path)
+      response.headers["Content-Type"] = content_type || MimeTypes.from_filename(name)
       response.headers["Content-Disposition"] = "#{disposition}; filename=\"#{name}\""
-      response.content_length = File.size(path)
-      File.open(path, "rb") do |file|
-        IO.copy(file, response)
-      end
+      response.headers["ETag"] ||= HTTPRange.file_etag(info)
+      response.headers["Last-Modified"] ||= HTTP.format_time(info.modification_time)
+      etag = response.headers["ETag"]
+      last_modified = HTTP.parse_time(response.headers["Last-Modified"])
+      HTTPRange.send_file(request, response, path, info.size, etag, last_modified)
       @performed = true
     end
 
