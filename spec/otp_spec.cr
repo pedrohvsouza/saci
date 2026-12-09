@@ -154,14 +154,14 @@ describe Saci::OTP do
     previous = (Saci::Record.connection.as?(DB::Database) rescue nil)
     previous_store = Saci::Throttle.store
     db = DB.open("sqlite3://#{path}")
-    Saci::Record::Base.connection = db
+    Saci::Record.assign_primary(db)
     begin
       Saci::Throttle.store = :db
       otp_core_scenario(db)
     ensure
       Saci::Throttle.store = previous_store
       db.close rescue nil
-      Saci::Record::Base.connection = previous if previous
+      Saci::Record.assign_primary(previous) if previous
       FileUtils.rm_rf(path)
     end
   end
@@ -174,7 +174,7 @@ describe Saci::OTP do
       Dir.mkdir_p(OTP_TMP)
       path = File.join(OTP_TMP, "otp_#{Random::Secure.hex(4)}.db")
       previous = (Saci::Record.connection.as?(DB::Database) rescue nil)
-      Saci::Record::Base.connection = DB.open("sqlite3://#{path}")
+      Saci::Record.assign_primary(DB.open("sqlite3://#{path}"))
       Saci::Throttle.store = Saci::Throttle::MemoryStore.new
       otp_defaults!
     end
@@ -183,7 +183,7 @@ describe Saci::OTP do
       otp_defaults!
       Saci::Record.connection.as(DB::Database).close rescue nil
       if db = previous
-        Saci::Record::Base.connection = db
+        Saci::Record.assign_primary(db)
       end
       FileUtils.rm_rf(path)
     end

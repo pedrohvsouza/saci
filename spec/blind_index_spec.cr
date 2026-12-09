@@ -188,7 +188,7 @@ describe "Saci::Record blind_index" do
     path = File.join(BIDX_TMP, "bidx_#{Random::Secure.hex(4)}.db")
     previous = (Saci::Record.connection.as?(DB::Database) rescue nil)
     db = DB.open("sqlite3://#{path}")
-    Saci::Record::Base.connection = db
+    Saci::Record.assign_primary(db)
     begin
       Saci::Record::Migrator.migrate(db, [CreateBidxCitizens, AddBidxPassport] of Saci::Record::Migration.class)
       columns = [] of String
@@ -198,7 +198,7 @@ describe "Saci::Record blind_index" do
       bidx_scenario
     ensure
       db.close rescue nil
-      Saci::Record::Base.connection = previous if previous
+      Saci::Record.assign_primary(previous) if previous
       FileUtils.rm_rf(path)
     end
   end

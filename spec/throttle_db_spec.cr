@@ -96,7 +96,7 @@ describe Saci::Throttle::DbStore do
     path = throttle_db_path
     previous_db = (Saci::Record.connection.as?(DB::Database) rescue nil)
     previous_store = Saci::Throttle.store
-    Saci::Record::Base.connection = DB.open("sqlite3://#{path}")
+    Saci::Record.assign_primary(DB.open("sqlite3://#{path}"))
     begin
       Saci::Throttle.store = :db
       Saci::Throttle.store.should be_a(Saci::Throttle::DbStore)
@@ -120,7 +120,7 @@ describe Saci::Throttle::DbStore do
     ensure
       Saci::Throttle.store = previous_store
       Saci::Record.connection.as?(DB::Database).try(&.close)
-      Saci::Record::Base.connection = previous_db if previous_db
+      Saci::Record.assign_primary(previous_db) if previous_db
       throttle_db_cleanup(path)
     end
   end
