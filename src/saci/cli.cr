@@ -210,6 +210,7 @@ module Saci
           saci g scaffold Post title:string
           saci g resource Post title:string
           saci g authentication
+          saci g authentication --scope=staff
           saci g task reports:daily
         HELP
       when "serve", "server", "s"
