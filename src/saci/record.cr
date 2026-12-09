@@ -263,6 +263,22 @@ module Saci
       end
     end
 
+    # `SET search_path TO ...` on every connection of a PostgreSQL pool
+    # (current and future ones). `path` is a list of schema names or a
+    # comma-separated string (`"staging, public"`). A `search_path` URL
+    # parameter (`postgres://…/app?search_path=staging,public`) applies
+    # this automatically.
+    def self.apply_search_path(db : DB::Database, path : String | Array(String)) : Nil
+      sql = search_path_sql(path)
+      db.setup_connection { |conn| conn.exec(sql) }
+    end
+
+    def self.search_path_sql(path : String | Array(String)) : String
+      parts = (path.is_a?(Array) ? path : path.split(',')).map(&.strip).reject(&.empty?)
+      raise ArgumentError.new("search_path: give at least one schema") if parts.empty?
+      "SET search_path TO #{parts.map { |p| quote(p, :postgres) }.join(", ")}"
+    end
+
     # Execution choke points: every query flows through these so
     # placeholders (and only placeholders) adapt per database.
     def self.exec_compat(db : DB::Database | DB::Connection, sql : String, args : Array(Value) = [] of Value) : DB::ExecResult
@@ -281,10 +297,17 @@ module Saci
     @@connected_db = {} of UInt64 => String
     @@connected_mutex = Mutex.new
 
-    def self.establish_connection(name : String, url : String) : DB::Database
+    # `search_path:` (PostgreSQL only) sets the schema search path of
+    # every pooled connection, like a `?search_path=staging,public` URL
+    # parameter: `establish_connection("etl", url, search_path: ["staging", "public"])`.
+    def self.establish_connection(name : String, url : String, search_path : String | Array(String) | Nil = nil) : DB::Database
       adapter = adapter_for_url(url) # fail fast on unknown schemes
+      if search_path && adapter != :postgres
+        raise ArgumentError.new("search_path: is only supported on PostgreSQL (adapter: #{adapter})")
+      end
       db = DB.open(url)
       apply_sqlite_tuning(db, url) if adapter == :sqlite
+      apply_search_path(db, search_path) if search_path
       cancel_pending_app_connection if name == "primary"
       @@databases_mutex.synchronize { @@databases[name] = db }
       @@database_urls_mutex.synchronize { @@database_urls[name] = url }
@@ -338,8 +361,8 @@ module Saci
     # Opens a URL and assigns it as the primary database, recording the URL
     # so the adapter is detected (unlike `connection=`, which keeps the
     # SQLite default for backward compatibility).
-    def self.connect(url : String) : DB::Database
-      db = establish_connection("primary", url)
+    def self.connect(url : String, search_path : String | Array(String) | Nil = nil) : DB::Database
+      db = establish_connection("primary", url, search_path)
       @@connection = db
       db
     end
