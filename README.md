@@ -536,6 +536,22 @@ Post.transaction(isolation: :serializable) { post.lock!; ... }
   `create_fts_table` + `fts_search`; it still does it all at runtime, but
   only creates and rebuilds what is missing, changed or out of sync
   (`force: true` always rebuilds).
+- **Raw SQL**: `Record.select_all(sql, args)` returns one
+  `Hash(String, Value)` per row, `select_value` the first column of the
+  first row, `select_values` the first column of every row and
+  `select_rows` arrays of values, or typed tuples with
+  `as: {String, Float64}` (named tuples with `as: {name: String}`).
+  `Post.find_by_sql(sql, args)` loads models; columns the model does not
+  declare are kept as extras (`post["distance"]`). All of them take `?`
+  placeholders (as an array or as trailing arguments), run on the current
+  connection (`connected_to` and open transactions apply, `db:` picks
+  another handle) and are logged like every other query.
+
+  ```crystal
+  Record.select_rows("SELECT name, ST_Area(geom) FROM sectors WHERE city_id = ?", [id], as: {String, Float64})
+  Record.select_value("SELECT ST_AsMVT(t, 'sectors') FROM (...) t", z, x, y).as(Bytes)
+  Sector.find_by_sql("SELECT s.*, ST_Area(s.geom) AS area FROM sectors s WHERE s.city_id = ?", [id])
+  ```
 
 ## Databases
 

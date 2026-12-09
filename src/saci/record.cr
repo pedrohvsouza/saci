@@ -15,6 +15,7 @@ require "./record/clean"
 require "./record/secure_token"
 require "./record/encryption"
 require "./record/app_connection"
+require "./record/sql"
 
 module Saci
   # ActiveRecord-equivalent ORM (crystal-db: SQLite, PostgreSQL, MySQL).
