@@ -288,7 +288,8 @@ module Saci
         end
 
         def self.help : String
-          "Usage: saci runner -e CODE | saci runner FILE [args] [-- crystal flags]\n\nRuns code/file in app context (models loaded, DB connected, server never booted)."
+          "Usage: saci runner -e CODE | saci runner FILE [args] [-- crystal flags]\n\nRuns code/file in app context (models loaded, DB connected, server never booted).\n" \
+          "Loads every directory under src/ unless config/application.yml lists load_paths."
         end
 
         def self.run_code(code : String, script_args : Array(String) = [] of String, crystal_flags : Array(String) = [] of String) : Int32
@@ -322,10 +323,8 @@ module Saci
             io << "require \"file_utils\"\n"
             io << driver_require_line(name)
             io << "require \"../config/environments/*\"\n" if Dir.exists?("config/environments")
-            # Like Rails' runner: initializers and app/services-style dirs
-            # are part of the app context (models often call services).
             io << initializers_require_line
-            io << Util.app_requires("../src", ["services", "models", "controllers", "channels", "jobs", "mailers"])
+            io << Util.load_path_requires
             io << "require \"../lib/tasks/*\"\n" if tasks_present
             io << "\nenv_name = ENV.fetch(\"APP_ENV\", \"development\")\n"
             io << connect_app_line(db_default(name))

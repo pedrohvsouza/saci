@@ -246,7 +246,13 @@ module Saci
           io << Inspect::Runner.framework_require_line << "\n"
           io << "require \"file_utils\"\n"
           io << Inspect::Runner.driver_require_line(name)
-          io << Util.models_require("../src") if Dir.exists?("src/models")
+          if seed && seed_path
+            io << "require \"../config/environments/*\"\n" if Dir.exists?("config/environments")
+            io << Inspect::Runner.initializers_require_line
+            io << Util.load_path_requires
+          else
+            io << Util.models_require("../src") if Dir.exists?("src/models")
+          end
           io << "require \"../db/migrations\"\n"
           io << "\nFileUtils.mkdir_p(\"db\")\n"
           io << "env_name = ENV.fetch(\"APP_ENV\", \"development\")\n"
@@ -406,7 +412,7 @@ module Saci
           io << Inspect::Runner.driver_require_line(name)
           io << "require \"../config/environments/*\"\n" if Dir.exists?("config/environments")
           io << Inspect::Runner.initializers_require_line
-          io << Util.models_require("../src") if Dir.exists?("src/models")
+          io << Util.load_path_requires
           io << Util.internal_require("db_tasks") << "\n"
           io << "\nenv_name = ENV.fetch(\"APP_ENV\", \"development\")\n"
           io << Inspect::Runner.connect_app_line(New.db_url_default(name, kind, "\#{env_name}"))

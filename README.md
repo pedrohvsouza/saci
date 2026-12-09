@@ -601,6 +601,24 @@ Record.connected_to("analytics") { Event.count }
   Without one, primary comes from `config/database.yml`, then
   `DATABASE_URL`, then `db/<app>_<env>.db`, opened on first use, so a
   seed file that connects by itself never creates the default file.
+- **CLI runners load the same app code.** Those runners (and the seed
+  step of `db:setup` / `db:prepare`) require one list of load paths:
+  every directory under `src/` that holds `.cr` files (`src/etl/`
+  included), with the `application_*` base classes first and the app's
+  entry point (`src/<app>.cr`) left out. To change it, list directories
+  and `.cr` files, relative to the app root, in `config/application.yml`:
+
+  ```yaml
+  load_paths:
+    - src/models
+    - src/services
+    - src/etl
+    - lib/geo/reader.cr
+  ```
+
+  Globs work (`src/*`), and `src` or `src/**` mean everything under
+  `src/` except the entry point. The app's own boot file still lists its
+  requires explicitly.
 - Write `?` placeholders and double-quoted identifiers everywhere. Saci
   rewrites placeholders, quoting, auto-increment keys, `RETURNING` inserts
   and DDL for each adapter.

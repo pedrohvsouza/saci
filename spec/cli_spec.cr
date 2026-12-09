@@ -737,6 +737,81 @@ describe "saci runner" do
     end
   end
 
+  it "loads every directory under src/ by default, skipping the entry point" do
+    with_tmp_app(name: "cli_load_paths") do |dir|
+      Dir.cd(dir) do
+        Dir.mkdir_p("src/etl/sources")
+        File.write("src/etl/sources/census.cr", "module Census; end\n")
+        Dir.mkdir_p("src/services")
+        File.write("src/services/greeter.cr", "module Greeter; end\n")
+        File.write("src/routes.cr", "module AppRoutes; end\n")
+        paths = Saci::CLI::Util.load_paths
+        paths.should contain("src/etl")
+        paths.should contain("src/views")
+        paths.should_not contain("src/cli_load_paths.cr")
+        paths.should_not contain("src/routes.cr")
+        paths.index("src/services").not_nil!.should be < paths.index("src/models").not_nil!
+        paths.index("src/mailers").not_nil!.should be < paths.index("src/assets").not_nil!
+
+        requires = Saci::CLI::Util.load_path_requires
+        requires.should contain(%(require "../src/etl/**"\n))
+        requires.should_not contain("src/views")
+        requires.should_not contain("src/assets")
+        requires.should_not contain("cli_load_paths")
+        requires.index("../src/controllers/application_controller").not_nil!.should be < requires.index("../src/models/**").not_nil!
+
+        File.write("db/seed.cr", "puts 1\n")
+        {
+          "runner"           => Saci::CLI::Inspect::Runner.wrapper_source(code_body: "1"),
+          "task"             => Saci::CLI::TaskCommand.runner_source("x"),
+          "db:seed:replant"  => Saci::CLI::Db.seed_replant_source("db/seed.cr", "sqlite"),
+          "initializers run" => Saci::CLI::Info.initializers_run_source(["config/initializers/cors.cr"]),
+        }.each do |label, source|
+          fail "#{label} does not load the app's load paths" unless source.includes?(requires)
+        end
+      end
+    end
+  end
+
+  it "reads load_paths from config/application.yml" do
+    with_tmp_app(name: "cli_load_paths_cfg") do |dir|
+      Dir.cd(dir) do
+        Dir.mkdir_p("src/etl")
+        File.write("src/etl/run.cr", "module Run; end\n")
+        Dir.mkdir_p("lib/geo")
+        File.write("lib/geo/reader.cr", "module Reader; end\n")
+        File.write("src/routes.cr", "module AppRoutes; end\n")
+        File.write("config/application.yml", "load_paths:\n  - src/models\n  - src/etl/\n  - lib/geo/reader\n")
+        Saci::CLI::Util.load_paths.should eq(["src/models", "src/etl", "lib/geo/reader.cr"])
+        requires = Saci::CLI::Util.load_path_requires
+        requires.should eq(%(require "../src/models/application_record"\nrequire "../src/models/**"\nrequire "../src/etl/**"\nrequire "../lib/geo/reader"\n))
+
+        File.write("config/application.yml", "load_paths:\n  - src/**\n")
+        paths = Saci::CLI::Util.load_paths
+        paths.should contain("src/etl")
+        paths.should contain("src/routes.cr")
+        paths.should_not contain("src")
+        paths.should_not contain("src/cli_load_paths_cfg.cr")
+
+        File.write("config/application.yml", "load_paths:\n  - src/*\n")
+        globbed = Saci::CLI::Util.load_paths
+        globbed.should contain("src/models")
+        globbed.should contain("src/routes.cr")
+        globbed.should_not contain("src/cli_load_paths_cfg.cr")
+
+        File.write("config/application.yml", "other: 1\n")
+        Saci::CLI::Util.load_paths.should contain("src/etl")
+
+        File.write("config/application.yml", "load_paths:\n  - src/missing\n")
+        expect_raises(Saci::CLI::Error, /src\/missing/) { Saci::CLI::Util.load_paths }
+        File.write("config/application.yml", "load_paths: src\n")
+        expect_raises(Saci::CLI::Error, /must be a list/) { Saci::CLI::Util.load_paths }
+        File.write("config/application.yml", "load_paths:\n  - /etc\n")
+        expect_raises(Saci::CLI::Error, /relative/) { Saci::CLI::Util.load_paths }
+      end
+    end
+  end
+
   it "relativizes require paths" do
     Saci::CLI::Inspect::Runner.relativize("/a/b/tmp", "/a/b/src/x.cr").should eq("../src/x.cr")
     Saci::CLI::Inspect::Runner.relativize("/a/tmp", "/x/y.cr").should eq("../../x/y.cr")
@@ -760,9 +835,11 @@ describe "saci runner" do
       Dir.cd(dir) do
         link_framework_lib!
         File.write("src/models/widget.cr", "class Widget < ApplicationRecord\n  def self.greet : String\n    \"widget-ok\"\n  end\nend\n")
-        code = "File.write(\"runner_marker.txt\", \"\#{Widget.greet}:\#{Saci::Record.connection.scalar(\"SELECT 1\")}\")"
+        Dir.mkdir_p("src/etl/sources")
+        File.write("src/etl/sources/census.cr", "module Etl::Census\n  def self.label : String\n    \"etl-ok\"\n  end\nend\n")
+        code = "File.write(\"runner_marker.txt\", \"\#{Widget.greet}:\#{Etl::Census.label}:\#{Saci::Record.connection.scalar(\"SELECT 1\")}\")"
         Saci::CLI::Inspect::Runner.run_code(code).should eq(0)
-        File.read("runner_marker.txt").should eq("widget-ok:1")
+        File.read("runner_marker.txt").should eq("widget-ok:etl-ok:1")
       end
     end
   end
