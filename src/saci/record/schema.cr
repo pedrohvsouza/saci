@@ -35,12 +35,31 @@ module Saci
     # `Record.query_compat` (catalog queries return text/int/nil on all
     # three drivers), so requiring this file never pulls in pg/mysql.
     module Schema
+      # An index snapshot. `columns` holds column names and expressions;
+      # the PostgreSQL-only options (`using`, `opclass`, `include`, `with`)
+      # and the partial-index `where` mirror `add_index`.
       struct IndexInfo
         getter name : String
         getter columns : Array(String)
         getter unique : Bool
+        getter using : String?
+        getter opclass : Hash(String, String)?
+        getter include : Array(String)?
+        getter where : String?
+        getter with : String?
 
-        def initialize(@name : String, @columns : Array(String), @unique : Bool)
+        def initialize(@name : String, @columns : Array(String), @unique : Bool, *, @using : String? = nil, @opclass : Hash(String, String)? = nil, @include : Array(String)? = nil, @where : String? = nil, @with : String? = nil)
+        end
+      end
+
+      # A PostgreSQL type the tables depend on (an enum or a domain),
+      # stored as its `CREATE TYPE`/`CREATE DOMAIN` statement. `load_types`
+      # recreates it before the tables.
+      struct TypeInfo
+        getter name : String
+        getter sql : String
+
+        def initialize(@name : String, @sql : String)
         end
       end
 
@@ -118,9 +137,18 @@ module Saci
       # Recreates snapshot tables on any adapter: drops (so loading is
       # repeatable on a fresh database) then CREATE TABLE + indexes
       # through adapter-aware DDL. Check constraints are emitted inside
-      # CREATE TABLE (SQLite only parses them there).
+      # CREATE TABLE (SQLite only parses them there). Schema-qualified
+      # tables (`"staging.sectors"`) need PostgreSQL; their schemas are
+      # created when missing.
       def self.load(db : DB::Database | DB::Connection, tables : Array(TableInfo)) : Nil
         ad = Record.adapter_of(db)
+        qualified = tables.compact_map { |t| Record.split_qualified(t.name)[0] }.uniq
+        unless qualified.empty?
+          unless ad == :postgres
+            raise ArgumentError.new("Schema-qualified tables (#{tables.map(&.name).select(&.includes?('.')).join(", ")}) can only be loaded into PostgreSQL (adapter: #{ad})")
+          end
+          create_schemas(db, qualified)
+        end
         # Views may depend on tables that are about to be recreated; drop
         # them first so loading is repeatable even when views exist.
         drop_views(db, views(db))
@@ -138,9 +166,110 @@ module Saci
           Record.exec_compat(db, "DROP TABLE IF EXISTS #{Record.quote(t.name, ad)}")
           Record.exec_compat(db, "CREATE TABLE #{Record.quote(t.name, ad)} (#{cols.join(", ")})#{strict ? " STRICT" : ""}")
           t.indexes.each do |ix|
-            uniq = ix.unique ? "UNIQUE " : ""
-            Record.exec_compat(db, "CREATE #{uniq}INDEX #{Record.quote(ix.name, ad)} ON #{Record.quote(t.name, ad)} (#{ix.columns.map { |c| Record.quote(c, ad) }.join(", ")})")
+            Record.exec_compat(db, Migration.create_index_sql(ad, t.name, ix.columns, ix.name, unique: ix.unique, where: ix.where,
+              using: ix.using, opclass: ix.opclass, include: ix.include, with: ix.with))
           end
+        end
+      end
+
+      # Creates the given PostgreSQL schemas when missing (generated schema
+      # files call this before `load`). Raises on SQLite/MySQL.
+      def self.create_schemas(db : DB::Database | DB::Connection, names : Array(String)) : Nil
+        ad = Record.adapter_of(db)
+        names.each { |n| Record.exec_compat(db, Migration.create_schema_sql(ad, n, if_not_exists: true)) }
+      end
+
+      # Non-default PostgreSQL schemas (extension-owned ones excluded);
+      # empty on SQLite/MySQL.
+      def self.schemas(db : DB::Database | DB::Connection) : Array(String)
+        return [] of String unless Record.adapter_of(db) == :postgres
+        default_schema = Introspection.pg_default_schema(db)
+        Introspection.pg_schemas(db).reject { |n| n == default_schema || n == "public" }
+      end
+
+      # Installed PostgreSQL extensions (`plpgsql`, always present,
+      # excluded); empty on SQLite/MySQL.
+      def self.extensions(db : DB::Database | DB::Connection) : Array(String)
+        return [] of String unless Record.adapter_of(db) == :postgres
+        names = [] of String
+        Record.query_compat(db, "SELECT extname::text FROM pg_extension WHERE extname != 'plpgsql' ORDER BY extname") do |rs|
+          rs.each { names << (any_to_str(rs.read) || next) }
+        end
+        names
+      end
+
+      # `CREATE EXTENSION IF NOT EXISTS` for each name (PostgreSQL only;
+      # skipped with a warning elsewhere).
+      def self.enable_extensions(db : DB::Database | DB::Connection, names : Array(String)) : Nil
+        return if names.empty?
+        ad = Record.adapter_of(db)
+        unless ad == :postgres
+          STDERR.puts "saci: skipping PostgreSQL extensions on #{ad}: #{names.join(", ")}"
+          return
+        end
+        names.each { |n| Record.exec_compat(db, "CREATE EXTENSION IF NOT EXISTS #{Record.quote(n, ad)}") }
+      end
+
+      # Enum and domain types of the application schemas (extension-owned
+      # types excluded), sorted by name. Empty on SQLite/MySQL.
+      def self.types(db : DB::Database | DB::Connection) : Array(TypeInfo)
+        return [] of TypeInfo unless Record.adapter_of(db) == :postgres
+        default_schema = Introspection.pg_default_schema(db)
+        out = [] of TypeInfo
+        Record.query_compat(db, <<-SQL) do |rs|
+          SELECT n.nspname::text, t.typname::text, t.typtype::text,
+                 (SELECT string_agg(quote_literal(e.enumlabel), ', ' ORDER BY e.enumsortorder) FROM pg_enum e WHERE e.enumtypid = t.oid),
+                 format_type(t.typbasetype, t.typtypmod), t.typnotnull, t.typdefault,
+                 (SELECT string_agg('CONSTRAINT ' || quote_ident(c.conname) || ' ' || pg_get_constraintdef(c.oid), ' ' ORDER BY c.conname) FROM pg_constraint c WHERE c.contypid = t.oid)
+          FROM pg_type t
+          JOIN pg_namespace n ON n.oid = t.typnamespace
+          WHERE t.typtype IN ('e', 'd')
+            AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\\_%'
+            AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_type'::regclass AND d.objid = t.oid AND d.deptype = 'e')
+          ORDER BY 1, 2
+          SQL
+          rs.each do
+            schema = any_to_str(rs.read) || next
+            name = any_to_str(rs.read) || next
+            kind = any_to_str(rs.read)
+            labels = any_to_str(rs.read) || ""
+            base = any_to_str(rs.read) || "text"
+            not_null = any_to_bool(rs.read)
+            default = any_to_str(rs.read)
+            checks = any_to_str(rs.read)
+            full = Introspection.pg_display_name(schema, name, default_schema)
+            out << type_info(full, kind, labels, base, not_null, default, checks)
+          end
+        end
+        out.sort_by!(&.name)
+      end
+
+      private def self.type_info(name : String, kind : String?, labels : String, base : String, not_null : Bool, default : String?, checks : String?) : TypeInfo
+        quoted = Record.quote(name, :postgres)
+        sql = if kind == "e"
+                "CREATE TYPE #{quoted} AS ENUM (#{labels})"
+              else
+                String.build do |io|
+                  io << "CREATE DOMAIN " << quoted << " AS " << base
+                  io << " DEFAULT " << default if default
+                  io << " NOT NULL" if not_null
+                  io << " " << checks if checks
+                end
+              end
+        TypeInfo.new(name, sql)
+      end
+
+      # Creates enum/domain types that do not exist yet (PostgreSQL only;
+      # skipped with a warning elsewhere). Run before `load`.
+      def self.load_types(db : DB::Database | DB::Connection, types : Array(TypeInfo)) : Nil
+        return if types.empty?
+        ad = Record.adapter_of(db)
+        unless ad == :postgres
+          STDERR.puts "saci: skipping PostgreSQL types on #{ad}: #{types.map(&.name).join(", ")}"
+          return
+        end
+        types.each do |t|
+          Record.exec_compat(db, "DO $saci$ BEGIN #{t.sql}; EXCEPTION WHEN duplicate_object THEN NULL; END $saci$")
         end
       end
 
@@ -242,9 +371,10 @@ module Saci
         primary_tables, notes = introspect_with_notes(db)
         primary_views = views(db)
         primary_vtables = virtual_tables(db)
+        primary_pg = {extensions(db), schemas(db), types(db)}
         rest = others.map do |o|
           other_tables, other_notes = introspect_with_notes(o.db)
-          {o, other_tables, other_notes, views(o.db), virtual_tables(o.db)}
+          {o, other_tables, other_notes, views(o.db), virtual_tables(o.db), {extensions(o.db), schemas(o.db), types(o.db)}}
         end
         String.build do |io|
           if database
@@ -277,11 +407,11 @@ module Saci
           io << "# SQLite virtual tables (FTS5 indexes) are kept as their CREATE VIRTUAL\n"
           io << "# TABLE statement plus sync triggers; their shadow tables are skipped.\n"
           notes.each { |n| io << "# NOTE: " << n << "\n" }
-          rest.each do |o, _, other_notes, _, _|
+          rest.each do |o, _, other_notes, _, _, _|
             other_notes.each { |n| io << "# NOTE: [" << o.name << "] " << n << "\n" }
           end
-          pg = url_default.includes?("postgres") || rest.any? { |o, _, _, _, _| o.url_default.includes?("postgres") }
-          mysql = url_default.includes?("mysql") || rest.any? { |o, _, _, _, _| o.url_default.includes?("mysql") }
+          pg = url_default.includes?("postgres") || rest.any? { |o, _, _, _, _, _| o.url_default.includes?("postgres") }
+          mysql = url_default.includes?("mysql") || rest.any? { |o, _, _, _, _, _| o.url_default.includes?("mysql") }
           io << "require \"pg\"\n" if pg
           io << "require \"mysql\"\n" if mysql
           io << "require \"saci\"\n"
@@ -310,10 +440,11 @@ module Saci
             io << "Saci::Record::Schema.drop_views(db, SCHEMA_VIEWS)\n"
           end
           io << "\n"
+          emit_postgres_prelude(io, "SCHEMA_TYPES", "db", primary_pg)
           io << "Saci::Record::Schema.load(db, SCHEMA_TABLES)\n"
           emit_virtual_tables(io, "SCHEMA_VIRTUAL_TABLES", "db", primary_vtables)
           io << "Saci::Record::Schema.load_views(db, SCHEMA_VIEWS)\n" unless primary_views.empty?
-          rest.each do |o, other_tables, _, other_views, other_vtables|
+          rest.each do |o, other_tables, _, other_views, other_vtables, other_pg|
             const = "SCHEMA_TABLES_" + o.name.upcase.gsub(/[^A-Z0-9_]/, "_")
             views_const = "SCHEMA_VIEWS_" + o.name.upcase.gsub(/[^A-Z0-9_]/, "_")
             db_expr = "Saci::Record.database(" + o.name.inspect + ")"
@@ -329,6 +460,7 @@ module Saci
               io << "Saci::Record::Schema.drop_views(" << db_expr << ", " << views_const << ")\n"
             end
             io << "\n"
+            emit_postgres_prelude(io, "SCHEMA_TYPES_" + o.name.upcase.gsub(/[^A-Z0-9_]/, "_"), db_expr, other_pg)
             io << "Saci::Record::Schema.load(" << db_expr << ", " << const << ")\n"
             emit_virtual_tables(io, "SCHEMA_VIRTUAL_TABLES_" + o.name.upcase.gsub(/[^A-Z0-9_]/, "_"), db_expr, other_vtables)
             io << "Saci::Record::Schema.load_views(" << db_expr << ", " << views_const << ")\n" unless other_views.empty?
@@ -342,8 +474,13 @@ module Saci
         io << "    [\n"
         t.columns.each do |c|
           io << "      Saci::Record::ColumnDef.new(" << c.name.inspect << ", :" << c.logical_type.to_s << ", " << c.null.to_s << ", " << value_literal(c.default_value) << ", " << c.primary_key.to_s
+          if c.precision || c.scale
+            io << ", nil, " << (c.precision.try(&.to_s) || "nil") << ", " << (c.scale.try(&.to_s) || "nil")
+          end
+          io << ", default_sql: " << c.default_sql.inspect if c.default_sql
           io << ", subtype: :" << c.subtype.to_s if c.subtype
           io << ", size: " << c.size.to_s if c.size
+          io << ", sql_type: " << c.sql_type.inspect if c.sql_type
           if ga = c.generated_as
             io << ", generated_as: " << ga.inspect << ", stored: " << c.stored.to_s
           end
@@ -353,7 +490,17 @@ module Saci
         io << "    [\n"
         t.indexes.each do |ix|
           cols = ix.columns.map(&.inspect).join(", ")
-          io << "      Saci::Record::Schema::IndexInfo.new(" << ix.name.inspect << ", [" << cols << "] of String, " << ix.unique.to_s << "),\n"
+          io << "      Saci::Record::Schema::IndexInfo.new(" << ix.name.inspect << ", [" << cols << "] of String, " << ix.unique.to_s
+          io << ", using: " << ix.using.inspect if ix.using
+          if oc = ix.opclass
+            io << ", opclass: {" << oc.map { |k, v| "#{k.inspect} => #{v.inspect}" }.join(", ") << "}"
+          end
+          if inc = ix.include
+            io << ", include: [" << inc.map(&.inspect).join(", ") << "]"
+          end
+          io << ", where: " << ix.where.inspect if ix.where
+          io << ", with: " << ix.with.inspect if ix.with
+          io << "),\n"
         end
         io << "    ] of Saci::Record::Schema::IndexInfo,\n"
         io << "    " << t.timestamps.to_s << ", # t.timestamps (created_at/updated_at, NOT NULL)\n" if t.timestamps
@@ -367,6 +514,24 @@ module Saci
         end
         io << "    strict: true, # SQLite STRICT table\n" if t.strict
         io << "  ),\n"
+      end
+
+      # PostgreSQL extensions, schemas and enum/domain types the tables need,
+      # created before `load` (nothing on SQLite/MySQL).
+      private def self.emit_postgres_prelude(io : IO, const : String, db_expr : String, pg : Tuple(Array(String), Array(String), Array(TypeInfo))) : Nil
+        extensions, schemas, types = pg
+        unless extensions.empty?
+          io << "Saci::Record::Schema.enable_extensions(" << db_expr << ", [" << extensions.map(&.inspect).join(", ") << "] of String)\n"
+        end
+        unless schemas.empty?
+          io << "Saci::Record::Schema.create_schemas(" << db_expr << ", [" << schemas.map(&.inspect).join(", ") << "] of String)\n"
+        end
+        unless types.empty?
+          io << const << " = [\n"
+          types.each { |t| io << "  Saci::Record::Schema::TypeInfo.new(" << t.name.inspect << ", " << t.sql.inspect << "),\n" }
+          io << "] of Saci::Record::Schema::TypeInfo\n"
+          io << "Saci::Record::Schema.load_types(" << db_expr << ", " << const << ")\n"
+        end
       end
 
       # Constant + `load_virtual_tables` call (nothing when there are none).
@@ -437,7 +602,8 @@ module Saci
         ua = cols.index { |c| c.name == "updated_at" }
         if ca && ua
           c1, c2 = cols[ca], cols[ua]
-          if !c1.null && !c2.null && c1.default_value.nil? && c2.default_value.nil? && !c1.primary_key && !c2.primary_key
+          plain = {c1, c2}.all? { |c| c.logical_type.in?(:datetime, :text) && c.precision.nil? && c.sql_type.nil? && c.default_sql.nil? }
+          if plain && !c1.null && !c2.null && c1.default_value.nil? && c2.default_value.nil? && !c1.primary_key && !c2.primary_key
             return {cols.reject { |c| c.name == "created_at" || c.name == "updated_at" }, true}
           end
         end
@@ -494,7 +660,6 @@ module Saci
           rs.each { create_sql = any_to_str(rs.read) || "" }
         end
         generated = create_sql.empty? ? ({} of String => Tuple(String, Bool)) : Introspection.sqlite_generated_columns(create_sql)
-        col_names = {} of Int64 => String
         cols = [] of ColumnDef
         Record.query_compat(db, "PRAGMA table_xinfo(\"#{qt}\")") do |rs|
           rs.each do
@@ -506,7 +671,6 @@ module Saci
             pk = any_to_i64(rs.read) != 0
             hidden = any_to_i64(rs.read)
             unless hidden == 1
-              col_names[cid] = name
               logical = sqlite_reverse_type(decltype, pk)
               default, note = sqlite_parse_default(table, name, dflt_raw, logical)
               notes << note if note
@@ -515,32 +679,8 @@ module Saci
             end
           end
         end
-        raw_indexes = [] of Tuple(String, Bool)
-        Record.query_compat(db, "PRAGMA index_list(\"#{qt}\")") do |rs|
-          rs.each do
-            rs.read # seq
-            name = any_to_str(rs.read) || ""
-            unique = any_to_bool(rs.read)
-            origin = any_to_str(rs.read) || ""
-            rs.read # partial
-            next if name.empty? || origin == "pk" || name.starts_with?("sqlite_autoindex_")
-            raw_indexes << {name, unique}
-          end
-        end
-        idxs = raw_indexes.map do |(name, unique)|
-          qi = name.gsub('"', "\"\"")
-          ordered = [] of Tuple(Int32, String)
-          Record.query_compat(db, "PRAGMA index_info(\"#{qi}\")") do |irs|
-            irs.each do
-              seqno = any_to_i64(irs.read).to_i32
-              cid = any_to_i64(irs.read)
-              if col = col_names[cid]?
-                ordered << {seqno, col}
-              end
-            end
-          end
-          ordered.sort_by!(&.[0])
-          IndexInfo.new(name, ordered.map(&.[1]), unique)
+        idxs = Introspection.indexes(db, table).map do |ix|
+          IndexInfo.new(ix.name, ix.columns, ix.unique, where: ix.where)
         end
         idxs.sort_by!(&.name)
         columns, timestamps = extract_timestamps(cols)
@@ -613,52 +753,36 @@ module Saci
         end
       end
 
+      # Every application table of every non-system schema. Tables of the
+      # default schema (`current_schema()`, normally `public`) keep their
+      # bare name; the others are named `"schema.table"`. Extension-owned
+      # tables (PostGIS `spatial_ref_sys`, …) are skipped.
       private def self.introspect_postgres(db : DB::Database | DB::Connection, notes : Array(String)) : Array(TableInfo)
-        names = [] of String
-        Record.query_compat(db, "SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename != 'schema_migrations' ORDER BY tablename") do |rs|
-          rs.each { names << (any_to_str(rs.read) || next) }
-        end
-        names.select { |n| keep_table?(n) }.map { |n| introspect_postgres_table(db, n, notes) }
+        default_schema = Introspection.pg_default_schema(db)
+        names = Introspection.pg_user_tables(db).map { |(schema, table)| Introspection.pg_display_name(schema, table, default_schema) }
+        names.select { |n| keep_table?(n) }.sort.map { |n| introspect_postgres_table(db, n, notes) }
       end
 
       private def self.introspect_postgres_table(db : DB::Database | DB::Connection, table : String, notes : Array(String)) : TableInfo
-        pk_cols = Set(String).new
-        escaped = table.gsub("'", "''")
-        Record.query_compat(db, "SELECT a.attname FROM pg_index ix JOIN pg_attribute a ON a.attrelid = ix.indrelid AND a.attnum = ANY(ix.indkey) WHERE ix.indrelid = '#{escaped}'::regclass AND ix.indisprimary") do |rs|
-          rs.each { pk_cols << (any_to_str(rs.read) || next) }
-        end
-        cols = [] of ColumnDef
-        Record.query_compat(db, "SELECT column_name, data_type, udt_name, is_nullable, column_default, is_generated, generation_expression, character_maximum_length FROM information_schema.columns WHERE table_schema = 'public' AND table_name = ? ORDER BY ordinal_position", [table] of Value) do |rs|
-          rs.each do
-            name = any_to_str(rs.read) || next
-            data_type = (any_to_str(rs.read) || "text").downcase
-            udt_name = (any_to_str(rs.read) || "").downcase
-            nullable = (any_to_str(rs.read) || "YES").upcase == "YES"
-            dflt_raw = any_to_str(rs.read)
-            generated = (any_to_str(rs.read) || "NEVER").upcase == "ALWAYS"
-            generation = any_to_str(rs.read)
-            max_len = rs.read
-            primary = pk_cols.includes?(name)
-            logical, subtype = pg_reverse_type(data_type, udt_name, dflt_raw, primary)
-            default, note = pg_parse_default(table, name, logical, dflt_raw)
+        cols = Introspection.pg_column_rows(db, table).map do |r|
+          default_sql = nil
+          default = nil
+          if r.logical == :custom || r.logical == :array
+            default_sql = r.default_raw.presence
+          else
+            default, note = pg_parse_default(table, r.name, r.logical, r.default_raw)
             notes << note if note
-            size = (logical == :bit || logical == :bit_varying) && max_len ? any_to_i64(max_len).to_i32 : nil
-            cols << ColumnDef.new(name, logical, nullable && !primary, default, primary, nil, nil,
-              subtype: subtype, size: size, generated_as: generated ? generation : nil, stored: generated)
           end
-        end
-        idxs = [] of IndexInfo
-        Record.query_compat(db, "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'public' AND tablename = ?", [table] of Value) do |rs|
-          rs.each do
-            name = any_to_str(rs.read) || next
-            indexdef = any_to_str(rs.read) || next
-            next if name == "#{table}_pkey"
-            list = pg_index_columns(indexdef)
-            next unless list
-            idxs << IndexInfo.new(name, list, indexdef.upcase.starts_with?("CREATE UNIQUE INDEX"))
+          precision, scale = r.precision, r.scale
+          if r.logical == :decimal && precision == 38 && scale == 18
+            precision, scale = nil, nil
           end
+          ColumnDef.new(r.name, r.logical, r.null, default, r.primary_key, nil, precision, scale,
+            default_sql: default_sql, subtype: r.subtype, size: r.size, generated_as: r.generation, stored: !r.generation.nil?, sql_type: r.sql_type)
         end
-        idxs.sort_by!(&.name)
+        idxs = Introspection.indexes(db, table).map do |ix|
+          IndexInfo.new(ix.name, ix.columns, ix.unique, using: ix.using, opclass: ix.opclass, include: ix.include, where: ix.where, with: ix.with)
+        end
         columns, timestamps = extract_timestamps(cols)
         checks = Introspection.check_constraints(db, table).map { |c| CheckInfo.new(c.name, c.expression) }
         TableInfo.new(table, columns, idxs, timestamps, checks)
@@ -701,24 +825,6 @@ module Saci
           return {nil, "#{table}.#{column}: default #{s} does not round-trip; normalized to no default"}
         end
         {nil, "#{table}.#{column}: default #{raw.inspect} does not round-trip; normalized to no default"}
-      end
-
-      private def self.pg_index_columns(indexdef : String) : Array(String)?
-        o = indexdef.rindex('(')
-        c = indexdef.rindex(')')
-        return nil unless o && c && c > o
-        inner = indexdef[o + 1, c - o - 1].strip
-        return nil if inner.starts_with?("(")
-        cols = inner.split(",").map do |part|
-          token = part.strip.split(" ")[0]
-          if token.size >= 2 && token.starts_with?("\"") && token.ends_with?("\"")
-            token[1..-2]
-          else
-            token
-          end
-        end
-        return nil if cols.any?(&.empty?) || cols.any? { |c| c.includes?("(") || c.includes?(")") }
-        cols
       end
 
       private def self.introspect_mysql(db : DB::Database | DB::Connection, notes : Array(String)) : Array(TableInfo)

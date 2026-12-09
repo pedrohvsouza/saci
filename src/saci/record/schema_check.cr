@@ -78,7 +78,10 @@ module Saci
     # * model column missing from the DB table.
     #
     # Comparison is adapter-agnostic (table/column NAMES only — types are
-    # intentionally ignored). Column-less models (e.g. `ApplicationRecord`
+    # intentionally ignored; columns of types Saci does not model are
+    # listed by `check_schema_notes` instead). Tables outside the default
+    # PostgreSQL schema are named `"schema.table"`, like a model's
+    # `table "staging.sectors"`. Column-less models (e.g. `ApplicationRecord`
     # intermediates) are skipped: they own no table by design. Framework
     # models are only checked once their table exists, and `saci_*` tables
     # without a model belong to framework features, so neither shows up as
@@ -98,11 +101,7 @@ module Saci
       models = models.select { |m| m.__saci_database_name == database_name }
       warnings = [] of String
       db_tables = db_tables(db)
-      by_table = {} of String => Base.class
-      models.each do |m|
-        next if m.__saci_column_names.empty?
-        by_table[m.table_name] ||= m
-      end
+      by_table = models_by_table(db, models)
       known = habtm_join_tables(models) + virtual_tables(db, db_tables.keys)
       db_tables.each_key do |t|
         next if SCHEMA_CHECK_SKIP_TABLES.includes?(t) || known.includes?(t)
@@ -126,6 +125,41 @@ module Saci
         end
       end
       warnings.sort
+    end
+
+    # Informational notes for `db:schema:check` (never drift): one per
+    # column of a model's table whose database type Saci does not model
+    # (PostGIS `geometry`, `vector`, `citext`, enums, domains, …). Such
+    # columns are kept verbatim (`sql_type`) by schema dumps.
+    def self.check_schema_notes(db : DB::Database | DB::Connection = connection, models : Array(Base.class) = models, database_name : String? = nil) : Array(String)
+      database_name ||= database_name_of(db) || "primary"
+      models = models.select { |m| m.__saci_database_name == database_name }
+      by_table = models_by_table(db, models)
+      notes = [] of String
+      Schema.introspect(db).each do |t|
+        next unless m = by_table[t.name]?
+        t.columns.each do |c|
+          next unless c.logical_type == :custom
+          notes << "Table #{t.name.inspect} column #{c.name.inspect} has type #{c.sql_type} (model #{m.name}), which Saci does not model: kept verbatim in schema dumps, not checked"
+        end
+      end
+      notes.sort
+    end
+
+    # Models with columns, keyed by the table name introspection reports
+    # (on PostgreSQL a model's `table` is resolved through `search_path`,
+    # so `"users"` and `"public.users"` both match the `users` table).
+    private def self.models_by_table(db : DB::Database | DB::Connection, models : Array(Base.class)) : Hash(String, Base.class)
+      by_table = {} of String => Base.class
+      pg = adapter_of(db) == :postgres
+      default_schema = pg ? Introspection.pg_default_schema(db) : nil
+      models.each do |m|
+        next if m.__saci_column_names.empty?
+        name = m.table_name
+        name = Introspection.pg_canonical_name(db, name, default_schema.not_nil!) if pg
+        by_table[name] ||= m
+      end
+      by_table
     end
 
     # Name a database is registered under (`establish_connection`/`connect`),

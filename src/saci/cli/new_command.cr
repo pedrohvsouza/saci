@@ -850,6 +850,9 @@ module Saci
               puts "drift (\#{db_name}): \#{warning}"
               drift += 1
             end
+            Saci::Record.check_schema_notes(db).each do |note|
+              puts "note (\#{db_name}): \#{note}"
+            end
           end
           if drift == 0
             puts "Schema check: no drift (\#{targets.size} database(s), \#{Saci::Record.models.size} model(s))."
