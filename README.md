@@ -552,6 +552,24 @@ Post.transaction(isolation: :serializable) { post.lock!; ... }
   Record.select_value("SELECT ST_AsMVT(t, 'sectors') FROM (...) t", z, x, y).as(Bytes)
   Sector.find_by_sql("SELECT s.*, ST_Area(s.geom) AS area FROM sectors s WHERE s.city_id = ?", [id])
   ```
+- **Bulk loads**: `Record.copy_from(table, columns, source)` streams an
+  IO (`format: :csv`, `:text` or `:binary`, with `header:`,
+  `delimiter:` and `null:` as in `COPY`) or an `Enumerable` of row
+  arrays into PostgreSQL through `COPY ... FROM STDIN` and returns the
+  row count. A server error or an exception raised while producing rows
+  aborts the whole load. `Model.copy_from(rows)` (hashes, named tuples
+  or positional rows with `columns:`) and `Model.copy_from(io, header:
+  true)` convert values to the model's column types first (`"42"`, `"t"`,
+  `"2024-05-01 10:00:00"`, enum labels), encrypt `encrypts` columns and
+  fill timestamps. SQLite and MySQL have no `COPY`: there the rows go
+  through multi-row `INSERT`s (`batch_size:`) in one transaction, and a
+  raw IO is parsed in Crystal (values inserted as text, an empty CSV field
+  or the `null:` string is `NULL`, no `:binary`).
+
+  ```crystal
+  File.open("db/raw/sectors.csv") { |io| Record.copy_from("raw_sectors", %w[code name population], io, header: true) }
+  School.copy_from(rows.each.map { |r| {code: r[0], name: r[1]} }, columns: [:code, :name])
+  ```
 
 ## Databases
 
