@@ -23,6 +23,23 @@ module Saci
     # | `:range`       | `INT4RANGE` etc. | `TEXT`       | `TEXT`         |
     # | `:xml`         | `XML`            | `TEXT`       | `TEXT`         |
     # | `:oid`         | `OID`            | `INTEGER`    | `BIGINT UNSIGNED` |
+    # | `:smallint`    | `SMALLINT`       | `INTEGER`    | `SMALLINT`     |
+    # | `:real`        | `REAL`           | `REAL`       | `FLOAT`        |
+    # | `:timestamptz` | `TIMESTAMPTZ`    | `TEXT`       | `DATETIME`     |
+    # | `:integer_array` | `INTEGER[]`    | `TEXT`       | `TEXT`         |
+    # | `:bigint_array`  | `BIGINT[]`     | `TEXT`       | `TEXT`         |
+    # | `:float_array`   | `DOUBLE PRECISION[]` | `TEXT` | `TEXT`         |
+    # | `:array`       | `<element>[]`    | `TEXT`       | `TEXT`         |
+    # | `:custom`      | `sql_type`       | `sql_type`   | `sql_type`     |
+    #
+    # `:array` takes the element type as `subtype:` (`t.array :at,
+    # of: :timestamptz` renders `TIMESTAMPTZ[]`); integer, bigint and
+    # float arrays use their own logical types. SQLite/MySQL store JSON
+    # text.
+    # `:custom` columns carry their SQL type verbatim (`sql_type:`), for
+    # types Saci does not model (`geometry(MultiPolygon,4674)`, `citext`,
+    # `vector(1536)`, enum and domain types, …). `:timestamptz` accepts
+    # `precision:` like `:datetime`.
     #
     # `:range` takes `subtype:` (`:int4`, `:int8`, `:num`, `:ts`, `:tstz`,
     # `:date`); the PG range type follows. On SQLite/MySQL the range is
@@ -45,16 +62,28 @@ module Saci
       EXTENDED = {
         :uuid, :binary, :bytea, :hstore, :inet, :cidr, :macaddr, :interval,
         :money, :bit, :bit_varying, :point, :range, :xml, :oid,
+        :smallint, :real, :timestamptz, :array, :custom,
+        :integer_array, :bigint_array, :float_array,
       }
+
+      # Element type of the dedicated numeric array types.
+      ARRAY_ELEMENTS = {:integer_array => :integer, :bigint_array => :bigint, :float_array => :float}
+
+      # Logical type of an array of `element`: the dedicated numeric array
+      # types, else `:array` (with the element as subtype).
+      def self.array_logical(element : Symbol) : Symbol
+        ARRAY_ELEMENTS.key_for?(element) || :array
+      end
 
       # True when `logical` is rendered by this module.
       def self.extended?(logical : Symbol) : Bool
         EXTENDED.includes?(logical)
       end
 
-      # SQL type name per adapter. `subtype` is only used by `:range`;
-      # `size` by `:bit`/`:bit_varying`.
-      def self.db_type(logical : Symbol, adapter : Adapter, subtype : Symbol? = nil, size : Int32? = nil) : String
+      # SQL type name per adapter. `subtype` is used by `:range` (range
+      # subtype) and `:array` (element type); `size` by `:bit`/
+      # `:bit_varying`; `precision` by `:timestamptz`.
+      def self.db_type(logical : Symbol, adapter : Adapter, subtype : Symbol? = nil, size : Int32? = nil, precision : Int32? = nil) : String
         case logical
         when :uuid
           adapter == :postgres ? "UUID" : (adapter == :mysql ? "CHAR(36)" : "TEXT")
@@ -93,6 +122,31 @@ module Saci
           when :mysql    then "BIGINT UNSIGNED"
           else                "INTEGER"
           end
+        when :smallint
+          adapter == :sqlite ? "INTEGER" : "SMALLINT"
+        when :real
+          adapter == :mysql ? "FLOAT" : "REAL"
+        when :timestamptz
+          if p = precision
+            unless 0 <= p <= 6
+              raise ArgumentError.new("timestamptz precision #{p} is out of range (expected 0..6)")
+            end
+          end
+          case adapter
+          when :postgres then precision ? "TIMESTAMPTZ(#{precision})" : "TIMESTAMPTZ"
+          when :mysql    then precision ? "DATETIME(#{precision})" : "DATETIME"
+          else                "TEXT"
+          end
+        when :integer_array, :bigint_array, :float_array
+          adapter == :postgres ? "#{Record.native_db_type(ARRAY_ELEMENTS[logical], adapter)}[]" : "TEXT"
+        when :array
+          element = subtype || raise ArgumentError.new("array column requires an element type (of: :integer, …)")
+          if element.in?(:array, :custom, :string_array, :integer_array, :bigint_array, :float_array)
+            raise ArgumentError.new("array element type #{element.inspect} is not supported (use sql_type: for nested or custom arrays)")
+          end
+          adapter == :postgres ? "#{Record.native_db_type(element, adapter)}[]" : "TEXT"
+        when :custom
+          raise ArgumentError.new("custom column type requires sql_type: (e.g. sql_type: \"geometry(Point,4326)\")")
         else
           raise ArgumentError.new("Unknown extended column type #{logical}")
         end
@@ -156,63 +210,86 @@ module Saci
 
       # PostgreSQL `information_schema.columns` -> `{logical, subtype}`.
       # `column_default` is used to recognise serial columns; `subtype`
-      # is set for range types so `t.range subtype:` survives a dump.
+      # is set for range types (so `t.range subtype:` survives a dump) and
+      # for typed arrays (the element type). Types Saci does not model map
+      # to `:custom`; `pg_column_type` also returns their verbatim SQL.
       def self.pg_logical(data_type : String, udt_name : String, column_default : String?, primary : Bool) : Tuple(Symbol, Symbol?)
+        logical, subtype, _ = pg_column_type(data_type, udt_name, nil, column_default, primary)
+        {logical, subtype}
+      end
+
+      # Like `pg_logical`, plus the verbatim SQL type for `:custom` columns.
+      # `formatted` is `format_type(atttypid, atttypmod)` (for example
+      # `geometry(MultiPolygon,4674)` or `vector(3)`); `domain` is the
+      # domain name when the column is declared with one (domains are kept
+      # verbatim, never collapsed to their base type).
+      def self.pg_column_type(data_type : String, udt_name : String, formatted : String?, column_default : String?, primary : Bool, domain : String? = nil) : Tuple(Symbol, Symbol?, String?)
         if primary && !!(column_default.try(&.starts_with?("nextval")))
-          return {:serial, nil}
+          return {:serial, nil, nil}
+        end
+        if domain
+          return {:custom, nil, formatted || domain}
         end
         case data_type
-        when "bigint"                         then {:bigint, nil}
-        when "integer"                        then {:integer, nil}
-        when "character varying", "character" then {:string, nil}
-        when "text"                           then {:text, nil}
-        when "double precision", "real"       then {:float, nil}
-        when "numeric"                        then {:decimal, nil}
-        when "date"                           then {:date, nil}
-        when "jsonb", "json"                  then {:json, nil}
-        when "boolean"                        then {:boolean, nil}
-        when "timestamp without time zone", "timestamp with time zone",
-             "timestamp" then {:datetime, nil}
-        when "uuid"                then {:uuid, nil}
-        when "bytea"               then {:binary, nil}
-        when "hstore"              then {:hstore, nil}
-        when "inet"                then {:inet, nil}
-        when "cidr"                then {:cidr, nil}
-        when "macaddr", "macaddr8" then {:macaddr, nil}
-        when "interval"            then {:interval, nil}
-        when "money"               then {:money, nil}
-        when "bit"                 then {:bit, nil}
-        when "bit varying"         then {:bit_varying, nil}
-        when "point"               then {:point, nil}
-        when "xml"                 then {:xml, nil}
-        when "oid"                 then {:oid, nil}
-        when "int4range", "int8range", "numrange", "tsrange", "tstzrange", "daterange"
-          {:range, NativeTypes.range_subtype(data_type)}
         when "ARRAY"
-          if udt_name == "_text" || udt_name == "_varchar"
-            {:string_array, nil}
+          element = udt_name.lchop('_')
+          if element == "text" || element == "varchar"
+            {:string_array, nil, nil}
+          elsif sub = pg_scalar(element, element)
+            logical = NativeTypes.array_logical(sub[0])
+            {logical, logical == :array ? sub[0] : nil, nil}
           else
-            {:text, nil}
+            {:custom, nil, formatted || "#{element}[]"}
+          end
+        when "USER-DEFINED"
+          if sub = pg_scalar(udt_name, udt_name)
+            {sub[0], sub[1], nil}
+          else
+            {:custom, nil, formatted || udt_name}
           end
         else
-          # USER-DEFINED types report their real name in `udt_name`
-          # (hstore, citext, extensions, …). Ranges may land here too.
-          if sub = NativeTypes.range_subtype(udt_name)
-            {:range, sub}
-          elsif udt_name == "jsonb"
-            {:json, nil}
-          elsif udt_name == "uuid"
-            {:uuid, nil}
-          elsif udt_name == "hstore"
-            {:hstore, nil}
-          elsif udt_name == "inet"
-            {:inet, nil}
-          elsif udt_name == "cidr"
-            {:cidr, nil}
-          elsif udt_name == "macaddr" || udt_name == "macaddr8"
-            {:macaddr, nil}
+          if sub = pg_scalar(data_type, udt_name)
+            {sub[0], sub[1], nil}
           else
-            {:text, nil}
+            {:custom, nil, formatted || data_type}
+          end
+        end
+      end
+
+      # Known scalar PostgreSQL type (information_schema `data_type` or a
+      # `udt_name`) -> `{logical, subtype}`; nil when Saci has no logical
+      # type for it.
+      private def self.pg_scalar(data_type : String, udt_name : String) : Tuple(Symbol, Symbol?)?
+        case data_type
+        when "bigint", "int8"                                then {:bigint, nil}
+        when "integer", "int4"                               then {:integer, nil}
+        when "smallint", "int2"                              then {:smallint, nil}
+        when "character varying", "character", "varchar", "bpchar" then {:string, nil}
+        when "text"                                          then {:text, nil}
+        when "double precision", "float8"                    then {:float, nil}
+        when "real", "float4"                                then {:real, nil}
+        when "numeric"                                       then {:decimal, nil}
+        when "date"                                          then {:date, nil}
+        when "jsonb", "json"                                 then {:json, nil}
+        when "boolean", "bool"                               then {:boolean, nil}
+        when "timestamp without time zone", "timestamp"      then {:datetime, nil}
+        when "timestamp with time zone", "timestamptz"       then {:timestamptz, nil}
+        when "uuid"                                          then {:uuid, nil}
+        when "bytea"                                         then {:binary, nil}
+        when "hstore"                                        then {:hstore, nil}
+        when "inet"                                          then {:inet, nil}
+        when "cidr"                                          then {:cidr, nil}
+        when "macaddr"                                       then {:macaddr, nil}
+        when "interval"                                      then {:interval, nil}
+        when "money"                                         then {:money, nil}
+        when "bit"                                           then {:bit, nil}
+        when "bit varying", "varbit"                         then {:bit_varying, nil}
+        when "point"                                         then {:point, nil}
+        when "xml"                                           then {:xml, nil}
+        when "oid"                                           then {:oid, nil}
+        else
+          if sub = NativeTypes.range_subtype(data_type) || NativeTypes.range_subtype(udt_name)
+            {:range, sub}
           end
         end
       end

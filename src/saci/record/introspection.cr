@@ -9,7 +9,11 @@ module Saci
     # * SQLite — `sqlite_master` + `PRAGMA table_xinfo/index_list/
     #   index_info/foreign_key_list`; CHECK constraints are parsed from
     #   the stored CREATE TABLE SQL (SQLite has no pragma for them).
-    # * PostgreSQL — `information_schema` / `pg_indexes` / `pg_index`.
+    # * PostgreSQL — `pg_catalog` (`pg_attribute`, `pg_index`, `pg_am`,
+    #   `pg_opclass`) plus `information_schema` for constraints. Names
+    #   resolve through `to_regclass`, so `"staging.sectors"` and
+    #   `search_path` lookups both work; tables outside the default schema
+    #   are reported as `"schema.table"`.
     # * MySQL — `information_schema`.
     #
     # The migration DSL exposes shortcuts with the same names and an
@@ -34,8 +38,20 @@ module Saci
         # Generated columns: expression is nil when the adapter cannot
         # report it (SQLite < 3.31 or an unparsable CREATE statement).
         getter stored : Bool
+        # Verbatim SQL type of `:custom` columns (types Saci does not model).
+        getter sql_type : String?
+        # `numeric(p,s)` / `timestamp(p)` modifiers (nil when absent or the
+        # adapter does not report them).
+        getter precision : Int32?
+        getter scale : Int32?
 
-        def initialize(@name : String, @type : Symbol, @null : Bool, @default : Value, @primary_key : Bool, @generated : Bool = false, @generated_as : String? = nil, @subtype : Symbol? = nil, @size : Int32? = nil, @default_sql : String? = nil, @stored : Bool = false)
+        def initialize(@name : String, @type : Symbol, @null : Bool, @default : Value, @primary_key : Bool, @generated : Bool = false, @generated_as : String? = nil, @subtype : Symbol? = nil, @size : Int32? = nil, @default_sql : String? = nil, @stored : Bool = false, @sql_type : String? = nil, @precision : Int32? = nil, @scale : Int32? = nil)
+        end
+
+        # True for a column whose type Saci has no logical type for (kept
+        # verbatim through `sql_type`).
+        def custom_type? : Bool
+          @type == :custom
         end
 
         # Alias matching `ColumnDef#logical_type`.
@@ -44,12 +60,27 @@ module Saci
         end
       end
 
+      # One index. `columns` holds column names and expressions (an entry
+      # that is not a plain identifier, see `Migration.index_expression?`).
+      # `using` is the access method when it is not the default btree;
+      # `opclass` maps entries to non-default operator classes; `include`
+      # lists covering columns; `where` is the partial-index predicate;
+      # `with` the storage parameters (`"lists=100"`).
       struct IndexInfo
         getter name : String
         getter columns : Array(String)
         getter unique : Bool
+        getter using : String?
+        getter opclass : Hash(String, String)?
+        getter include : Array(String)?
+        getter where : String?
+        getter with : String?
 
-        def initialize(@name : String, @columns : Array(String), @unique : Bool)
+        def initialize(@name : String, @columns : Array(String), @unique : Bool, *, @using : String? = nil, @opclass : Hash(String, String)? = nil, @include : Array(String)? = nil, @where : String? = nil, @with : String? = nil)
+        end
+
+        def expression? : Bool
+          columns.any? { |c| Migration.index_expression?(c) }
         end
       end
 
@@ -87,7 +118,7 @@ module Saci
         name = table.to_s
         case Record.adapter_of(db)
         when :postgres
-          exists?(db, "SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = ? AND table_type = 'BASE TABLE'", name)
+          exists?(db, "SELECT 1 FROM pg_class WHERE oid = to_regclass(?) AND relkind IN ('r', 'p')", Record.quote(name, :postgres))
         when :mysql
           exists?(db, "SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = ? AND table_type = 'BASE TABLE'", name)
         else
@@ -99,7 +130,7 @@ module Saci
         name = view.to_s
         case Record.adapter_of(db)
         when :postgres
-          exists?(db, "SELECT 1 FROM information_schema.views WHERE table_schema = 'public' AND table_name = ?", name)
+          exists?(db, "SELECT 1 FROM pg_class WHERE oid = to_regclass(?) AND relkind = 'v'", Record.quote(name, :postgres))
         when :mysql
           exists?(db, "SELECT 1 FROM information_schema.views WHERE table_schema = DATABASE() AND table_name = ?", name)
         else
@@ -268,10 +299,9 @@ module Saci
       end
 
       def self.views(db : DB::Database | DB::Connection) : Array(ViewInfo)
+        return pg_views(db) if Record.adapter_of(db) == :postgres
         names = [] of String
         sql = case Record.adapter_of(db)
-              when :postgres
-                "SELECT table_name FROM information_schema.views WHERE table_schema = 'public' ORDER BY table_name"
               when :mysql
                 "SELECT table_name FROM information_schema.views WHERE table_schema = DATABASE() ORDER BY table_name"
               else
@@ -482,31 +512,67 @@ module Saci
 
       private def self.sqlite_indexes(db : DB::Database | DB::Connection, table : String) : Array(IndexInfo)
         qt = table.gsub('"', "\"\"")
-        raw = [] of Tuple(String, Bool)
+        raw = [] of Tuple(String, Bool, Bool)
         Record.query_compat(db, "PRAGMA index_list(\"#{qt}\")") do |rs|
           rs.each do
             rs.read # seq
             name = str(rs.read) || ""
             unique = bool(rs.read)
             origin = str(rs.read) || ""
-            rs.read # partial
+            partial = bool(rs.read)
             next if name.empty? || origin == "pk" || name.starts_with?("sqlite_autoindex_")
-            raw << {name, unique}
+            raw << {name, unique, partial}
           end
         end
-        raw.map do |(name, unique)|
+        raw.map do |(name, unique, partial)|
           qi = name.gsub('"', "\"\"")
           ordered = [] of Tuple(Int32, String)
+          expression = false
           Record.query_compat(db, "PRAGMA index_info(\"#{qi}\")") do |irs|
             irs.each do
               seqno = i64(irs.read).to_i32
               cid = i64(irs.read)
               col = str(irs.read)
+              expression = true if cid == -2
               ordered << {seqno, col} if col && cid != -2
             end
           end
-          IndexInfo.new(name, ordered.sort_by(&.[0]).map(&.[1]), unique)
+          if (expression || partial) && (parsed = sqlite_index_definition(db, name))
+            IndexInfo.new(name, parsed[0], unique, where: parsed[1])
+          else
+            IndexInfo.new(name, expression ? [] of String : ordered.sort_by(&.[0]).map(&.[1]), unique)
+          end
         end.sort_by!(&.name)
+      end
+
+      # Entries (columns and expressions) and WHERE predicate of a SQLite
+      # index, parsed from its CREATE INDEX statement (the pragmas report
+      # neither expressions nor predicates).
+      private def self.sqlite_index_definition(db : DB::Database | DB::Connection, name : String) : Tuple(Array(String), String?)?
+        sql = nil
+        Record.query_compat(db, "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?", [name] of Value) do |rs|
+          rs.each { sql = str(rs.read) }
+        end
+        text = sql
+        return nil if text.nil?
+        on = text.match(/\bON\s+(?:"(?:[^"]|"")+"|`[^`]+`|\[[^\]]+\]|[^\s(]+)\s*\(/im) || return nil
+        open = on.end(0) - 1
+        close = matching_paren(text, open) || return nil
+        entries = split_top_level(text[(open + 1)...close]).map { |e| sqlite_index_entry(e.strip) }
+        return nil if entries.any?(&.empty?)
+        where = text[(close + 1)..].match(/\A\s*WHERE\s+(.*?)\s*\z/im).try(&.[1])
+        {entries, where}
+      end
+
+      private def self.sqlite_index_entry(entry : String) : String
+        while entry.starts_with?('(') && matching_paren(entry, 0) == entry.size - 1
+          entry = entry[1...-1].strip
+        end
+        if m = entry.match(/\A("(?:[^"]|"")+"|`[^`]+`|\[[^\]]+\]|[A-Za-z_][A-Za-z0-9_$]*)(?:\s+(?:ASC|DESC))?\z/i)
+          unquote_sql_value(m[1])
+        else
+          entry
+        end
       end
 
       private def self.sqlite_foreign_keys(db : DB::Database | DB::Connection, table : String) : Array(ForeignKeyInfo)
@@ -591,31 +657,154 @@ module Saci
         nil
       end
 
-      private def self.pg_columns(db : DB::Database | DB::Connection, table : String) : Array(ColumnInfo)
-        pk_cols = Set(String).new
-        escaped = table.gsub("'", "''")
-        Record.query_compat(db, "SELECT a.attname FROM pg_index ix JOIN pg_attribute a ON a.attrelid = ix.indrelid AND a.attnum = ANY(ix.indkey) WHERE ix.indrelid = '#{escaped}'::regclass AND ix.indisprimary") do |rs|
-          rs.each { pk_cols << (str(rs.read) || next) }
-        end
-        out = [] of ColumnInfo
-        Record.query_compat(db, "SELECT column_name, data_type, udt_name, is_nullable, column_default, is_generated, generation_expression, character_maximum_length FROM information_schema.columns WHERE table_schema = 'public' AND table_name = ? ORDER BY ordinal_position", [table] of Value) do |rs|
+      # Schemas that never hold application tables.
+      PG_SYSTEM_SCHEMA_SQL = "n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\\_%'"
+
+      # Relations created by an extension (PostGIS `spatial_ref_sys`, its
+      # `geometry_columns` view, …) belong to the extension, not the app.
+      PG_NOT_EXTENSION_SQL = "NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')"
+
+      # Schema that unqualified names resolve to (`current_schema()`,
+      # normally `public`). Introspection reports tables of other schemas
+      # as `"schema.table"`.
+      def self.pg_default_schema(db : DB::Database | DB::Connection) : String
+        str(Record.scalar_compat(db, "SELECT current_schema()::text")) || "public"
+      end
+
+      # `{schema, table}` of every application table in every non-system
+      # schema (extension-owned tables and partitions excluded), sorted.
+      def self.pg_user_tables(db : DB::Database | DB::Connection) : Array(Tuple(String, String))
+        out = [] of Tuple(String, String)
+        Record.query_compat(db, "SELECT n.nspname::text, c.relname::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p') AND NOT c.relispartition AND #{PG_SYSTEM_SCHEMA_SQL} AND #{PG_NOT_EXTENSION_SQL} ORDER BY 1, 2") do |rs|
           rs.each do
-            name = str(rs.read) || next
-            data_type = (str(rs.read) || "text").downcase
-            udt_name = (str(rs.read) || "").downcase
-            nullable = (str(rs.read) || "YES").upcase == "YES"
-            dflt_raw = str(rs.read)
-            is_generated = (str(rs.read) || "NEVER").upcase
-            generation = str(rs.read)
-            max_len = rs.read
-            primary = pk_cols.includes?(name)
-            logical, subtype = TypeMapping.pg_logical(data_type, udt_name, dflt_raw, primary)
-            generated = is_generated == "ALWAYS"
-            size = (logical == :bit || logical == :bit_varying) ? (max_len.nil? ? nil : i64(max_len).to_i32) : nil
-            out << ColumnInfo.new(name, logical, nullable && !primary, pg_default(dflt_raw), primary, generated, generation, subtype, size, nil, generated)
+            schema = str(rs.read) || next
+            table = str(rs.read) || next
+            out << {schema, table}
           end
         end
         out
+      end
+
+      # Non-system schemas that are not owned by an extension, sorted.
+      def self.pg_schemas(db : DB::Database | DB::Connection) : Array(String)
+        out = [] of String
+        Record.query_compat(db, "SELECT n.nspname::text FROM pg_namespace n WHERE #{PG_SYSTEM_SCHEMA_SQL} AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_namespace'::regclass AND d.objid = n.oid AND d.deptype = 'e') ORDER BY 1") do |rs|
+          rs.each { out << (str(rs.read) || next) }
+        end
+        out
+      end
+
+      # `table` when `schema` is the default schema, else `schema.table`.
+      def self.pg_display_name(schema : String, table : String, default_schema : String) : String
+        schema == default_schema ? table : "#{schema}.#{table}"
+      end
+
+      # Resolves a (possibly schema-qualified) name the way PostgreSQL
+      # does (`search_path` for unqualified names) to `{schema, table}`;
+      # nil when no such relation exists.
+      def self.pg_resolve(db : DB::Database | DB::Connection, name : String) : Tuple(String, String)?
+        found = nil
+        Record.query_compat(db, "SELECT n.nspname::text, c.relname::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = to_regclass(?)", [Record.quote(name, :postgres)] of Value) do |rs|
+          rs.each do
+            schema = str(rs.read)
+            table = str(rs.read)
+            found = {schema, table} if schema && table
+          end
+        end
+        found
+      end
+
+      # `name` as introspection reports it: unqualified for a table in the
+      # default schema, `schema.table` otherwise (unchanged when the
+      # relation does not exist).
+      def self.pg_canonical_name(db : DB::Database | DB::Connection, name : String, default_schema : String = pg_default_schema(db)) : String
+        if found = pg_resolve(db, name)
+          pg_display_name(found[0], found[1], default_schema)
+        else
+          schema, table = Record.split_qualified(name)
+          schema == default_schema ? table : name
+        end
+      end
+
+      # One PostgreSQL column as read from the catalog (shared by
+      # `columns` and the schema dumper). `default_raw` is the SQL default
+      # expression; `generation` the generated-column expression.
+      struct PgColumnRow
+        getter name : String
+        getter logical : Symbol
+        getter subtype : Symbol?
+        getter sql_type : String?
+        getter null : Bool
+        getter default_raw : String?
+        getter primary_key : Bool
+        getter generation : String?
+        getter size : Int32?
+        getter precision : Int32?
+        getter scale : Int32?
+
+        def initialize(@name, @logical, @subtype, @sql_type, @null, @default_raw, @primary_key, @generation, @size, @precision, @scale)
+        end
+      end
+
+      # Catalog rows for every column of `table` (empty when it does not
+      # exist), in column order.
+      def self.pg_column_rows(db : DB::Database | DB::Connection, table : String) : Array(PgColumnRow)
+        out = [] of PgColumnRow
+        Record.query_compat(db, <<-SQL, [Record.quote(table, :postgres)] of Value) do |rs|
+          SELECT a.attname::text, t.typname::text, t.typtype::text, t.typcategory::text,
+                 format_type(a.atttypid, a.atttypmod), a.atttypmod, a.attnotnull,
+                 pg_get_expr(ad.adbin, ad.adrelid), a.attgenerated::text,
+                 EXISTS (SELECT 1 FROM pg_index ix WHERE ix.indrelid = a.attrelid AND ix.indisprimary AND a.attnum = ANY(ix.indkey))
+          FROM pg_attribute a
+          JOIN pg_type t ON t.oid = a.atttypid
+          LEFT JOIN pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum
+          WHERE a.attrelid = to_regclass(?) AND a.attnum > 0 AND NOT a.attisdropped
+          ORDER BY a.attnum
+          SQL
+          rs.each do
+            name = str(rs.read) || next
+            typname = str(rs.read) || "text"
+            typtype = str(rs.read) || "b"
+            category = str(rs.read) || ""
+            formatted = str(rs.read)
+            typmod = i64(rs.read)
+            notnull = bool(rs.read)
+            expr = str(rs.read)
+            generated = (str(rs.read) || "") == "s"
+            primary = bool(rs.read)
+            out << pg_column_row(name, typname, typtype, category, formatted, typmod, notnull, expr, generated, primary)
+          end
+        end
+        out
+      end
+
+      private def self.pg_column_row(name : String, typname : String, typtype : String, category : String, formatted : String?, typmod : Int64, notnull : Bool, expr : String?, generated : Bool, primary : Bool) : PgColumnRow
+        data_type = category == "A" ? "ARRAY" : "USER-DEFINED"
+        domain = typtype == "d" ? typname : nil
+        default_raw = generated ? nil : expr
+        logical, subtype, sql_type = TypeMapping.pg_column_type(data_type, typname, formatted, default_raw, primary, domain)
+        size = nil
+        precision = nil
+        scale = nil
+        case logical
+        when :bit, :bit_varying
+          size = typmod.to_i32 if typmod > 0
+        when :decimal
+          if typmod >= 4
+            precision = (((typmod - 4) >> 16) & 0xffff).to_i32
+            scale = ((typmod - 4) & 0xffff).to_i32
+          end
+        when :datetime, :timestamptz
+          precision = typmod.to_i32 if typmod >= 0
+        end
+        PgColumnRow.new(name, logical, subtype, sql_type, !notnull && !primary, default_raw, primary, generated ? expr : nil, size, precision, scale)
+      end
+
+      private def self.pg_columns(db : DB::Database | DB::Connection, table : String) : Array(ColumnInfo)
+        pg_column_rows(db, table).map do |r|
+          generated = !r.generation.nil?
+          ColumnInfo.new(r.name, r.logical, r.null, pg_default(r.default_raw), r.primary_key, generated, r.generation, r.subtype, r.size, nil, generated, r.sql_type, r.precision, r.scale)
+        end
       end
 
       private def self.pg_default(raw : String?) : Value
@@ -635,42 +824,58 @@ module Saci
       end
 
       private def self.pg_indexes(db : DB::Database | DB::Connection, table : String) : Array(IndexInfo)
-        out = [] of IndexInfo
-        Record.query_compat(db, "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'public' AND tablename = ?", [table] of Value) do |rs|
+        rows = [] of Tuple(String, String, Bool, String?, String?, Int64, Int64, String?, String?)
+        Record.query_compat(db, <<-SQL, [Record.quote(table, :postgres)] of Value) do |rs|
+          SELECT i.relname::text, am.amname::text, ix.indisunique,
+                 pg_get_expr(ix.indpred, ix.indrelid), array_to_string(i.reloptions, ', '),
+                 k.n, ix.indnkeyatts,
+                 CASE WHEN ix.indkey[k.n - 1] = 0 THEN pg_get_indexdef(ix.indexrelid, k.n, true)
+                      ELSE (SELECT a.attname::text FROM pg_attribute a WHERE a.attrelid = ix.indrelid AND a.attnum = ix.indkey[k.n - 1]) END,
+                 CASE WHEN k.n <= ix.indnkeyatts THEN
+                   (SELECT CASE WHEN oc.opcdefault THEN NULL ELSE oc.opcname::text END FROM pg_opclass oc WHERE oc.oid = ix.indclass[k.n - 1])
+                 END
+          FROM pg_index ix
+          JOIN pg_class i ON i.oid = ix.indexrelid
+          JOIN pg_am am ON am.oid = i.relam
+          CROSS JOIN LATERAL generate_series(1, ix.indnatts) AS k(n)
+          WHERE ix.indrelid = to_regclass(?) AND NOT ix.indisprimary
+          ORDER BY 1, 6
+          SQL
           rs.each do
             name = str(rs.read) || next
-            indexdef = str(rs.read) || next
-            next if name == "#{table}_pkey"
-            cols = pg_index_columns(indexdef)
-            next unless cols
-            out << IndexInfo.new(name, cols, indexdef.upcase.starts_with?("CREATE UNIQUE INDEX"))
+            method = str(rs.read) || "btree"
+            unique = bool(rs.read)
+            where = str(rs.read)
+            with_params = str(rs.read).presence
+            n = i64(rs.read)
+            nkey = i64(rs.read)
+            entry = str(rs.read)
+            opclass = str(rs.read)
+            rows << {name, method, unique, where, with_params, n, nkey, entry, opclass}
           end
         end
-        out.sort_by!(&.name)
-      end
-
-      private def self.pg_index_columns(indexdef : String) : Array(String)?
-        o = indexdef.rindex('(')
-        c = indexdef.rindex(')')
-        return nil unless o && c && c > o
-        inner = indexdef[(o + 1)...c].strip
-        return nil if inner.starts_with?("(")
-        cols = inner.split(",").map do |part|
-          token = part.strip.split(" ")[0]
-          if token.size >= 2 && token.starts_with?("\"") && token.ends_with?("\"")
-            token[1..-2]
-          else
-            token
-          end
-        end
-        return nil if cols.any?(&.empty?) || cols.any? { |col| col.includes?("(") || col.includes?(")") }
-        cols
+        rows.group_by(&.[0]).map do |name, parts|
+          first = parts.first
+          keys = parts.select { |p| p[5] <= p[6] }
+          included = parts.reject { |p| p[5] <= p[6] }.compact_map(&.[7])
+          columns = keys.map { |p| p[7] || "" }
+          ops = {} of String => String
+          keys.each { |p| ops[p[7] || ""] = p[8].not_nil! if p[8] }
+          IndexInfo.new(name, columns, first[2],
+            using: first[1] == "btree" ? nil : first[1],
+            opclass: ops.empty? ? nil : ops,
+            include: included.empty? ? nil : included,
+            where: first[3], with: first[4])
+        end.sort_by!(&.name)
       end
 
       private def self.pg_foreign_keys(db : DB::Database | DB::Connection, table : String) : Array(ForeignKeyInfo)
+        found = pg_resolve(db, table)
+        return [] of ForeignKeyInfo unless found
         out = [] of ForeignKeyInfo
-        Record.query_compat(db, <<-SQL, [table] of Value) do |rs|
-          SELECT tc.constraint_name, kcu.column_name, ccu.table_name,
+        default_schema = pg_default_schema(db)
+        Record.query_compat(db, <<-SQL, [found[0], found[1]] of Value) do |rs|
+          SELECT tc.constraint_name, kcu.column_name, ccu.table_schema, ccu.table_name,
                  ccu.column_name, rc.delete_rule, rc.is_deferrable,
                  rc.initially_deferred
           FROM information_schema.table_constraints tc
@@ -685,32 +890,35 @@ module Saci
             ON rc.constraint_schema = tc.constraint_schema
            AND rc.constraint_name = tc.constraint_name
           WHERE tc.constraint_type = 'FOREIGN KEY'
-            AND tc.table_schema = 'public'
+            AND tc.table_schema = ?
             AND tc.table_name = ?
           ORDER BY tc.constraint_name, kcu.ordinal_position
           SQL
           rs.each do
             name = str(rs.read) || next
             col = str(rs.read) || next
+            to_schema = str(rs.read) || default_schema
             to_table = str(rs.read) || next
             to_col = str(rs.read) || "id"
             on_delete = str(rs.read)
             deferrable = (str(rs.read) || "NO").upcase == "YES" ? ((str(rs.read) || "NO").upcase == "DEFERRED" ? :deferred : :immediate) : nil
-            out << ForeignKeyInfo.new(name, col, to_table, to_col, on_delete, deferrable)
+            out << ForeignKeyInfo.new(name, col, pg_display_name(to_schema, to_table, default_schema), to_col, on_delete, deferrable)
           end
         end
         out
       end
 
       private def self.pg_checks(db : DB::Database | DB::Connection, table : String) : Array(CheckConstraintInfo)
+        found = pg_resolve(db, table)
+        return [] of CheckConstraintInfo unless found
         out = [] of CheckConstraintInfo
-        Record.query_compat(db, <<-SQL, [table] of Value) do |rs|
+        Record.query_compat(db, <<-SQL, [found[0], found[1]] of Value) do |rs|
           SELECT tc.constraint_name, cc.check_clause
           FROM information_schema.table_constraints tc
           JOIN information_schema.check_constraints cc
             ON cc.constraint_schema = tc.constraint_schema
            AND cc.constraint_name = tc.constraint_name
-          WHERE tc.table_schema = 'public'
+          WHERE tc.table_schema = ?
             AND tc.table_name = ?
             AND tc.constraint_type = 'CHECK'
           ORDER BY tc.constraint_name
@@ -724,6 +932,22 @@ module Saci
           end
         end
         out
+      end
+
+      # Views of every non-system schema (extension-owned views such as
+      # PostGIS `geometry_columns` excluded), named like tables.
+      private def self.pg_views(db : DB::Database | DB::Connection) : Array(ViewInfo)
+        default_schema = pg_default_schema(db)
+        out = [] of ViewInfo
+        Record.query_compat(db, "SELECT n.nspname::text, c.relname::text, pg_get_viewdef(c.oid) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind = 'v' AND #{PG_SYSTEM_SCHEMA_SQL} AND #{PG_NOT_EXTENSION_SQL} ORDER BY 1, 2") do |rs|
+          rs.each do
+            schema = str(rs.read) || next
+            name = str(rs.read) || next
+            body = str(rs.read) || ""
+            out << ViewInfo.new(pg_display_name(schema, name, default_schema), body)
+          end
+        end
+        out.sort_by!(&.name)
       end
 
       private def self.mysql_columns(db : DB::Database | DB::Connection, table : String) : Array(ColumnInfo)
@@ -848,7 +1072,7 @@ module Saci
         case Record.adapter_of(db)
         when :postgres
           body = ""
-          Record.query_compat(db, "SELECT view_definition FROM information_schema.views WHERE table_schema = 'public' AND table_name = ?", [name] of Value) do |rs|
+          Record.query_compat(db, "SELECT pg_get_viewdef(to_regclass(?))", [Record.quote(name, :postgres)] of Value) do |rs|
             rs.each { body = str(rs.read) || "" }
           end
           body
