@@ -54,7 +54,7 @@ module Saci
       @last_prune : Time = Time::UNIX_EPOCH
       @prune_mutex = Mutex.new
       @schema_mutex = Mutex.new
-      @schema_ready = Set(UInt64).new
+      @schema_ready = [] of DB::Database | DB::Connection
 
       # Uses the primary database (`Saci::Record.connection`), resolved on
       # every hit, so it follows `connection=`/`connected_to` and never
@@ -166,13 +166,13 @@ module Saci
           end
         rescue
         end
-        @schema_mutex.synchronize { @schema_ready << db.object_id }
+        @schema_mutex.synchronize { @schema_ready << db unless @schema_ready.any?(&.same?(db)) }
       end
 
       def increment(bucket : String, window : Int64, period_secs : Int64, ttl_secs : Int32) : Int32
         db = handle
         ad = @adapter || Record.adapter_of(db)
-        ensure_schema! unless @schema_mutex.synchronize { @schema_ready.includes?(db.object_id) }
+        ensure_schema! unless @schema_mutex.synchronize { @schema_ready.any?(&.same?(db)) }
         now = Time.utc.to_unix
         key = bucket_key(bucket)
         expires_at = now + ttl_secs
