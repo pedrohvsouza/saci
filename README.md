@@ -665,6 +665,40 @@ Post.transaction(isolation: :serializable) { post.lock!; ... }
 
   SectorIndicator.refresh_materialized_view(concurrently: true)
   ```
+- **Partitioned tables** (PostgreSQL): `create_table :readings,
+  partition_by: {range: :measured_at}` (also `list:`, `hash:`, several
+  columns or a raw `"RANGE (...)"` clause) creates a partitioned table;
+  with `id: true` the primary key becomes `(id, measured_at)`, as
+  PostgreSQL requires. `create_partition` takes `from:`/`to:` (upper bound
+  exclusive; `Time`, numbers, strings, `:minvalue`/`:maxvalue`), `in:`,
+  `modulus:`/`remainder:` or `default: true`, and `partition_by:` for
+  sub-partitions; `detach_partition` (`concurrently:`) and
+  `attach_partition` complete the set, and all three are reversible
+  (`detach_partition` when its bounds are given). `Record.partitioned?`,
+  `Record.partition_key` and `Record.partitions` introspect them; schema
+  dumps keep the parent with its partitions, sub-partitions and
+  partition-only indexes, and `clean_database!` empties them.
+  `Record.create_time_partitions(:readings, every: :month, ahead: 3)`
+  (also a migration helper) creates the current and next three monthly
+  partitions (`readings_2026_12`, ...) and skips existing ones;
+  `Recurring.maintain_partitions(:readings, ahead: 3)` runs it daily.
+  When the `timescaledb` extension is installed, `create_hypertable(table,
+  time_column, chunk_time_interval:)` is also available (it raises
+  otherwise; hypertables are not part of schema dumps). On SQLite and
+  MySQL these helpers raise `ArgumentError`.
+
+  ```crystal
+  create_table :readings, partition_by: {range: :measured_at} do |t|
+    t.bigint :sensor_id, null: false
+    t.float :value
+    t.timestamptz :measured_at, null: false
+    t.index [:sensor_id, :measured_at]
+  end
+  create_partition :readings, :readings_default, default: true
+  create_time_partitions :readings, every: :month, ahead: 3
+
+  Saci::Recurring.maintain_partitions(:readings, every: :month, ahead: 3) # in the app
+  ```
 
 ### UUIDs and other column types
 

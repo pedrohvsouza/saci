@@ -418,6 +418,32 @@ module Saci
       cron(daily_expr(at), name, time_zone, &block)
     end
 
+    # Keeps the time partitions of `table` (made with `create_table ...,
+    # partition_by: {range: :column}`) created ahead of time: registers a
+    # cron entry, `"partitions:<table>"` by default, that runs
+    # `Record.create_time_partitions(table, every:, ahead:)`. Periods and
+    # the cron schedule use `time_zone` (UTC by default). Create the first
+    # partitions in the migration as well, since the entry only fires on
+    # its schedule:
+    #
+    # ```
+    # Saci::Recurring.maintain_partitions(:readings, every: :month, ahead: 3)
+    # ```
+    def self.maintain_partitions(table : String | Symbol, *, every period : Symbol = :month, ahead : Int32 = 3,
+                                 cron expr : String = "0 0 * * *", time_zone : String | Time::Location | Nil = nil,
+                                 name : String? = nil, db : DB::Database? = nil) : Entry
+      unless Record::TIME_PARTITION_PERIODS.includes?(period)
+        raise ArgumentError.new("recurring: partition period must be one of #{Record::TIME_PARTITION_PERIODS.join(", ")} (got #{period.inspect})")
+      end
+      zone = time_zone.try { |tz| location(tz) }
+      boundaries = zone || Time::Location::UTC
+      cron(expr, name || "partitions:#{table}", zone) do
+        target = db || Record.connection
+        Record.create_time_partitions(table, every: period, ahead: ahead, time_zone: boundaries, db: target)
+        nil
+      end
+    end
+
     # `"03:00 America/Sao_Paulo"` → `"0 3 * * * America/Sao_Paulo"`.
     def self.daily_expr(at : String) : String
       parts = at.split
