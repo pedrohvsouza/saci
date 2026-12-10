@@ -111,6 +111,14 @@ describe "column types beyond the logical set" do
     expect_raises(ArgumentError, /needs sql_type/) { Saci::Record::ColumnDef.new("geom", :custom, true, nil, false) }
   end
 
+  it "raises a clear error for SQL types SQLite cannot parse" do
+    geom = Saci::Record::ColumnDef.new("geom", :custom, true, nil, false, sql_type: "geometry(MultiPolygon,4674)")
+    expect_raises(ArgumentError, /column geom: SQL type geometry\(MultiPolygon,4674\) needs PostgreSQL/) { geom.to_sql(:sqlite) }
+    Saci::Record::ColumnDef.new("code", :custom, true, nil, false, sql_type: "varchar(15)").to_sql(:sqlite).should eq(%("code" varchar(15)))
+    Saci::Record::ColumnDef.new("n", :custom, true, nil, false, sql_type: "numeric(12, 2)").to_sql(:sqlite).should eq(%("n" numeric(12, 2)))
+    Saci::Record::ColumnDef.new("name", :custom, true, nil, false, sql_type: "citext").to_sql(:sqlite).should eq(%("name" citext))
+  end
+
   it "renders smallint, real, timestamptz and typed arrays per adapter" do
     Saci::Record.native_db_type(:smallint, :postgres).should eq("SMALLINT")
     Saci::Record.native_db_type(:smallint, :sqlite).should eq("INTEGER")
