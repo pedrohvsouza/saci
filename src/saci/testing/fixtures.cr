@@ -66,6 +66,7 @@ module Saci
       @@rows = {} of String => Hash(String, Row)
       @@label_ids = {} of String => Hash(String, Record::Value)
       @@columns = {} of String => Array(String)
+      @@uuid_pk = {} of String => Bool
       @@suite_hook = false
 
       def self.default_path : String
@@ -186,6 +187,7 @@ module Saci
           @@rows.clear
           @@label_ids.clear
           @@columns.clear
+          @@uuid_pk.clear
         end
       end
 
@@ -200,7 +202,10 @@ module Saci
       # Schema caches are invalidated when `prepare_database!` opens a new
       # database file.
       def self.reset_schema_cache! : Nil
-        @@mutex.synchronize { @@columns.clear }
+        @@mutex.synchronize do
+          @@columns.clear
+          @@uuid_pk.clear
+        end
       end
 
       private def self.fixture_files(dir : String) : Array(Tuple(String, String))
@@ -248,6 +253,13 @@ module Saci
         tables.each do |table|
           ensure_table!(table)
           delete_rows(table) if delete_existing
+        end
+
+        # UUID primary keys cannot come from an autoincrement; derive a
+        # stable one from the label (same label, same id, on every load).
+        pending.each do |row|
+          next if row.attrs.has_key?("id")
+          row.attrs["id"] = UUID.v5_oid(row.label) if uuid_primary_key?(row.table)
         end
 
         # Explicit ids are known before insertion, so forward references to
@@ -321,11 +333,27 @@ module Saci
           end
           raw
         when Array
-          raw.map { |item| item.as_s? || item.raw.to_s }
+          yaml_array(raw)
         when Set
-          raw.map { |item| item.as_s? || item.raw.to_s }
+          yaml_array(raw.to_a)
+        when Hash
+          h = {} of String => String
+          raw.each { |k, val| h[k.as_s? || k.raw.to_s] = val.as_s? || val.raw.to_s unless val.raw.nil? }
+          h
         else
           raw.to_s
+        end
+      end
+
+      # Integer YAML lists become `Array(Int64)`, numeric ones
+      # `Array(Float64)`, anything else `Array(String)`.
+      private def self.yaml_array(items : Array(YAML::Any)) : Record::Value
+        if items.all? { |item| item.raw.is_a?(Int64) }
+          items.map(&.as_i64)
+        elsif items.all? { |item| item.raw.is_a?(Int64) || item.raw.is_a?(Float64) }
+          items.map { |item| item.as_f? || item.as_i64.to_f64 }
+        else
+          items.map { |item| item.as_s? || item.raw.to_s }
         end
       end
 
@@ -336,6 +364,10 @@ module Saci
           str = value.as(String)
           if numeric = str.to_i64?
             row.attrs[column] = numeric
+            next
+          end
+          if uuid = UUID.parse?(str)
+            row.attrs[column] = uuid
             next
           end
 
@@ -388,7 +420,7 @@ module Saci
           base_sql = adapter == :mysql ? "INSERT INTO #{table_sql} () VALUES ()" : "INSERT INTO #{table_sql} DEFAULT VALUES"
           if adapter == :postgres
             Record.query_compat(conn, "#{base_sql} RETURNING #{Record.quote("id", adapter)}") do |rs|
-              rs.each { id = rs.read(Int64?) }
+              rs.each { id = Record.read_generic(rs) }
             end
           else
             result = Record.exec_compat(conn, base_sql)
@@ -397,7 +429,7 @@ module Saci
         elsif adapter == :postgres
           sql = "INSERT INTO #{table_sql} (#{names.join(", ")}) VALUES (#{attrs.keys.map { "?" }.join(", ")}) RETURNING #{Record.quote("id", adapter)}"
           Record.query_compat(conn, sql, values) do |rs|
-            rs.each { id = rs.read(Int64?) }
+            rs.each { id = Record.read_generic(rs) }
           end
         else
           result = Record.exec_compat(conn, "INSERT INTO #{table_sql} (#{names.join(", ")}) VALUES (#{attrs.keys.map { "?" }.join(", ")})", values)
@@ -405,7 +437,7 @@ module Saci
         end
 
         if id.nil?
-          raise FixtureLoadError.new("Fixture #{row.table}.#{row.label}: could not determine primary key (fixtures require an integer 'id' column)")
+          raise FixtureLoadError.new("Fixture #{row.table}.#{row.label}: could not determine primary key (fixtures require an integer or UUID 'id' column)")
         end
         attrs["id"] = id unless attrs.has_key?("id")
         inserted = Row.new(row.table, row.label, id, attrs)
@@ -426,6 +458,37 @@ module Saci
         Record.exec_compat(conn, "DELETE FROM #{Record.quote(table, adapter)}")
       rescue ex
         raise FixtureLoadError.new("Could not delete existing rows from #{table}: #{ex.message}")
+      end
+
+      # True when `table.id` is a UUID column (`create_table id: :uuid`):
+      # native `uuid` on PostgreSQL, `CHAR(36)` on MySQL and a TEXT primary
+      # key on SQLite (the same reading the schema dumper uses).
+      private def self.uuid_primary_key?(table : String) : Bool
+        cached = @@mutex.synchronize { @@uuid_pk[table]? }
+        return cached unless cached.nil?
+        conn = Record.connection
+        adapter = Record.adapter_of(conn)
+        found = false
+        case adapter
+        when :sqlite
+          Record.query_compat(conn, "SELECT type, pk FROM pragma_table_info(?) WHERE name = 'id'", [table] of Record::Value) do |rs|
+            rs.each do
+              decl = rs.read(String).upcase
+              pk = rs.read(Int64)
+              found = pk > 0 && Record::TypeMapping.sqlite_logical(decl, true) == :uuid
+            end
+          end
+        when :postgres
+          Record.query_compat(conn, "SELECT data_type FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ? AND column_name = 'id'", [table] of Record::Value) do |rs|
+            rs.each { found = rs.read(String) == "uuid" }
+          end
+        when :mysql
+          Record.query_compat(conn, "SELECT column_type FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ? AND column_name = 'id'", [table] of Record::Value) do |rs|
+            rs.each { found = rs.read(String).downcase == "char(36)" }
+          end
+        end
+        @@mutex.synchronize { @@uuid_pk[table] = found }
+        found
       end
 
       private def self.ensure_table!(table : String) : Nil

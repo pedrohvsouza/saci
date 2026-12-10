@@ -113,9 +113,11 @@ module Saci
       when Bytes         then value
       when BigDecimal    then value
       when Array(String) then value
-      when Symbol        then value.to_s
-      when Int           then value.to_i64
-      when Float         then value.to_f64
+      when Int16, UUID, Array(Int32), Array(Int64), Array(Float64), Hash(String, String), CustomValue
+        value
+      when Symbol then value.to_s
+      when Int    then value.to_i64
+      when Float  then value.to_f64
       when Array
         raise ArgumentError.new("nested attributes inside nested attributes are not supported (got an Array)")
       when Hash

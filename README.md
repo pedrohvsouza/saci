@@ -507,13 +507,16 @@ Post.where(status: "draft").pluck(:id)
 Post.transaction(isolation: :serializable) { post.lock!; ... }
 ```
 
-- **Types**: `Int32`, `Int64`, `Float64`, `String`, `Bool`, `Time` and
-  `Bytes`, plus `Decimal` (exact, `BigDecimal`-backed), `Date`, `JSON`
-  (with `<col>_json` helpers) and `Array(String)`. Every attribute is
-  nilable. `model_enum status: {draft: 0, live: 1}` maps labels to stored
-  values. Migrations also cover UUIDs, binary, generated and virtual
-  columns, check constraints, views, and PostgreSQL native types
-  (`hstore`, `inet`, `cidr`, ranges, `interval`, `money`, ...).
+- **Types**: `Int16`, `Int32`, `Int64`, `Float32`, `Float64`, `String`,
+  `Bool`, `Time`, `Bytes` and `UUID`, plus `Decimal` (exact,
+  `BigDecimal`-backed), `Date`, `JSON` (with `<col>_json` helpers),
+  `Array(String)`, `Array(Int32)`, `Array(Int64)`, `Array(Float64)` and
+  `Hash(String, String)`. Every attribute is nilable. `model_enum status:
+  {draft: 0, live: 1}` maps labels to stored values. Migrations also cover
+  UUIDs, binary, generated and virtual columns, check constraints, views,
+  and PostgreSQL native types (`hstore`, `inet`, `cidr`, ranges,
+  `interval`, `money`, ...). See [UUIDs and other column
+  types](#uuids-and-other-column-types) below.
 - **Queries**: hash conditions take arrays (`where(id: [1, 2])` builds
   `IN (...)`, `nil` elements add `IS NULL`, `[]` matches nothing; `not`
   negates them), scoped `find_by`/`find_by!`/`exists?`
@@ -634,6 +637,106 @@ Post.transaction(isolation: :serializable) { post.lock!; ... }
 
   SectorIndicator.refresh_materialized_view(concurrently: true)
   ```
+
+### UUIDs and other column types
+
+```crystal
+class CreateAccounts < Record::Migration
+  def change
+    create_table :accounts, id: :uuid do |t|  # gen_random_uuid() default on PostgreSQL
+      t.string :name
+      t.smallint :rank                         # Int16
+      t.real :ratio                            # Float32
+      t.integer_array :zones                   # Array(Int32); also bigint_array, float_array
+      t.hstore :labels                         # Hash(String, String)
+    end
+    create_table :invoices, id: :uuid do |t|
+      t.references :account, type: :uuid, foreign_key: true
+    end
+  end
+end
+
+class Account < ApplicationRecord
+  column id : UUID, primary: true
+  column name : String
+  column rank : Int16
+  column ratio : Float32
+  column zones : Array(Int32)
+  column labels : Hash(String, String)
+  has_many :invoices
+end
+
+class Invoice < ApplicationRecord
+  column id : UUID, primary: true
+  column account_id : UUID
+  belongs_to :account
+end
+
+account = Account.create!(name: "Acme")  # id assigned on insert
+Account.find(params["id"])               # String ids are parsed; invalid ones are not found
+Account.where(id: [a.id, b.id])
+```
+
+Storage per adapter:
+
+| Model type             | PostgreSQL           | SQLite                         | MySQL      |
+|------------------------|----------------------|--------------------------------|------------|
+| `UUID`                 | `uuid`               | `TEXT`, canonical lowercase    | `CHAR(36)` |
+| `Int16`                | `smallint`           | `INTEGER`                      | `SMALLINT` |
+| `Float32`              | `real`               | `REAL`                         | `FLOAT`    |
+| `Array(Int32/Int64/Float64)` | `integer[]`/`bigint[]`/`double precision[]` | JSON text | JSON text |
+| `Hash(String, String)` | `hstore` (`enable_extension :hstore`) | JSON text   | JSON text  |
+
+A `UUID` primary key left nil is filled on insert: by the column default
+on PostgreSQL, by `UUID.v4` in the application on SQLite and MySQL (also
+in `insert_all`/`upsert_all`). String values compared with a `UUID`
+column (`find`, `where`, `find_by`) are parsed first, so case does not
+matter. Fixtures for UUID tables get a stable id from the label
+(`UUID.v5_oid(label)`) when the row has none, and `*_id` columns accept
+UUID literals as well as labels. `hstore` NULL values are dropped on read.
+
+Custom types: subclass `Saci::Record::Type(T)` and register it once at
+boot. Conditions, dirty tracking, bulk inserts, fixtures and JSON all go
+through the converter:
+
+```crystal
+record Money, cents : Int64
+
+class MoneyType < Saci::Record::Type(Money)
+  def db_type(adapter : Saci::Record::Adapter) : String
+    adapter == :postgres ? "BIGINT" : "INTEGER"
+  end
+
+  def to_db(value : Money, adapter : Saci::Record::Adapter) : Saci::Record::Value
+    value.cents
+  end
+
+  def from_db(raw : Saci::Record::Value) : Money?
+    Saci::Record.to_i64(raw).try { |cents| Money.new(cents) }
+  end
+
+  def as_json(value : Money) : JSON::Any # optional, defaults to to_s
+    JSON::Any.new(value.cents)
+  end
+end
+
+Saci::Record.register_type(Money, MoneyType.new, migration_type: :money_cents)
+
+class Product < ApplicationRecord
+  column id : Int64, primary: true
+  column price : Money                  # migration: t.column :price, :money_cents
+end
+
+Product.where(price: Money.new(1999))
+```
+
+`from_db` receives stored values and user input alike (form strings,
+fixture values) and returns nil when it cannot convert. Override
+`read(rs, adapter)` to decode a driver-specific object. A model whose
+column type was never registered raises `ArgumentError` on first use.
+Serializer `attributes` that expose a custom value directly need the type
+to define `to_json(JSON::Builder)`; `record.as_json`/`to_json` use the
+converter.
 
 ## Databases
 

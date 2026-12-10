@@ -461,6 +461,7 @@ module Saci
               when Float64 then raw
               when Bool    then raw
               when Array   then raw.map(&.to_s)
+              when Hash    then any.to_json
               else              raw.to_s
               end
       case type
@@ -504,6 +505,16 @@ module Saci
         JSON::Any.new(v.map { |item| JSON::Any.new(item) }.to_a)
       when Bytes
         JSON::Any.new(v.map { |byte| JSON::Any.new(byte.to_i64) }.to_a)
+      when Int16
+        JSON::Any.new(v.to_i64)
+      when Array(Int32), Array(Int64)
+        JSON::Any.new(v.map { |item| JSON::Any.new(item.to_i64) }.to_a)
+      when Array(Float64)
+        JSON::Any.new(v.map { |item| JSON::Any.new(item) }.to_a)
+      when Hash(String, String)
+        JSON::Any.new(v.transform_values { |item| JSON::Any.new(item) })
+      when Saci::Record::CustomValue
+        v.as_json
       else
         JSON::Any.new(v.to_s)
       end

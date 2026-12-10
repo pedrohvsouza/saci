@@ -116,6 +116,7 @@ module Saci
       col_type = __saci_column_names.find { |(n, _)| n == __saci_primary_key }.try(&.[1])
       case col_type
       when "Int32"   then s.to_i32?
+      when "UUID"    then UUID.parse?(s)
       when "Float64" then s.to_f64?
       when "String"  then s
       when "Time"    then Record.parse_time(s)

@@ -31,7 +31,7 @@ module Saci
           JSON::Any.new(nil)
         when Bool
           JSON::Any.new(value)
-        when Int32
+        when Int16, Int32
           JSON::Any.new(value.to_i64)
         when Int64
           JSON::Any.new(value)
@@ -43,6 +43,14 @@ module Saci
           JSON::Any.new(value.hexstring)
         when Array(String)
           JSON::Any.new(value.map { |item| JSON::Any.new(item) })
+        when Array(Int32), Array(Int64)
+          JSON::Any.new(value.map { |item| JSON::Any.new(item.to_i64) })
+        when Array(Float64)
+          JSON::Any.new(value.map { |item| JSON::Any.new(item) })
+        when Hash(String, String)
+          JSON::Any.new(value.transform_values { |item| JSON::Any.new(item) })
+        when Saci::Record::CustomValue
+          value.as_json
         else
           JSON::Any.new(value.to_s)
         end

@@ -172,14 +172,16 @@ module Saci
           value
         when Symbol
           value.to_s
-        when Array(String)
+        when Saci::Record::Value
           value
         when Array
           value.map(&.to_s)
-        when Saci::Record::Value
-          value
         else
-          raise ArgumentError.new("Factory attribute value #{value.inspect} (#{value.class}) cannot be stored; use String/Int/Float/Bool/Time/Bytes/Array(String)/nil")
+          if custom = Saci::Record.custom_value?(value)
+            custom
+          else
+            raise ArgumentError.new("Factory attribute value #{value.inspect} (#{value.class}) cannot be stored; use String/Int/Float/Bool/Time/Bytes/UUID/Array/nil or a registered column type")
+          end
         end
       end
 

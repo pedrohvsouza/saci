@@ -155,6 +155,16 @@ module Saci
         add(name, :float, null, default)
       end
 
+      # `SMALLINT` (`column n : Int16`); `INTEGER` on SQLite.
+      def smallint(name : String | Symbol, null : Bool = true, default : Value = nil)
+        add(name, :smallint, null, default)
+      end
+
+      # Single-precision `REAL` (`column x : Float32`); `FLOAT` on MySQL.
+      def real(name : String | Symbol, null : Bool = true, default : Value = nil)
+        add(name, :real, null, default)
+      end
+
       def decimal(name : String | Symbol, null : Bool = true, default : Value = nil, precision : Int32? = nil, scale : Int32? = nil)
         if p = precision
           unless 0 <= p <= 38
@@ -330,6 +340,21 @@ module Saci
       # to change it (in-place mutation is not tracked).
       def string_array(name : String | Symbol, null : Bool = true, default : Value = nil)
         @columns << ColumnDef.new(name.to_s, :string_array, null, default, false, nil, nil)
+      end
+
+      # Numeric arrays (`column ids : Array(Int32)` / `Array(Int64)` /
+      # `Array(Float64)`): `INTEGER[]`, `BIGINT[]` and `DOUBLE PRECISION[]`
+      # on PostgreSQL, JSON-encoded text elsewhere.
+      def integer_array(name : String | Symbol, null : Bool = true, default : Value = nil)
+        add(name, :integer_array, null, default)
+      end
+
+      def bigint_array(name : String | Symbol, null : Bool = true, default : Value = nil)
+        add(name, :bigint_array, null, default)
+      end
+
+      def float_array(name : String | Symbol, null : Bool = true, default : Value = nil)
+        add(name, :float_array, null, default)
       end
 
       # Rails-like `t.timestamps` (NOT NULL, ORM maintains them on save).

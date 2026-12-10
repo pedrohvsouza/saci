@@ -137,7 +137,8 @@ module Saci
       # which splats cannot express — splats require tuples).
       def where(sql : String, args : Array(Value)) : Query(T)
         ad = adapter
-        converted = args.map { |a| Record.to_db(a, ad) }
+        converted = [] of Value
+        args.each { |a| converted << Record.to_db(a, ad) }
         spawn(@conditions.dup + ["(#{sql})"], @params.dup + converted)
       end
 
@@ -576,7 +577,8 @@ module Saci
 
       def having(sql : String, args : Array(Value)) : Query(T)
         ad = adapter
-        converted = args.map { |a| Record.to_db(a, ad) }
+        converted = [] of Value
+        args.each { |a| converted << Record.to_db(a, ad) }
         spawn(having: @having + ["(#{sql})"], having_params: @having_params + converted)
       end
 
