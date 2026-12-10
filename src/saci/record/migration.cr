@@ -145,6 +145,7 @@ module Saci
       getter pending_indexes : Array(String)
       getter checks : Array(TableCheck)
       getter defined_indexes : Array(TableIndex)
+      getter unaccent_configs = [] of String
 
       def initialize
         @columns = [] of ColumnDef
@@ -924,6 +925,7 @@ module Saci
           }
           return
         end
+        t.unaccent_configs.uniq.each { |config| TextSearch.ensure_unaccent_config(@db, config) } if ad == :postgres
         enum_cols.each do |c|
           vals = c.enum_values
           if vals.nil? || vals.empty?

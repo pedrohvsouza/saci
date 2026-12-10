@@ -74,7 +74,8 @@ module Saci
     # * table in the DB with no registered model (SQLite virtual tables,
     #   their shadow tables and HABTM join tables are known),
     # * model whose table is missing from the DB,
-    # * DB column with no mapping in the model,
+    # * DB column with no mapping in the model (generated columns, such as
+    #   a search `tsvector`, may stay undeclared),
     # * model column missing from the DB table.
     #
     # Comparison is adapter-agnostic (table/column NAMES only — types are
@@ -102,7 +103,9 @@ module Saci
       database_name ||= database_name_of(db) || "primary"
       models = models.select { |m| m.__saci_database_name == database_name }
       warnings = [] of String
-      db_tables = db_tables(db)
+      snapshot = Schema.introspect(db)
+      db_tables = snapshot.to_h { |t| {t.name, t.columns.map(&.name) + (t.timestamps ? ["created_at", "updated_at"] : [] of String)} }
+      generated = snapshot.to_h { |t| {t.name, t.columns.select(&.generated_as).map(&.name)} }
       by_table = models_by_table(db, models)
       known = habtm_join_tables(models) + virtual_tables(db, db_tables.keys)
       db_tables.each_key do |t|
@@ -122,7 +125,7 @@ module Saci
           next
         end
         model_cols = m.__saci_column_names.map(&.[0])
-        (db_cols - model_cols).each do |c|
+        (db_cols - model_cols - (generated[t]? || [] of String)).each do |c|
           warnings << "Table #{t.inspect} has column #{c.inspect} with no mapping in model #{m.name} (missing column declaration?)"
         end
         (model_cols - db_cols).each do |c|

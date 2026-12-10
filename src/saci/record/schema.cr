@@ -52,9 +52,9 @@ module Saci
         end
       end
 
-      # A PostgreSQL type the tables depend on (an enum or a domain),
-      # stored as its `CREATE TYPE`/`CREATE DOMAIN` statement. `load_types`
-      # recreates it before the tables.
+      # A PostgreSQL object the tables depend on (an enum, a domain or a
+      # text search configuration), stored as the statements that create
+      # it. `load_types` recreates it before the tables.
       struct TypeInfo
         getter name : String
         getter sql : String
@@ -211,8 +211,9 @@ module Saci
         names.each { |n| Record.exec_compat(db, "CREATE EXTENSION IF NOT EXISTS #{Record.quote(n, ad)}") }
       end
 
-      # Enum and domain types of the application schemas (extension-owned
-      # types excluded), sorted by name. Empty on SQLite/MySQL.
+      # Enum and domain types and text search configurations of the
+      # application schemas (extension-owned ones excluded), sorted by
+      # name. Empty on SQLite/MySQL.
       def self.types(db : DB::Database | DB::Connection) : Array(TypeInfo)
         return [] of TypeInfo unless Record.adapter_of(db) == :postgres
         default_schema = Introspection.pg_default_schema(db)
@@ -242,7 +243,51 @@ module Saci
             out << type_info(full, kind, labels, base, not_null, default, checks)
           end
         end
+        out.concat(text_search_configs(db, default_schema))
         out.sort_by!(&.name)
+      end
+
+      # Text search configurations of the application schemas (such as the
+      # `<config>_unaccent` ones full-text search creates), as
+      # `CREATE TEXT SEARCH CONFIGURATION` plus one `ADD MAPPING` per token
+      # type, so generated `tsvector` columns that use them reload.
+      private def self.text_search_configs(db : DB::Database | DB::Connection, default_schema : String) : Array(TypeInfo)
+        out = [] of TypeInfo
+        Record.query_compat(db, <<-SQL) do |rs|
+          SELECT n.nspname::text, c.cfgname::text,
+                 quote_ident(pn.nspname) || '.' || quote_ident(p.prsname),
+                 (SELECT string_agg(x.alias || '=' || x.dicts, ';' ORDER BY x.alias)
+                    FROM (SELECT t.alias, string_agg(m.mapdict::regdictionary::text, ', ' ORDER BY m.mapseqno) AS dicts
+                            FROM pg_ts_config_map m
+                            JOIN ts_token_type(c.cfgparser) t ON t.tokid = m.maptokentype
+                           WHERE m.mapcfg = c.oid
+                           GROUP BY t.alias) x)
+          FROM pg_ts_config c
+          JOIN pg_namespace n ON n.oid = c.cfgnamespace
+          JOIN pg_ts_parser p ON p.oid = c.cfgparser
+          JOIN pg_namespace pn ON pn.oid = p.prsnamespace
+          WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\\_%'
+            AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_ts_config'::regclass AND d.objid = c.oid AND d.deptype = 'e')
+          ORDER BY 1, 2
+          SQL
+          rs.each do
+            schema = any_to_str(rs.read) || next
+            name = any_to_str(rs.read) || next
+            parser = any_to_str(rs.read) || "pg_catalog.\"default\""
+            mappings = any_to_str(rs.read) || ""
+            full = Introspection.pg_display_name(schema, name, default_schema)
+            quoted = Record.quote(full, :postgres)
+            sql = String.build do |io|
+              io << "CREATE TEXT SEARCH CONFIGURATION " << quoted << " (PARSER = " << parser << ")"
+              mappings.split(';').reject(&.empty?).each do |entry|
+                token, dicts = entry.split('=', 2)
+                io << "; ALTER TEXT SEARCH CONFIGURATION " << quoted << " ADD MAPPING FOR " << token << " WITH " << dicts
+              end
+            end
+            out << TypeInfo.new(full, sql)
+          end
+        end
+        out
       end
 
       private def self.type_info(name : String, kind : String?, labels : String, base : String, not_null : Bool, default : String?, checks : String?) : TypeInfo
@@ -260,7 +305,8 @@ module Saci
         TypeInfo.new(name, sql)
       end
 
-      # Creates enum/domain types that do not exist yet (PostgreSQL only;
+      # Creates enum/domain types and text search configurations that do
+      # not exist yet (PostgreSQL only;
       # skipped with a warning elsewhere). Run before `load`.
       def self.load_types(db : DB::Database | DB::Connection, types : Array(TypeInfo)) : Nil
         return if types.empty?
@@ -270,7 +316,7 @@ module Saci
           return
         end
         types.each do |t|
-          Record.exec_compat(db, "DO $saci$ BEGIN #{t.sql}; EXCEPTION WHEN duplicate_object THEN NULL; END $saci$")
+          Record.exec_compat(db, "DO $saci$ BEGIN #{t.sql}; EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $saci$")
         end
       end
 
