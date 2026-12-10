@@ -1,0 +1,418 @@
+require "spec"
+require "compress/gzip"
+require "../src/saci"
+require "../src/saci/geo"
+
+{% if env("PG_URL") %}
+  require "pg"
+{% end %}
+
+private def square(x0 : Float64, y0 : Float64, size : Float64) : Array(Saci::Geo::Position)
+  [[x0, y0], [x0 + size, y0], [x0 + size, y0 + size], [x0, y0 + size], [x0, y0]]
+end
+
+private def roundtrip(geom : Saci::Geo::Geometry) : Nil
+  Saci::Geo::Geometry.from_wkb(geom.to_ewkb).should eq(geom)
+  Saci::Geo::Geometry.from_hex(geom.to_ewkb_hex).should eq(geom)
+  iso = Saci::Geo::Geometry.from_wkb(geom.to_wkb)
+  iso.srid.should be_nil
+  iso.to_wkt.should eq(geom.to_wkt)
+end
+
+describe Saci::Geo::WKB do
+  it "matches the bytes PostGIS produces for a point" do
+    point = Saci::Geo::Point.new(1, 2, srid: 4326)
+    point.to_ewkb_hex.should eq("0101000020E6100000000000000000F03F0000000000000040")
+    point.to_wkb.hexstring.upcase.should eq("0101000000000000000000F03F0000000000000040")
+    Saci::Geo::Point.new(1, 2, 3).to_wkb.hexstring.upcase.should eq("01E9030000000000000000F03F00000000000000400000000000000840")
+    Saci::Geo::Point.new(1, 2, 3).to_ewkb.hexstring.upcase.should eq("0101000080000000000000F03F00000000000000400000000000000840")
+  end
+
+  it "reads big-endian, ISO and EWKB variants" do
+    big = Saci::Geo::Geometry.from_hex("00000000013FF00000000000004000000000000000").as(Saci::Geo::Point)
+    {big.x, big.y, big.srid}.should eq({1.0, 2.0, nil})
+    z = Saci::Geo::Geometry.from_hex("01E9030000000000000000F03F00000000000000400000000000000840").as(Saci::Geo::Point)
+    {z.has_z?, z.z}.should eq({true, 3.0})
+    ewkb = Saci::Geo::Geometry.from_hex("\\x0101000020E6100000000000000000F03F0000000000000040")
+    ewkb.srid.should eq(4326)
+    m = Saci::Geo::Geometry.from_wkb(Saci::Geo::Point.new([1.0, 2.0, 9.0], m: true).to_wkb).as(Saci::Geo::Point)
+    {m.has_z?, m.has_m?, m.m}.should eq({false, true, 9.0})
+  end
+
+  it "round-trips every geometry type with SRID and dimensions" do
+    poly = Saci::Geo::Polygon.new([square(0.0, 0.0, 10.0), square(2.0, 2.0, 1.0)], srid: 4674)
+    roundtrip(Saci::Geo::Point.new(-46.99, -22.97, srid: 4674))
+    roundtrip(Saci::Geo::Point.new(1, 2, 3, m: 4, srid: 4326))
+    roundtrip(Saci::Geo::Point.empty(4326))
+    roundtrip(Saci::Geo::LineString.new([[0.0, 0.0, 1.0], [1.5, 2.5, 2.0]], srid: 31983))
+    roundtrip(poly)
+    roundtrip(Saci::Geo::MultiPoint.new([[0.0, 0.0], [1.0, 1.0]], srid: 4326))
+    roundtrip(Saci::Geo::MultiLineString.new([[[0.0, 0.0], [1.0, 1.0]], [[2.0, 2.0], [3.0, 3.0]]]))
+    roundtrip(Saci::Geo::MultiPolygon.new([poly.rings, [square(20.0, 20.0, 1.0)]], srid: 4674))
+    roundtrip(Saci::Geo::GeometryCollection.new([Saci::Geo::Point.new(1, 2), poly] of Saci::Geo::Geometry, srid: 4674))
+    roundtrip(Saci::Geo::MultiPolygon.new([] of Saci::Geo::Polygon, srid: 4674))
+  end
+
+  it "gives members the collection's SRID" do
+    multi = Saci::Geo::Geometry.from_wkb(Saci::Geo::MultiPolygon.new([[square(0.0, 0.0, 1.0)]], srid: 4674).to_ewkb).as(Saci::Geo::MultiPolygon)
+    multi.srid.should eq(4674)
+    multi.polygons.first.srid.should eq(4674)
+    multi.srid = 4326
+    multi[0].srid.should eq(4326)
+  end
+
+  it "rejects truncated, oversized and unknown input" do
+    expect_raises(Saci::Geo::ParseError, /end of input/) { Saci::Geo::Geometry.from_hex("0101000000000000000000F03F") }
+    expect_raises(Saci::Geo::ParseError, /trailing/) { Saci::Geo::Geometry.from_hex("0101000000000000000000F03F000000000000004000") }
+    expect_raises(Saci::Geo::ParseError, /exceeds/) { Saci::Geo::Geometry.from_hex("0102000000FFFFFFFF") }
+    expect_raises(Saci::Geo::ParseError, /type 8/) { Saci::Geo::Geometry.from_hex("010800000000000000") }
+    expect_raises(Saci::Geo::ParseError, /byte order/) { Saci::Geo::Geometry.from_hex("0501000000") }
+    expect_raises(Saci::Geo::ParseError, /hex/) { Saci::Geo::Geometry.from_hex("zz") }
+    expect_raises(ArgumentError, /ordinates/) { Saci::Geo::LineString.new([[0.0, 0.0], [1.0, 1.0, 1.0]]) }
+  end
+end
+
+describe Saci::Geo::Geometry do
+  it "writes WKT and EWKT" do
+    Saci::Geo::Point.new(1, 2.5, srid: 4326).to_s.should eq("SRID=4326;POINT(1 2.5)")
+    Saci::Geo::Point.new(1, 2, 3).to_wkt.should eq("POINT Z (1 2 3)")
+    Saci::Geo::Point.empty.to_wkt.should eq("POINT EMPTY")
+    Saci::Geo::MultiPolygon.new([[square(0.0, 0.0, 1.0)]]).to_wkt.should eq("MULTIPOLYGON(((0 0,1 0,1 1,0 1,0 0)))")
+    Saci::Geo::MultiPoint.new([[0.0, 0.0], [1.0, 1.0]]).to_wkt.should eq("MULTIPOINT((0 0),(1 1))")
+    collection = Saci::Geo::GeometryCollection.new([Saci::Geo::Point.new(1, 2), Saci::Geo::LineString.new([[0.0, 0.0], [1.0, 1.0]])] of Saci::Geo::Geometry)
+    collection.to_wkt.should eq("GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(0 0,1 1))")
+  end
+
+  it "computes bounding boxes" do
+    bbox = Saci::Geo::MultiPolygon.new([[square(0.0, 0.0, 1.0)], [square(5.0, -3.0, 2.0)]], srid: 4674).bbox.not_nil!
+    bbox.to_a.should eq([0.0, -3.0, 7.0, 1.0])
+    bbox.srid.should eq(4674)
+    Saci::Geo::Point.empty.bbox.should be_nil
+    bbox.to_polygon.exterior.not_nil!.size.should eq(5)
+  end
+
+  it "compares structurally" do
+    a = Saci::Geo::Point.new(1, 2, srid: 4326)
+    a.should eq(Saci::Geo::Point.new(1, 2, srid: 4326))
+    a.should_not eq(Saci::Geo::Point.new(1, 2, srid: 4674))
+    a.hash.should eq(Saci::Geo::Point.new(1, 2, srid: 4326).hash)
+  end
+end
+
+describe Saci::Geo::BBox do
+  it "parses the bbox query parameter" do
+    Saci::Geo::BBox.parse?("-47.1,-23.0,-46.9,-22.8").not_nil!.to_a.should eq([-47.1, -23.0, -46.9, -22.8])
+    Saci::Geo::BBox.parse?("1,2,3", 4674).should be_nil
+    Saci::Geo::BBox.parse?("3,0,1,1").should be_nil
+    Saci::Geo::BBox.parse?("a,b,c,d").should be_nil
+    Saci::Geo::BBox.parse?(nil).should be_nil
+    expect_raises(ArgumentError, /finite/) { Saci::Geo::BBox.new(0, 0, Float64::INFINITY, 1) }
+  end
+end
+
+describe Saci::Geo::GeoJSON do
+  it "writes RFC 7946 geometry objects" do
+    Saci::Geo::Point.new(-46.99, -22.97, srid: 4674).to_geojson.should eq(%({"type":"Point","coordinates":[-46.99,-22.97]}))
+    Saci::Geo::Point.new(1, 2, 3, m: 4).to_geojson.should eq(%({"type":"Point","coordinates":[1,2,3]}))
+    Saci::Geo::Polygon.new([square(0.0, 0.0, 1.0)]).to_geojson.should eq(%({"type":"Polygon","coordinates":[[[0,0],[1,0],[1,1],[0,1],[0,0]]]}))
+    collection = Saci::Geo::GeometryCollection.new([Saci::Geo::Point.new(1, 2)] of Saci::Geo::Geometry)
+    collection.to_geojson.should eq(%({"type":"GeometryCollection","geometries":[{"type":"Point","coordinates":[1,2]}]}))
+    Saci::Geo::Point.empty.to_geojson.should eq(%({"type":"Point","coordinates":[]}))
+  end
+
+  it "reads every geometry type, with an SRID" do
+    docs = [
+      %({"type":"Point","coordinates":[1,2]}),
+      %({"type":"Point","coordinates":[1,2,3]}),
+      %({"type":"LineString","coordinates":[[0,0],[1.5,2]]}),
+      %({"type":"Polygon","coordinates":[[[0,0],[1,0],[1,1],[0,0]]]}),
+      %({"type":"MultiPoint","coordinates":[[0,0],[1,1]]}),
+      %({"type":"MultiLineString","coordinates":[[[0,0],[1,1]],[[2,2],[3,3]]]}),
+      %({"type":"MultiPolygon","coordinates":[[[[0,0],[1,0],[1,1],[0,0]]],[[[5,5],[6,5],[6,6],[5,5]]]]}),
+      %({"type":"GeometryCollection","geometries":[{"type":"Point","coordinates":[1,2]},{"type":"LineString","coordinates":[[0,0],[1,1]]}]}),
+    ]
+    docs.each do |doc|
+      geom = Saci::Geo::Geometry.from_geojson(doc, srid: 4674)
+      geom.srid.should eq(4674)
+      geom.to_geojson.should eq(doc)
+      Saci::Geo::Geometry.from_wkb(geom.to_ewkb).to_geojson.should eq(doc)
+    end
+    Saci::Geo::Geometry.from_geojson(docs[0]).srid.should eq(4326)
+    Saci::Geo::Geometry.from_geojson(docs[1]).has_z?.should be_true
+  end
+
+  it "takes the SRID from a legacy crs member and the geometry from a Feature" do
+    doc = %({"type":"Point","coordinates":[1,2],"crs":{"type":"name","properties":{"name":"EPSG:4674"}}})
+    Saci::Geo::Geometry.from_geojson(doc).srid.should eq(4674)
+    urn = %({"type":"Point","coordinates":[1,2],"crs":{"type":"name","properties":{"name":"urn:ogc:def:crs:EPSG::31983"}}})
+    Saci::Geo::Geometry.from_geojson(urn).srid.should eq(31983)
+    feature = %({"type":"Feature","geometry":{"type":"Point","coordinates":[1,2]},"properties":{}})
+    Saci::Geo::Geometry.from_geojson(feature).should be_a(Saci::Geo::Point)
+  end
+
+  it "raises ParseError on malformed documents" do
+    expect_raises(Saci::Geo::ParseError, /missing geometry type/) { Saci::Geo::Geometry.from_geojson(%({"coordinates":[1,2]})) }
+    expect_raises(Saci::Geo::ParseError, /unsupported/) { Saci::Geo::Geometry.from_geojson(%({"type":"Circle","coordinates":[1,2]})) }
+    expect_raises(Saci::Geo::ParseError, /2 or 3/) { Saci::Geo::Geometry.from_geojson(%({"type":"Point","coordinates":[1]})) }
+    expect_raises(Saci::Geo::ParseError, /non-numeric/) { Saci::Geo::Geometry.from_geojson(%({"type":"Point","coordinates":[1,"x"]})) }
+    expect_raises(Saci::Geo::ParseError, /expected an array/) { Saci::Geo::Geometry.from_geojson(%({"type":"LineString","coordinates":5})) }
+    expect_raises(Saci::Geo::ParseError) { Saci::Geo::Geometry.from_geojson("{nope") }
+  end
+
+  it "serializes as GeoJSON inside other JSON and parses with from_json" do
+    {name: "x", geom: Saci::Geo::Point.new(1, 2)}.to_json.should eq(%({"name":"x","geom":{"type":"Point","coordinates":[1,2]}}))
+    Saci::Geo::Geometry.from_json(%({"type":"Point","coordinates":[1,2]})).should eq(Saci::Geo::Point.new(1, 2, srid: 4326))
+  end
+
+  it "reads and writes features and feature collections" do
+    doc = %({"type":"FeatureCollection","features":[{"type":"Feature","id":7,"geometry":{"type":"Point","coordinates":[1,2]},"properties":{"name":"A"}},{"type":"Feature","geometry":null,"properties":{}}]})
+    collection = Saci::Geo::FeatureCollection.from_geojson(doc, srid: 4674)
+    collection.size.should eq(2)
+    first = collection.features[0]
+    first.id.should eq(JSON::Any.new(7_i64))
+    first.properties["name"].as_s.should eq("A")
+    first.geometry.not_nil!.srid.should eq(4674)
+    collection.features[1].geometry.should be_nil
+    collection.to_geojson.should eq(doc)
+    expect_raises(Saci::Geo::ParseError, /FeatureCollection/) { Saci::Geo::FeatureCollection.from_geojson(%({"type":"Feature"})) }
+  end
+end
+
+GEO_SQLITE_DB = "geo_sqlite_spec"
+
+class GeoSqlitePlace < Saci::Record::Base
+  connects_to GEO_SQLITE_DB
+  table "geo_places"
+  column id : Int64, primary: true
+  column name : String
+  column geom : Saci::Geo::Geometry
+  column pin : Saci::Geo::Point
+end
+
+class GeoSqliteCreate < Saci::Record::Migration
+  def change
+    create_table :geo_places do |t|
+      t.string :name
+      t.binary :geom
+      t.binary :pin
+    end
+  end
+end
+
+private def geo_sqlite_db : DB::Database
+  path = File.join(Dir.tempdir, "geo_spec_#{Random::Secure.hex(4)}.db")
+  db = Saci::Record.establish_connection(GEO_SQLITE_DB, "sqlite3://#{path}")
+  Saci::Record::Migrator.migrate(db, [GeoSqliteCreate] of Saci::Record::Migration.class)
+  db
+end
+
+describe "Saci::Geo migrations" do
+  it "renders geometry and geography column types like PostgreSQL prints them" do
+    Saci::Geo.column_sql_type("geometry", :multi_polygon, 4674, false, false).should eq("geometry(MultiPolygon,4674)")
+    Saci::Geo.column_sql_type("geometry", :point, nil, true, false).should eq("geometry(PointZ)")
+    Saci::Geo.column_sql_type("geometry", :line_string, 4326, true, true).should eq("geometry(LineStringZM,4326)")
+    Saci::Geo.column_sql_type("geometry", :geometry, nil, false, false).should eq("geometry")
+    Saci::Geo.column_sql_type("geometry", :geometry, 4326, false, false).should eq("geometry(Geometry,4326)")
+    Saci::Geo.column_sql_type("geography", :point, 4326, false, false).should eq("geography(Point,4326)")
+    expect_raises(ArgumentError, /Unknown geometry type :circle/) { Saci::Geo.column_sql_type("geometry", :circle, nil, false, false) }
+
+    t = Saci::Record::TableDefinition.new
+    t.geometry :geom, type: :multi_polygon, srid: 4674, null: false
+    t.geography :location, type: :point
+    t.columns.map(&.sql_type).should eq(["geometry(MultiPolygon,4674)", "geography(Point,4326)"])
+    t.columns.first.to_sql(:postgres).should eq(%("geom" geometry(MultiPolygon,4674) NOT NULL))
+  end
+
+  it "raises a clear error on SQLite" do
+    db = geo_sqlite_db
+    begin
+      m = Saci::Record::Migration.new(db)
+      expect_raises(ArgumentError, /column geom: SQL type geometry\(Point,4326\) needs PostgreSQL/) do
+        m.create_table(:geo_bad) { |t| t.geometry :geom, type: :point, srid: 4326 }
+      end
+      expect_raises(ArgumentError, /add_geometry_column needs PostgreSQL with PostGIS \(the database is sqlite\)/) do
+        m.add_geometry_column(:geo_places, :area, type: :polygon, srid: 4674)
+      end
+      expect_raises(ArgumentError, /add_geography_column needs PostgreSQL/) do
+        m.add_geography_column(:geo_places, :spot, type: :point)
+      end
+    ensure
+      db.close
+      Saci::Record.remove_connection(GEO_SQLITE_DB)
+    end
+  end
+end
+
+describe "Saci::Geo model columns on SQLite" do
+  it "stores EWKB blobs, reads them back and serializes as GeoJSON" do
+    db = geo_sqlite_db
+    begin
+      area = Saci::Geo::MultiPolygon.new([[square(0.0, 0.0, 1.0)]], srid: 4674)
+      Saci::Record.connected_to(GEO_SQLITE_DB) do
+        place = GeoSqlitePlace.create!(name: "A", geom: area, pin: Saci::Geo::Point.new(0.5, 0.5, srid: 4674))
+        db.scalar(%(SELECT typeof("geom") FROM "geo_places")).should eq("blob")
+        found = GeoSqlitePlace.find(place.id)
+        found.geom.should eq(area)
+        found.pin.not_nil!.x.should eq(0.5)
+        found.changed?.should be_false
+        found.pin = Saci::Geo::Point.new(0.7, 0.5, srid: 4674)
+        found.pin_changed?.should be_true
+        found.save!
+        GeoSqlitePlace.find(place.id).pin.not_nil!.x.should eq(0.7)
+
+        json = JSON.parse(found.to_json)
+        json["geom"]["type"].as_s.should eq("MultiPolygon")
+        json["pin"]["coordinates"].should eq(JSON.parse("[0.7,0.5]"))
+
+        assigned = GeoSqlitePlace.new
+        assigned.__saci_set_attr("pin", %({"type":"Point","coordinates":[3,4]}))
+        assigned.pin.should eq(Saci::Geo::Point.new(3, 4, srid: 4326))
+        assigned.__saci_set_attr("pin", "not a geometry")
+        assigned.pin.should be_nil
+      end
+    ensure
+      db.close
+      Saci::Record.remove_connection(GEO_SQLITE_DB)
+    end
+  end
+
+end
+
+{% if env("PG_URL") %}
+  GEO_PG_DB = "geo_pg_spec"
+
+  class GeoPgSector < Saci::Record::Base
+    connects_to GEO_PG_DB
+    table "geo_sectors"
+    column id : Int64, primary: true
+    column name : String
+    column geom : Saci::Geo::Geometry
+    column centroid : Saci::Geo::Point
+  end
+
+  class GeoPgPlace < Saci::Record::Base
+    connects_to GEO_PG_DB
+    table "geo_places"
+    column id : Int64, primary: true
+    column name : String
+    column location : Saci::Geo::Point
+  end
+
+  class GeoPgCreate < Saci::Record::Migration
+    def change
+      enable_extension :postgis
+      create_table :geo_sectors do |t|
+        t.string :name
+        t.geometry :geom, type: :multi_polygon, srid: 4674
+        t.index :geom, using: :gist
+      end
+      add_geometry_column :geo_sectors, :centroid, type: :point, srid: 4674
+      create_table :geo_places do |t|
+        t.string :name
+        t.geography :location, type: :point
+        t.geometry :anything
+      end
+      add_geography_column :geo_places, :area, type: :polygon, srid: 4326, z: true
+      add_index :geo_places, :location, using: :gist
+    end
+  end
+
+  private def geo_pg_reset(db) : Nil
+    db.exec("DROP TABLE IF EXISTS geo_sectors, geo_places CASCADE")
+    db.exec("DELETE FROM schema_migrations WHERE name = 'GeoPgCreate'") rescue nil
+  end
+
+  private def geo_pg_square(lon : Float64, lat : Float64, size : Float64) : Saci::Geo::MultiPolygon
+    Saci::Geo::MultiPolygon.new([[square(lon, lat, size)]], srid: 4674)
+  end
+
+  describe "Saci::Geo on PostGIS (live)" do
+    it "creates geometry and geography columns that dump and reload exactly" do
+      url = ENV["PG_URL"]
+      db = Saci::Record.establish_connection(GEO_PG_DB, url)
+      begin
+        geo_pg_reset(db)
+        Saci::Record::Migrator.migrate(db, [GeoPgCreate] of Saci::Record::Migration.class)
+        types = {} of String => String?
+        {"geo_sectors", "geo_places"}.each do |table|
+          Saci::Record::Introspection.columns(db, table).each { |c| types["#{table}.#{c.name}"] = c.sql_type }
+        end
+        types["geo_sectors.geom"].should eq("geometry(MultiPolygon,4674)")
+        types["geo_sectors.centroid"].should eq("geometry(Point,4674)")
+        types["geo_places.location"].should eq("geography(Point,4326)")
+        types["geo_places.anything"].should eq("geometry")
+        types["geo_places.area"].should eq("geography(PolygonZ,4326)")
+
+        tables = Saci::Record::Schema.introspect(db).select(&.name.in?("geo_sectors", "geo_places"))
+        dump = Saci::Record::Schema.dump(db, url)
+        dump.should contain(%(sql_type: "geometry(MultiPolygon,4674)"))
+        dump.should contain(%(sql_type: "geography(PolygonZ,4326)"))
+        db.exec("DROP TABLE geo_sectors, geo_places")
+        Saci::Record::Schema.load(db, tables)
+        Saci::Record::Schema.dump(db, url).should eq(dump)
+        Saci::Record::Introspection.indexes(db, "geo_sectors").find! { |i| i.name == "index_geo_sectors_on_geom" }.using.should eq("gist")
+
+        Saci::Record::Migrator.rollback(db, [GeoPgCreate] of Saci::Record::Migration.class)
+        Saci::Record::Introspection.table_exists?(db, "geo_sectors").should be_false
+      ensure
+        geo_pg_reset(db)
+        db.close
+        Saci::Record.remove_connection(GEO_PG_DB)
+      end
+    end
+
+    it "round-trips geometries through models and agrees with PostGIS on EWKB and GeoJSON" do
+      url = ENV["PG_URL"]
+      db = Saci::Record.establish_connection(GEO_PG_DB, url)
+      begin
+        geo_pg_reset(db)
+        Saci::Record::Migrator.migrate(db, [GeoPgCreate] of Saci::Record::Migration.class)
+        area = Saci::Geo::MultiPolygon.new([[square(-47.0, -23.0, 0.5), square(-46.75, -22.75, 0.25)]], srid: 4674)
+        Saci::Record.connected_to(GEO_PG_DB) do
+          sector = GeoPgSector.create!(name: "Centro", geom: area, centroid: Saci::Geo::Point.new(-46.975, -22.975, srid: 4674))
+          found = GeoPgSector.find(sector.id)
+          found.geom.should eq(area)
+          found.centroid.should eq(Saci::Geo::Point.new(-46.975, -22.975, srid: 4674))
+          found.changed?.should be_false
+
+          Saci::Record.select_value("SELECT upper(encode(ST_AsEWKB(geom, 'NDR'), 'hex')) FROM geo_sectors").should eq(area.to_ewkb_hex)
+          Saci::Record.select_value("SELECT ST_AsText(geom) FROM geo_sectors").should eq(area.to_wkt)
+          pg_json = Saci::Record.select_value("SELECT ST_AsGeoJSON(geom) FROM geo_sectors").as(String)
+          Saci::Geo::Geometry.from_geojson(pg_json, srid: 4674).should eq(area)
+          Saci::Record.select_value("SELECT ST_SRID(centroid) FROM geo_sectors").should eq(4674)
+
+          via_sql = Saci::Record.select_value("SELECT ST_GeomFromGeoJSON(?)", [area.to_geojson] of Saci::Record::Value)
+          Saci::Geo::Geometry.from_wkb(via_sql.as(Bytes)).to_wkt.should eq(area.to_wkt)
+
+          place = GeoPgPlace.create!(name: "Prefeitura", location: Saci::Geo::Point.new(-46.9956, -22.9707, srid: 4326))
+          GeoPgPlace.find(place.id).location.should eq(Saci::Geo::Point.new(-46.9956, -22.9707, srid: 4326))
+          db.exec("UPDATE geo_places SET area = 'SRID=4326;POLYGON Z ((0 0 1,1 0 1,1 1 1,0 0 1))' WHERE id = $1", place.id)
+          z = Saci::Geo::Geometry.from_wkb(Saci::Record.select_value("SELECT area FROM geo_places").as(Bytes))
+          {z.geometry_type, z.has_z?, z.srid}.should eq({"Polygon", true, 4326})
+
+          JSON.parse(found.to_json)["geom"]["type"].as_s.should eq("MultiPolygon")
+          GeoPgSector.where(geom: area).count.should eq(1)
+
+          found.centroid = Saci::Geo::Point.new(-46.97, -22.97, srid: 4674)
+          found.save!
+          GeoPgSector.find(sector.id).centroid.not_nil!.x.should eq(-46.97)
+        end
+      ensure
+        geo_pg_reset(db)
+        db.close
+        Saci::Record.remove_connection(GEO_PG_DB)
+      end
+    end
+
+  end
+{% else %}
+  pending "live PostGIS round trip (set PG_URL at compile time, e.g. postgres://saci:saci@127.0.0.1:55432/saci_test)" do
+    raise "needs PG_URL"
+  end
+{% end %}
+
+describe "saci/geo" do
+  it "is opt-in: require \"saci\" does not load it" do
+    File.read(File.join(__DIR__, "..", "src", "saci.cr")).should_not contain("geo")
+  end
+end
