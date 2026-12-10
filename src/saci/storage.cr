@@ -315,7 +315,7 @@ module Saci
       payload = service_name ? "#{key}:#{expires}:#{service_name}" : "#{key}:#{expires}"
       verification_keys.any? do |secret|
         expected = OpenSSL::HMAC.hexdigest(:sha256, secret, payload)
-        Crypto::Subtle.constant_time_compare(expected, sig)
+        ::Crypto::Subtle.constant_time_compare(expected, sig)
       end
     end
 
@@ -352,7 +352,7 @@ module Saci
 
       verified = verification_keys.any? do |key|
         expected = OpenSSL::HMAC.hexdigest(:sha256, key, "#{encoded}.#{expires}")
-        Crypto::Subtle.constant_time_compare(expected, sig)
+        ::Crypto::Subtle.constant_time_compare(expected, sig)
       end
       return nil unless verified
 

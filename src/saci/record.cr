@@ -14,6 +14,7 @@ require "./record/fts"
 require "./record/clean"
 require "./record/secure_token"
 require "./record/encryption"
+require "./record/blind_index"
 require "./record/app_connection"
 
 module Saci

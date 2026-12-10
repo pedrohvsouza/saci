@@ -549,6 +549,16 @@ Post.transaction(isolation: :serializable) { post.lock!; ... }
   (`change_column_null`/`change_column_default`), `add_column` and schema
   snapshots keep the flag. It is off by default and ignored on PostgreSQL
   and MySQL, which already enforce column types.
+- **Blind indexes**: `blind_index :national_id, key: :national_id_index,
+  normalize: ->(v : String) { v.gsub(/\D/, "") }` keeps only an HMAC of
+  the value in `national_id_bidx` (the clear value lives in memory and is
+  never written). `where(national_id: "...")`, `find_by` and `exists?`
+  query through the index. Keys come from `hmac_keys.<name>` in the
+  credentials (see `Saci::Crypto.hmac_hex`). Stored values start with the
+  key version (`v1:`); after adding a `v2` key, lookups match both
+  versions and assigning the value again rewrites the row with `v2`.
+  `t.blind_index :national_id` (or `add_blind_index`) creates the column
+  with a unique index.
 - **Full-text search**: in a migration, `create_fts_table :posts,
   [:title, :body]` creates an FTS5 virtual table with sync triggers and
   backfills it; rollback drops both. `tokenize: "unicode61
@@ -1033,12 +1043,28 @@ Throttle.throttle("logins/ip", limit: 5, period: 1.minute) do |ctx|
 end
 Throttle.safelist { |ctx| Throttle.client_ip(ctx) == "127.0.0.1" }
 Throttle.store = Throttle::RedisStore.new(ENV["REDIS_URL"])
+Throttle.store = :db                       # database-backed, no Redis needed
+
+# Outside a request (per phone, per account, background work):
+if retry_after = Throttle.hit("otp/phone", phone, limit: 3, period: 10.minutes)
+  # over the limit; retry_after is in seconds
+end
 ```
 
 Fixed windows. Throttled requests get 429 with `Retry-After`; blocklisted
 requests get 403. If the store is unreachable, requests are allowed and a
 warning is logged. In controllers, `rate_limit to:, within:` uses the
 same store.
+
+Stores: `MemoryStore` (the default, one process), `RedisStore`, and
+`DbStore`, which shares counters between processes through any
+SQLite, PostgreSQL or MySQL database. `Throttle.store = :db` uses the
+primary database (the same default as `:db` jobs and the cache);
+`DbStore.new(url: ...)` or `DbStore.new(database: "cache")` use another
+one. Each hit is a single upsert into `saci_throttle_counters`; ended
+windows are pruned by the store about once a minute, or with
+`store.prune` from a recurring job. The table is created on first use, or
+from a migration with `Saci::Throttle::DbStore.create_table(self)`.
 
 `client_ip` is the address `Middleware::RemoteIp` resolved. It never reads
 `X-Forwarded-For` itself, because clients can send any value there. Behind
@@ -1146,8 +1172,26 @@ user.signed_id(purpose: "login", expires_in: 15.minutes)
   views, routes under `/staff` and a `sign_in_staff(app)` spec helper.
 - **Tokens**: `JWT` (HS256/384/512), `TOTP` (codes,
   provisioning URIs, backup codes), and `has_two_factor` for models.
+- **Phone codes**: `OTP.send_code(phone, purpose: "login", ip: ip)` sends
+  a one-time code by SMS or WhatsApp, and `OTP.verify(phone, code,
+  purpose: "login", ip: ip)` checks it. Only HMACs of the code and the
+  phone are stored (`saci_otp_codes`). Codes expire (`expires_in`), lock
+  after `max_attempts`, work once and cannot be resent before
+  `resend_cooldown`. Each send counts against `Throttle` per phone and per
+  IP (`phone_limit`, `ip_limit`), and each check per IP
+  (`verify_ip_limit`). Use `Throttle.store = :db` when several processes
+  send codes. Delivery adapters work like the mailer ones: `:log` (the
+  default), `:test` (`OTP.last_code(phone)`, `OTP::TestHelpers`),
+  `OTP::TwilioDelivery`, `OTP::WebhookDelivery`, or a subclass of
+  `OTP::HttpDeliveryMethod`. `OTP.create_table(self)` creates the table
+  from a migration, and `OTP.prune` deletes expired codes.
 - **Secrets**: `SECRET_KEY_BASE` or encrypted credentials. Production
   refuses to boot without a secret.
+- **Keyed hashes**: `Crypto.hmac_hex(:national_id_index, value)` is an
+  HMAC-SHA256 with a key from the credentials (`hmac_keys.<name>`, a
+  single secret or `v1:`/`v2:` versions, the highest one current), for
+  values you must match but never store, like the `blind_index` model
+  macro. A missing key raises `Crypto::MissingKey`.
 
 Saci vendors a small AES-GCM binding and pure-Crystal digests. On systems
 with OpenSSL ≥ 3.2, the stdlib `OpenSSL::Cipher` and `Digest` modules

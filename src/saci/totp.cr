@@ -126,7 +126,7 @@ module Saci
         candidate_counter = counter + offset
         next if candidate_counter < 0
         candidate = hotp(key, candidate_counter.to_u64, digits)
-        valid = Crypto::Subtle.constant_time_compare(candidate, normalized) || valid
+        valid = ::Crypto::Subtle.constant_time_compare(candidate, normalized) || valid
       end
       valid
     end
@@ -186,7 +186,7 @@ module Saci
     # digest.
     def self.verify_backup_code_digest(code : String, digest : String) : Bool
       expected = backup_code_digest(code)
-      Crypto::Subtle.constant_time_compare(expected, digest)
+      ::Crypto::Subtle.constant_time_compare(expected, digest)
     rescue
       false
     end
@@ -198,7 +198,7 @@ module Saci
       normalized = normalize_backup_code(code)
       valid = false
       codes.each do |candidate|
-        valid = Crypto::Subtle.constant_time_compare(normalized, normalize_backup_code(candidate)) || valid
+        valid = ::Crypto::Subtle.constant_time_compare(normalized, normalize_backup_code(candidate)) || valid
       end
       valid
     end

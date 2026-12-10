@@ -65,7 +65,7 @@ module Saci
 
       def self.secure_compare(expected : String, actual : String?) : Bool
         return false if actual.nil? || actual.bytesize != expected.bytesize
-        Crypto::Subtle.constant_time_compare(expected, actual)
+        ::Crypto::Subtle.constant_time_compare(expected, actual)
       end
     end
   end

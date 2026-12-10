@@ -88,6 +88,12 @@ module Saci
         new_conds = @conditions.dup
         new_params = @params.dup
         conds.each do |key, value|
+          if blind_column = @klass.__saci_blind_index_column(key.to_s)
+            sql, binds = blind_index_condition(key.to_s, blind_column, value, ad, negate: false)
+            new_conds << sql
+            new_params.concat(binds)
+            next
+          end
           col = Record.quote(key, ad)
           if value.nil?
             new_conds << "#{col} IS NULL"
@@ -147,6 +153,12 @@ module Saci
         new_conds = @conditions.dup
         new_params = @params.dup
         conds.each do |key, value|
+          if blind_column = @klass.__saci_blind_index_column(key.to_s)
+            sql, binds = blind_index_condition(key.to_s, blind_column, value, ad, negate: true)
+            new_conds << sql
+            new_params.concat(binds)
+            next
+          end
           col = Record.quote(key, ad)
           if value.nil?
             new_conds << "#{col} IS NOT NULL"
@@ -176,7 +188,29 @@ module Saci
       # deterministic encryption). Lists are bound as-is with one `?` per
       # element — no chunking, so very large arrays are subject to the
       # adapter's bind-parameter limit.
-      private def array_condition(key, values : Array, ad : Adapter, negate : Bool) : {String, Array(Value)}
+      # Hash condition on a `blind_index` attribute: compares the index
+      # column with the value's index under every key version.
+      private def blind_index_condition(name : String, column : String, value, ad : Adapter, negate : Bool) : {String, Array(Value)}
+        values = case value
+                 when Nil    then [nil] of String?
+                 when String then [value.as(String?)]
+                 when Array  then value.map { |v| v.nil? ? nil : v.to_s.as(String?) }
+                 else
+                   raise ArgumentError.new("#{name} is a blind index: compare it with a String, an Array of Strings or nil (got #{value.class})")
+                 end
+        digests = [] of String?
+        values.each do |v|
+          found = v.nil? ? nil : @klass.__saci_blind_index_lookup(name, v)
+          if found.nil? || found.empty?
+            digests << nil
+          else
+            found.each { |digest| digests << digest }
+          end
+        end
+        array_condition(column, digests, ad, negate: negate, raw: true)
+      end
+
+      private def array_condition(key, values : Array, ad : Adapter, negate : Bool, raw : Bool = false) : {String, Array(Value)}
         col = Record.quote(key, ad)
         has_nil = false
         binds = [] of Value
@@ -184,7 +218,7 @@ module Saci
           if v.nil?
             has_nil = true
           else
-            binds << Record.to_db(@klass.__saci_query_value(key.to_s, v), ad)
+            binds << Record.to_db(raw ? v : @klass.__saci_query_value(key.to_s, v), ad)
           end
         end
         in_sql = binds.empty? ? nil : "#{col} #{negate ? "NOT IN" : "IN"} (#{Array.new(binds.size, "?").join(", ")})"

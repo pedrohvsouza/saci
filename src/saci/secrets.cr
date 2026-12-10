@@ -111,7 +111,7 @@ module Saci
       encoded = signed[0...-66]
       return nil if encoded.empty?
       expected = OpenSSL::HMAC.hexdigest(:sha256, secret_key_base, encoded)
-      return nil unless Crypto::Subtle.constant_time_compare(expected, sig)
+      return nil unless ::Crypto::Subtle.constant_time_compare(expected, sig)
       String.new(Base64.decode(encoded))
     rescue
       nil
