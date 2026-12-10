@@ -2,6 +2,79 @@
 
 ## Unreleased
 
+- **More model column types, and custom ones.** Models can declare
+  `UUID`, `Int16`, `Float32`, `Array(Int32)`, `Array(Int64)`,
+  `Array(Float64)` and `Hash(String, String)` columns (native `uuid`,
+  `smallint`, `real`, typed arrays and `hstore` on PostgreSQL; text or
+  JSON elsewhere). `column id : UUID, primary: true` works through
+  create, find, where, associations, fixtures, JSON, dirty tracking and
+  bulk insert. Apps and shards register their own types with
+  `Saci::Record.register_type(T, converter)`; an unregistered type now
+  raises `ArgumentError` on first use instead of failing to compile. New
+  migration helpers: `t.smallint`, `t.real`, `t.timestamptz`,
+  `t.integer_array`, `t.bigint_array`, `t.float_array`.
+- **PostgreSQL schema fidelity.** Schema dumps keep types Saci does not
+  model (PostGIS, `citext`, `vector`, enums, domains) verbatim through
+  `sql_type:` instead of turning them into `TEXT`, keep `timestamptz`,
+  precisions and typed arrays, install extensions and create schemas
+  and enum/domain types before tables, and skip extension-owned objects.
+  `schema:check` lists unknown types as notes
+  (`Record.check_schema_notes`) instead of drift.
+- **Index methods and options.** `add_index` / `t.index` take `using:`
+  (gist, gin, brin, hash, spgist, hnsw, ivfflat), `opclass:` (global or
+  per column), `include:`, `with:` and expression entries
+  (`"lower(name)"`); all of them are introspected and dumped.
+- **Schema-qualified tables.** `Record.quote` quotes each part
+  (`"staging"."sectors"`), models accept `table_name "curated.x"`,
+  migrations get `create_schema` / `drop_schema`, and connections take a
+  `search_path` (URL parameter or `search_path:`). `clean_database!` on
+  PostgreSQL empties every schema.
+- **Raw SQL helpers.** `Record.select_all`, `select_value`,
+  `select_values`, `select_rows(as: {...})` and `Model.find_by_sql`, with
+  `?` placeholders, `connected_to` and query logging.
+- **Bulk loads.** `Record.copy_from` / `Model.copy_from` use PostgreSQL
+  `COPY` (CSV, text, binary or row enumerables) and fall back to batched
+  multi-row `INSERT`s on SQLite and MySQL.
+- **Materialized views and read-only models.** `create_materialized_view`,
+  `refresh_materialized_view(concurrently:)`, `drop_materialized_view`,
+  introspection and schema dump support. The `read_only` model macro and
+  `record.readonly!` make writes raise `ReadOnlyRecord`; `Query#readonly`
+  now marks loaded records.
+- **Advisory locks and statement timeouts.** `Record.with_advisory_lock`
+  / `try_advisory_lock`, `Record.with_statement_timeout`, and a
+  controller-level `statement_timeout 2.seconds, only: [...]`.
+- **Auth with non-integer ids and named scopes.** The session stores the
+  user id as a string, and finders may take `Int64`, `Int32`, `UUID` or
+  `String`. `Saci::Auth.scope(:staff)` adds independent identities with
+  their own session keys, login path and return-to; `login(user,
+  :staff)`, `logout(:staff)`, `current_user(:staff)`, `require_login
+  :staff`, scoped test helpers and cable identification. `saci g
+  authentication --scope=staff` generates the full flow. After login the
+  generated `SessionsController` redirects to `after_authentication_url`.
+- **Phone one-time codes.** `Saci::OTP` sends and verifies codes, stores
+  only HMACs of code and phone, enforces expiry, attempts and resend
+  cooldown, rate-limits per phone and per IP, and delivers through
+  `:log`, `:test`, webhook or Twilio (SMS/WhatsApp) adapters, with test
+  helpers.
+- **Database-backed throttle.** `Throttle::DbStore` (`Throttle.store =
+  :db`) keeps counters with one upsert per hit and periodic pruning;
+  `Throttle.hit` counts outside a request.
+- **Blind indexes.** `Saci::Crypto.hmac_hex` and the `blind_index` model
+  macro store only a versioned HMAC of a value and still support
+  `where` / `find_by` on it, across key rotations.
+- **HTTP ranges.** Static files and `send_file` answer `Range` /
+  `If-Range` with `206` or `416` and advertise `Accept-Ranges`; the
+  compression middleware never compresses partial responses. `send_file`
+  infers the content type from the extension and sets a strong `ETag`.
+- **Map data content types.** `.geojson`, `.mvt` and `.pmtiles` have
+  MIME types (`Saci::MimeTypes.register` adds more), GeoJSON and vector
+  tiles are compressed by default, and
+  `config.public_file_server.digest_pattern` marks more fingerprinted
+  files immutable.
+- **Configurable app load paths.** `load_paths` in
+  `config/application.yml` (default: every folder under `src/`) is used
+  by `saci task`, `runner`, `console`, `db:seed` and every other command
+  that boots the app.
 - **Turbo Drive and Stimulus run under the default CSP, as cached files.**
   `turbo_drive_tags` and `stimulus_tags` no longer inline the vendored
   scripts (about 700 lines) into every page: Saci serves them as
