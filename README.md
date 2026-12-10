@@ -1104,6 +1104,46 @@ user.signed_id(purpose: "login", expires_in: 15.minutes)
   `allow_unauthenticated_access`, and `after_authentication_url`.
   `saci g authentication` generates a complete flow with password
   resets.
+- **User ids**: the session stores the id as a String, and the finder's
+  parameter type picks the conversion: `find_current_user(id : Int64)`,
+  `id : UUID` or `id : String` (ids that do not parse never reach the
+  finder). Sessions written by older versions with an Int64 id still
+  resolve.
+- **Auth scopes**: several identities can be signed in from one browser
+  at once, Devise style. Each scope has its own session keys
+  (`staff_id`, `staff_session_token`, `staff_redirect_to`), login path
+  (`/staff/login` by default), finder and return-to target. The default
+  scope (`:user`) keeps the unscoped API.
+
+  ```crystal
+  Saci::Auth.scope(:staff) { |c| c.after_authentication_path = "/staff" }
+  Saci::Auth.scope(:citizen) { |c| c.login_path = "/sign_in" }
+
+  class StaffController < ApplicationController
+    require_login :staff
+    memoize_current_user Staff, scope: :staff
+
+    private def find_current_staff(id : UUID) : Staff?
+      Staff.find?(id)
+    end
+
+    def show
+      render plain: current_user(:staff).try(&.name) # typed as Staff?
+    end
+  end
+  ```
+
+  `login(staff, :staff)`, `logout(:staff)` (other scopes stay signed
+  in; `logout_all` resets everything), `logged_in?(:staff)`,
+  `after_authentication_url(:staff)`, `require_no_login :staff,
+  only: [:new]` and `allow_unauthenticated_access :staff, only: [...]`
+  (without a scope it skips every login filter). `current_user(:staff)`
+  is the typed `current_staff`; with a runtime symbol it returns the
+  union of the scopes' types. Cable connections resolve the same session
+  with `connection.authenticated_user(:staff) { |id| Staff.find?(UUID.new(id)) }`.
+  `saci g authentication --scope=staff` generates the model,
+  `StaffAuthentication`, staff sessions and password-reset controllers,
+  views, routes under `/staff` and a `sign_in_staff(app)` spec helper.
 - **Tokens**: `JWT` (HS256/384/512), `TOTP` (codes,
   provisioning URIs, backup codes), and `has_two_factor` for models.
 - **Secrets**: `SECRET_KEY_BASE` or encrypted credentials. Production
@@ -1302,9 +1342,11 @@ end
 - `TestSession.serve(router)` starts the full middleware and
   router stack over real HTTP on an ephemeral port.
   `app.sign_in_as(user)` logs a user in for the following requests
-  without posting the login form. After `saci generate authentication`,
-  generated request specs call `sign_in(app)` from
-  `spec/support/authentication_helper.cr`.
+  without posting the login form (`app.sign_in_as(staff, scope: :staff)`
+  for a named scope; `app.sign_out(:staff)` signs out of one scope). After
+  `saci generate authentication`, generated request specs call
+  `sign_in(app)` from `spec/support/authentication_helper.cr`.
+  `app.cable_client` sends the session's cookies along.
 - `saci test` compiles the whole suite once into `tmp/.saci-test/specs`
   and reuses it until a file changes, so running one file or one line
   needs no compile. `saci test --watch` reruns the same specs after every

@@ -1853,12 +1853,83 @@ module Saci
         CRYSTAL
       end
 
+      # Names used by the authentication generator. The default scope keeps
+      # the historical file and class names; `--scope=staff` prefixes them
+      # (`StaffSessionsController`, `/staff/login`, `current_staff`).
+      struct AuthNames
+        getter scope : String?
+
+        def initialize(@scope : String? = nil)
+        end
+
+        def scoped? : Bool
+          !@scope.nil?
+        end
+
+        def prefix : String
+          @scope.try { |s| "#{s}_" } || ""
+        end
+
+        def class_prefix : String
+          @scope.try { |s| Util.class_name(s) } || ""
+        end
+
+        def path_prefix : String
+          @scope.try { |s| "/#{s}" } || ""
+        end
+
+        def module_name : String
+          "#{class_prefix}Authentication"
+        end
+
+        def module_file : String
+          "src/controllers/#{prefix}authentication.cr"
+        end
+
+        def sessions_class : String
+          "#{class_prefix}SessionsController"
+        end
+
+        def passwords_class : String
+          "#{class_prefix}PasswordsController"
+        end
+
+        def mailer_class : String
+          "#{class_prefix}PasswordMailer"
+        end
+
+        def sessions_views : String
+          "#{prefix}sessions"
+        end
+
+        def passwords_views : String
+          "#{prefix}passwords"
+        end
+
+        def helper_path : String
+          "spec/support/#{prefix}authentication_helper.cr"
+        end
+
+        def helper_require : String
+          %(require "./support/#{prefix}authentication_helper")
+        end
+
+        def scope_arg : String
+          @scope.try { |s| ", :#{s}" } || ""
+        end
+      end
+
       # Generates a complete session/password-reset stack around
       # `Saci::Authentication` (Saci::Auth + Controller helpers):
       # User model + migration, ApplicationController wiring, sessions,
       # signed-id password resets, mailer, views and a request spec.
+      # `--scope=NAME` generates a second, independent identity (its own
+      # session keys, login pages and controllers) next to the default one.
       def self.authentication(args : Array(String)) : Nil
-        user_class = args.empty? ? "User" : Util.class_name(Util.file_name(args.shift))
+        scope, args = extract_auth_scope(args)
+        names = AuthNames.new(scope)
+        default_class = scope ? Util.class_name(scope) : "User"
+        user_class = args.empty? ? default_class : Util.class_name(Util.file_name(args.shift))
         ensure_app_layout!
 
         unless skip?(:model)
@@ -1869,86 +1940,145 @@ module Saci
             auth_migration_source(Record::Inflector.pluralize(Record::Inflector.underscore(user_class))))
         end
 
-        write_file("src/controllers/authentication.cr", auth_module_source(user_class))
-        write_file("src/controllers/sessions_controller.cr", auth_sessions_source(user_class))
-        write_file("src/controllers/passwords_controller.cr", auth_passwords_source(user_class))
+        write_file(names.module_file, auth_module_source(user_class, scope))
+        write_file("src/controllers/#{names.prefix}sessions_controller.cr", auth_sessions_source(user_class, scope))
+        write_file("src/controllers/#{names.prefix}passwords_controller.cr", auth_passwords_source(user_class, scope))
         unless skip?(:mailer)
           ensure_base_class("src/mailers/application_mailer.cr", New.application_mailer)
-          write_file("src/mailers/password_mailer.cr", auth_mailer_source)
+          write_file("src/mailers/#{names.prefix}password_mailer.cr", auth_mailer_source(scope))
         end
         unless skip?(:views)
-          write_file("src/views/sessions/new.ecr", auth_login_view)
-          write_file("src/views/passwords/new.ecr", auth_forgot_view)
-          write_file("src/views/passwords/create.ecr", auth_sent_view)
-          write_file("src/views/passwords/edit.ecr", auth_reset_view)
+          write_file("src/views/#{names.sessions_views}/new.ecr", auth_login_view(scope))
+          write_file("src/views/#{names.passwords_views}/new.ecr", auth_forgot_view(scope))
+          write_file("src/views/#{names.passwords_views}/create.ecr", auth_sent_view)
+          write_file("src/views/#{names.passwords_views}/edit.ecr", auth_reset_view(scope))
         end
         unless skip?(:spec) || skip?(:test)
           Dir.mkdir_p("spec/requests")
-          write_file("spec/requests/sessions_controller_spec.cr", auth_spec_source(user_class))
-          write_file(AUTH_HELPER, auth_helper_source(user_class))
-          require_auth_helper!
+          write_file("spec/requests/#{names.prefix}sessions_controller_spec.cr", auth_spec_source(user_class, scope))
+          write_file(names.helper_path, auth_helper_source(user_class, scope))
+          require_auth_helper!(scope)
         end
 
-        wire_application_controller!
-        open_stock_controllers!
+        unless names.scoped?
+          wire_application_controller!
+          open_stock_controllers!
+        end
         unless skip?(:route)
-          lines = auth_route_lines
+          lines = auth_route_lines(scope)
           unless add_routes(lines)
             puts ""
             puts "Add these routes to your router:"
             lines.each { |line| puts "  #{line}" }
           end
         end
-        puts "Set Saci::Auth.configure login_path / already_logged_in_path if you rename /login or /."
+        if scope
+          puts "Add `include #{names.module_name}` to the controllers that require a :#{scope} login."
+          puts "Set Saci::Auth.scope(:#{scope}) { |c| ... } login_path / after_authentication_path if you rename #{names.path_prefix}/login or /."
+        else
+          puts "Set Saci::Auth.configure login_path / already_logged_in_path if you rename /login or /."
+        end
         unless skip?(:spec) || skip?(:test)
-          puts "Request specs generated from now on call `sign_in(app)` (#{AUTH_HELPER});"
-          puts "add it to existing ones right after `TestSession.serve(router) do |app|`."
+          if scope
+            puts "Request specs sign in with `sign_in_#{scope}(app)` (#{names.helper_path})."
+          else
+            puts "Request specs generated from now on call `sign_in(app)` (#{AUTH_HELPER});"
+            puts "add it to existing ones right after `TestSession.serve(router) do |app|`."
+          end
         end
       end
 
-      def self.auth_route_lines : Array(String)
+      # Pulls `--scope=NAME` / `--scope NAME` out of the generator args.
+      def self.extract_auth_scope(args : Array(String)) : {String?, Array(String)}
+        scope = nil
+        rest = [] of String
+        expect = false
+        args.each do |arg|
+          if expect
+            scope = arg
+            expect = false
+          elsif arg == "--scope"
+            expect = true
+          elsif arg.starts_with?("--scope=")
+            scope = arg.lchop("--scope=")
+          else
+            rest << arg
+          end
+        end
+        raise Error.new("--scope needs a name (e.g. --scope=staff)") if expect
+        if scope
+          scope = Util.file_name(scope)
+          unless scope.matches?(/\A[a-z][a-z0-9_]*\z/)
+            raise Error.new("Invalid --scope '#{scope}': use a lowercase identifier (e.g. staff)")
+          end
+          scope = nil if scope == "user"
+        end
+        {scope, rest}
+      end
+
+      def self.auth_route_lines(scope : String? = nil) : Array(String)
+        names = AuthNames.new(scope)
+        p = names.path_prefix
         [
-          %(r.get "/login", SessionsController, :new),
-          %(r.post "/login", SessionsController, :create),
-          %(r.delete "/logout", SessionsController, :destroy),
-          %(r.get "/passwords/new", PasswordsController, :new),
-          %(r.post "/passwords", PasswordsController, :create),
-          %(r.get "/passwords/:token/edit", PasswordsController, :edit),
-          %(r.patch "/passwords/:token", PasswordsController, :update),
+          %(r.get "#{p}/login", #{names.sessions_class}, :new),
+          %(r.post "#{p}/login", #{names.sessions_class}, :create),
+          %(r.delete "#{p}/logout", #{names.sessions_class}, :destroy),
+          %(r.get "#{p}/passwords/new", #{names.passwords_class}, :new),
+          %(r.post "#{p}/passwords", #{names.passwords_class}, :create),
+          %(r.get "#{p}/passwords/:token/edit", #{names.passwords_class}, :edit),
+          %(r.patch "#{p}/passwords/:token", #{names.passwords_class}, :update),
         ]
       end
 
-      def self.auth_helper_source(user_class : String) : String
-        <<-CRYSTAL
-        # Generated by `saci generate authentication`. Request specs call
-        # `sign_in(app)` so actions behind `require_login` answer instead of
-        # redirecting to the login page.
+      def self.auth_helper_source(user_class : String, scope : String? = nil) : String
+        if scope
+          <<-CRYSTAL
+          # Generated by `saci generate authentication --scope=#{scope}`. Request
+          # specs call `sign_in_#{scope}(app)` so actions behind
+          # `require_login :#{scope}` answer instead of redirecting to its login page.
 
-        def create_spec_user(email : String = "spec-user@example.com") : #{user_class}
-          #{user_class}.find_by(email: email) ||
-            #{user_class}.create!(email: email, password: "password", password_confirmation: "password")
-        end
+          def create_spec_#{scope}(email : String = "spec-#{scope}@example.com") : #{user_class}
+            #{user_class}.find_by(email: email) ||
+              #{user_class}.create!(email: email, password: "password", password_confirmation: "password")
+          end
 
-        def sign_in(app : Saci::TestSession, user : #{user_class} = create_spec_user) : Saci::TestSession
-          app.sign_in_as(user)
+          def sign_in_#{scope}(app : Saci::TestSession, record : #{user_class} = create_spec_#{scope}) : Saci::TestSession
+            app.sign_in_as(record, scope: :#{scope})
+          end
+          CRYSTAL
+        else
+          <<-CRYSTAL
+          # Generated by `saci generate authentication`. Request specs call
+          # `sign_in(app)` so actions behind `require_login` answer instead of
+          # redirecting to the login page.
+
+          def create_spec_user(email : String = "spec-user@example.com") : #{user_class}
+            #{user_class}.find_by(email: email) ||
+              #{user_class}.create!(email: email, password: "password", password_confirmation: "password")
+          end
+
+          def sign_in(app : Saci::TestSession, user : #{user_class} = create_spec_user) : Saci::TestSession
+            app.sign_in_as(user)
+          end
+          CRYSTAL
         end
-        CRYSTAL
       end
 
       AUTH_HELPER_REQUIRE = %(require "./support/authentication_helper")
 
       # Loads the helper from spec/spec_helper.cr, after the migrations so
       # the user model's table exists when a spec signs in.
-      def self.require_auth_helper! : Nil
+      def self.require_auth_helper!(scope : String? = nil) : Nil
         path = "spec/spec_helper.cr"
         return unless File.exists?(path)
+        line = AuthNames.new(scope).helper_require
         current = File.read(path)
-        return if current.includes?(AUTH_HELPER_REQUIRE)
+        return if current.includes?(line)
         anchor = %(require "../db/migrations"\n)
         updated = if current.includes?(anchor)
-                    current.sub(anchor, anchor + AUTH_HELPER_REQUIRE + "\n")
+                    current.sub(anchor, anchor + line + "\n")
                   else
-                    current.rstrip + "\n" + AUTH_HELPER_REQUIRE + "\n"
+                    current.rstrip + "\n" + line + "\n"
                   end
         if pretend?
           puts "  update #{path} (require the authentication helper)"
@@ -1987,32 +2117,57 @@ module Saci
         CRYSTAL
       end
 
-      def self.auth_module_source(user_class : String) : String
-        <<-CRYSTAL
-        # Generated by `saci generate authentication`.
-        # ApplicationController includes this module, which:
-        #   * requires login for every action (opt out with
-        #     `allow_unauthenticated_access only: [...]`),
-        #   * memoizes `current_user` as #{user_class}, and
-        #   * resolves the session id through #{user_class}.
-        module Authentication
-          macro included
-            before_action :require_login
-            memoize_current_user #{user_class}
+      def self.auth_module_source(user_class : String, scope : String? = nil) : String
+        if scope
+          <<-CRYSTAL
+          # Generated by `saci generate authentication --scope=#{scope}`.
+          # Controllers that include #{AuthNames.new(scope).module_name}:
+          #   * require a :#{scope} login for every action (opt out with
+          #     `allow_unauthenticated_access :#{scope}, only: [...]`),
+          #   * memoize `current_#{scope}` (also `current_user(:#{scope})`) as #{user_class}, and
+          #   * resolve the :#{scope} session id through #{user_class}.
+          module #{AuthNames.new(scope).module_name}
+            macro included
+              require_login :#{scope}
+              memoize_current_user #{user_class}, scope: :#{scope}
 
-            private def find_current_user(id : Int64) : #{user_class}?
-              #{user_class}.find_by(id: id)
+              private def find_current_#{scope}(id : Int64) : #{user_class}?
+                #{user_class}.find_by(id: id)
+              end
             end
           end
+          CRYSTAL
+        else
+          <<-CRYSTAL
+          # Generated by `saci generate authentication`.
+          # ApplicationController includes this module, which:
+          #   * requires login for every action (opt out with
+          #     `allow_unauthenticated_access only: [...]`),
+          #   * memoizes `current_user` as #{user_class}, and
+          #   * resolves the session id through #{user_class}.
+          module Authentication
+            macro included
+              before_action :require_login
+              memoize_current_user #{user_class}
+
+              private def find_current_user(id : Int64) : #{user_class}?
+                #{user_class}.find_by(id: id)
+              end
+            end
+          end
+          CRYSTAL
         end
-        CRYSTAL
       end
 
-      def self.auth_sessions_source(user_class : String) : String
+      def self.auth_sessions_source(user_class : String, scope : String? = nil) : String
+        names = AuthNames.new(scope)
+        header = scope ? %(require "./#{names.prefix}authentication"\n\n) : ""
+        include_line = scope ? "  include #{names.module_name}\n" : ""
+        no_login = scope ? "require_no_login :#{scope}, only: [:new]" : "before_action :require_no_login, only: [:new]"
         <<-CRYSTAL
-        class SessionsController < ApplicationController
-          allow_unauthenticated_access only: [:new, :create]
-          before_action :require_no_login, only: [:new]
+        #{header}class #{names.sessions_class} < ApplicationController
+        #{include_line}  allow_unauthenticated_access only: [:new, :create]
+          #{no_login}
           assigns error : String?
 
           def new
@@ -2024,8 +2179,8 @@ module Saci
             email = params["email"]?.to_s.strip.downcase
             password = params["password"]?.to_s
             if user = #{user_class}.authenticate_by(email: email, password: password)
-              login(user)
-              redirect_to "/"
+              login(user#{names.scope_arg})
+              redirect_to after_authentication_url#{scope ? "(:#{scope})" : ""}
             else
               @error = "Invalid email or password"
               render_template :new, status: 422
@@ -2033,16 +2188,18 @@ module Saci
           end
 
           def destroy
-            logout
-            redirect_to "/login"
+            logout#{scope ? "(:#{scope})" : ""}
+            redirect_to "#{names.path_prefix}/login"
           end
         end
         CRYSTAL
       end
 
-      def self.auth_passwords_source(user_class : String) : String
+      def self.auth_passwords_source(user_class : String, scope : String? = nil) : String
+        names = AuthNames.new(scope)
+        p = names.path_prefix
         <<-CRYSTAL
-        class PasswordsController < ApplicationController
+        class #{names.passwords_class} < ApplicationController
           allow_unauthenticated_access only: [:new, :create, :edit, :update]
           assigns reset_path : String?, token : String = "", user : #{user_class}?
 
@@ -2056,8 +2213,8 @@ module Saci
             if user = #{user_class}.find_by(email: email)
               token = user.signed_id(purpose: "password_reset", expires_in: 15.minutes)
               # In production configure a delivery adapter and uncomment:
-              # PasswordMailer.reset(user.email, token).deliver_later
-              @reset_path = "/passwords/\#{token}/edit"
+              # #{names.mailer_class}.reset(user.email, token).deliver_later
+              @reset_path = "#{p}/passwords/\#{token}/edit"
             end
             render_template :create
           end
@@ -2079,7 +2236,7 @@ module Saci
             user.password = params["password"]?
             user.password_confirmation = params["password_confirmation"]?
             if user.save
-              redirect_to "/login"
+              redirect_to "#{p}/login"
             else
               render_template :edit, status: 422
             end
@@ -2088,40 +2245,44 @@ module Saci
         CRYSTAL
       end
 
-      def self.auth_mailer_source : String
+      def self.auth_mailer_source(scope : String? = nil) : String
+        names = AuthNames.new(scope)
+        p = names.path_prefix
         <<-CRYSTAL
-        class PasswordMailer < ApplicationMailer
+        class #{names.mailer_class} < ApplicationMailer
           default_from "noreply@example.com"
 
           def self.reset(email : String, token : String) : Saci::Mailer::Mail
             mail(to: email, subject: "Reset your password") do |format|
-              format.text { "Open /passwords/\#{token}/edit to reset your password. The link expires in 15 minutes." }
-              format.html { "<p>Open <a href=\\"/passwords/\#{token}/edit\\">/passwords/\#{token}/edit</a> to reset your password.</p>" }
+              format.text { "Open #{p}/passwords/\#{token}/edit to reset your password. The link expires in 15 minutes." }
+              format.html { "<p>Open <a href=\\"#{p}/passwords/\#{token}/edit\\">#{p}/passwords/\#{token}/edit</a> to reset your password.</p>" }
             end
           end
         end
         CRYSTAL
       end
 
-      def self.auth_login_view : String
+      def self.auth_login_view(scope : String? = nil) : String
+        p = AuthNames.new(scope).path_prefix
         <<-ECR
         <h1>Log in</h1>
         <% if message = @error %>
           <p class="error"><%= h(message) %></p>
         <% end %>
-        <% form_with("/login") do |f| %>
+        <% form_with("#{p}/login") do |f| %>
           <label>Email <%= f.text_field("email") %></label>
           <label>Password <%= f.password_field("password") %></label>
           <%= f.submit("Log in") %>
         <% end %>
-        <p><a href="/passwords/new">Forgot your password?</a></p>
+        <p><a href="#{p}/passwords/new">Forgot your password?</a></p>
         ECR
       end
 
-      def self.auth_forgot_view : String
+      def self.auth_forgot_view(scope : String? = nil) : String
+        p = AuthNames.new(scope).path_prefix
         <<-ECR
         <h1>Reset your password</h1>
-        <% form_with("/passwords") do |f| %>
+        <% form_with("#{p}/passwords") do |f| %>
           <label>Email <%= f.text_field("email") %></label>
           <%= f.submit("Send reset instructions") %>
         <% end %>
@@ -2138,11 +2299,12 @@ module Saci
         ECR
       end
 
-      def self.auth_reset_view : String
+      def self.auth_reset_view(scope : String? = nil) : String
+        p = AuthNames.new(scope).path_prefix
         <<-ECR
         <h1>Choose a new password</h1>
         <% if @user %>
-          <% form_with("/passwords/\#{@token}", method: "patch") do |f| %>
+          <% form_with("#{p}/passwords/\#{@token}", method: "patch") do |f| %>
             <label>Password <%= f.password_field("password") %></label>
             <label>Confirmation <%= f.password_field("password_confirmation") %></label>
             <%= f.submit("Update password") %>
@@ -2203,15 +2365,17 @@ module Saci
         content.strip == "class ApplicationController < Saci::Controller\nend".strip
       end
 
-      def self.auth_spec_source(user_class : String) : String
+      def self.auth_spec_source(user_class : String, scope : String? = nil) : String
+        names = AuthNames.new(scope)
+        p = names.path_prefix
         <<-CRYSTAL
         require "../spec_helper"
 
-        describe "SessionsController (authentication generator)" do
+        describe "#{names.sessions_class} (authentication generator)" do
           router = Saci::Router.new.draw do |r|
-            r.get "/login", SessionsController, :new
-            r.post "/login", SessionsController, :create
-            r.delete "/logout", SessionsController, :destroy
+            r.get "#{p}/login", #{names.sessions_class}, :new
+            r.post "#{p}/login", #{names.sessions_class}, :create
+            r.delete "#{p}/logout", #{names.sessions_class}, :destroy
           end
 
           before_each do
@@ -2222,7 +2386,7 @@ module Saci
             #{user_class}.create!(email: "a@b.c", password: "secret", password_confirmation: "secret")
             Saci::TestSession.serve(router) do |app|
               headers = HTTP::Headers{"Content-Type" => "application/x-www-form-urlencoded"}
-              resp = app.post("/login", headers: headers, body: "email=a%40b.c&password=secret")
+              resp = app.post("#{p}/login", headers: headers, body: "email=a%40b.c&password=secret")
               [302, 303].includes?(resp.status_code).should be_true
             end
           end
@@ -2230,7 +2394,7 @@ module Saci
           it "re-renders the form with 422 for bad credentials" do
             Saci::TestSession.serve(router) do |app|
               headers = HTTP::Headers{"Content-Type" => "application/x-www-form-urlencoded"}
-              resp = app.post("/login", headers: headers, body: "email=a%40b.c&password=nope")
+              resp = app.post("#{p}/login", headers: headers, body: "email=a%40b.c&password=nope")
               resp.status_code.should eq(422)
             end
           end

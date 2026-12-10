@@ -1,3 +1,4 @@
+require "uuid"
 require "./jwt"
 require "./totp"
 
@@ -24,7 +25,7 @@ module Saci
   #   def create
   #     if user = User.find_by?(email: params["email"]?)
   #       login(user)
-  #       redirect_to session.string(:redirect_to) || "/"
+  #       redirect_to after_authentication_url
   #     else
   #       render plain: "nope", status: :unauthorized
   #     end
@@ -37,6 +38,15 @@ module Saci
   # through `find_current_user` / `find_user` / `load_user` overrides, so
   # any class — `Saci::Record` models, plain classes — works.
   #
+  # The session stores the id as a String. Finders declare the type they
+  # want (`id : Int64`, `id : Int32`, `id : UUID` or `id : String`) and the
+  # stored id is converted to it; ids that do not parse never reach the
+  # finder.
+  #
+  # Several identities can be signed in at once through named scopes
+  # (see `Saci::Auth.scope`): each scope has its own session keys, login
+  # path, finder and return-to target.
+  #
   # A note on types (why `memoize_current_user` exists): Crystal resolves
   # every instance variable to one concrete type per program. A
   # framework-level `@current_user` slot cannot name an app's `User`
@@ -45,20 +55,52 @@ module Saci
   # `current_user` (correct, resolves on every call) stays available for
   # controllers that skip the macro.
   module Auth
+    # The scope behind the unscoped API (`login(user)`, `current_user`,
+    # `require_login`, `Saci::Auth.configure`).
+    DEFAULT_SCOPE = :user
+
+    alias Key = String | Symbol
+
+    class UnknownScopeError < ArgumentError
+    end
+
     class Config
+      getter scope : Symbol
       # Where `require_login` sends anonymous visitors.
-      property login_path : String = "/login"
+      property login_path : String
       # Where `require_no_login` sends already-logged-in visitors.
       property already_logged_in_path : String = "/"
       # Where `after_authentication_url` sends users when no pre-login
       # target was remembered (Rails' `root_url` equivalent).
       property after_authentication_path : String = "/"
       # Session key holding the logged-in record's id.
-      property session_key : Symbol = :user_id
+      property session_key : Key
       # Session key holding the pre-login GET target (`require_login`).
-      property redirect_key : Symbol = :redirect_to
+      property redirect_key : Key
       # Session key holding the record's rolling `session_token`.
-      property token_key : Symbol = :session_token
+      property token_key : Key
+
+      # The default scope keeps the historical keys (`:user_id`,
+      # `:redirect_to`, `:session_token`, `/login`); a named scope gets
+      # `"<scope>_id"`, `"<scope>_redirect_to"`, `"<scope>_session_token"`
+      # and `/<scope>/login`.
+      def initialize(@scope : Symbol = DEFAULT_SCOPE)
+        if @scope == DEFAULT_SCOPE
+          @login_path = "/login"
+          @session_key = :user_id
+          @redirect_key = :redirect_to
+          @token_key = :session_token
+        else
+          @login_path = "/#{@scope}/login"
+          @session_key = "#{@scope}_id"
+          @redirect_key = "#{@scope}_redirect_to"
+          @token_key = "#{@scope}_session_token"
+        end
+      end
+
+      def keys : Array(String)
+        [session_key.to_s, redirect_key.to_s, token_key.to_s]
+      end
 
       def user_finder
         Saci::Auth.user_finder
@@ -79,55 +121,183 @@ module Saci
       end
     end
 
-    @@config = Config.new
+    @@configs : Hash(Symbol, Config) = {DEFAULT_SCOPE => Config.new}
     @@mutex = Mutex.new
 
+    # Configures the default scope.
     def self.configure(& : Config ->) : Nil
-      @@mutex.synchronize { yield @@config }
+      @@mutex.synchronize do
+        yield @@configs[DEFAULT_SCOPE]
+        check_keys!
+      end
     end
 
+    # Declares (or reconfigures) a named scope. Every scope keeps its own
+    # session keys, so one browser can be signed in to several scopes at
+    # once:
+    #
+    # ```
+    # Saci::Auth.scope(:staff) { |c| c.after_authentication_path = "/staff" }
+    # Saci::Auth.scope(:citizen) { |c| c.login_path = "/login" }
+    # ```
+    #
+    # Controllers then use `require_login :staff`, `current_user(:staff)`,
+    # `login(user, :staff)` and `logout(:staff)`. Scope keys must not
+    # collide with another scope's keys.
+    def self.scope(name : Symbol, & : Config ->) : Config
+      @@mutex.synchronize do
+        config = (@@configs[name] ||= Config.new(name))
+        yield config
+        check_keys!
+        config
+      end
+    end
+
+    # Declares a scope with its default settings (no-op when it exists).
+    # The controller macros (`require_login :staff`,
+    # `memoize_current_user Staff, scope: :staff`, ...) call it at boot.
+    def self.scope(name : Symbol) : Config
+      @@mutex.synchronize do
+        config = (@@configs[name] ||= Config.new(name))
+        check_keys!
+        config
+      end
+    end
+
+    # The configuration of `scope`. Raises `UnknownScopeError` for a scope
+    # that was never declared (typos must not create a fresh, empty scope).
+    def self.config(scope : Symbol = DEFAULT_SCOPE) : Config
+      @@mutex.synchronize do
+        @@configs[scope]? || raise UnknownScopeError.new(
+          "Saci::Auth: unknown scope :#{scope}; declare it with `Saci::Auth.scope(:#{scope})`")
+      end
+    end
+
+    def self.scope?(name : Symbol) : Bool
+      @@mutex.synchronize { @@configs.has_key?(name) }
+    end
+
+    def self.scopes : Array(Symbol)
+      @@mutex.synchronize { @@configs.keys }
+    end
+
+    # Restores every declared scope to its defaults. Declared scope names
+    # are kept, since controller macros declare them once at boot.
     def self.reset! : Nil
-      @@mutex.synchronize { @@config = Config.new }
+      @@mutex.synchronize do
+        @@configs = @@configs.keys.to_h { |name| {name, Config.new(name)} }
+      end
     end
 
-    def self.login_path : String
-      @@mutex.synchronize { @@config.login_path }
+    def self.login_path(scope : Symbol = DEFAULT_SCOPE) : String
+      config(scope).login_path
     end
 
-    def self.already_logged_in_path : String
-      @@mutex.synchronize { @@config.already_logged_in_path }
+    def self.already_logged_in_path(scope : Symbol = DEFAULT_SCOPE) : String
+      config(scope).already_logged_in_path
     end
 
-    def self.after_authentication_path : String
-      @@mutex.synchronize { @@config.after_authentication_path }
+    def self.after_authentication_path(scope : Symbol = DEFAULT_SCOPE) : String
+      config(scope).after_authentication_path
     end
 
-    def self.session_key : Symbol
-      @@mutex.synchronize { @@config.session_key }
+    def self.session_key(scope : Symbol = DEFAULT_SCOPE) : Key
+      config(scope).session_key
     end
 
-    def self.redirect_key : Symbol
-      @@mutex.synchronize { @@config.redirect_key }
+    def self.redirect_key(scope : Symbol = DEFAULT_SCOPE) : Key
+      config(scope).redirect_key
     end
 
-    def self.token_key : Symbol
-      @@mutex.synchronize { @@config.token_key }
+    def self.token_key(scope : Symbol = DEFAULT_SCOPE) : Key
+      config(scope).token_key
+    end
+
+    private def self.check_keys! : Nil
+      seen = {} of String => Symbol
+      @@configs.each do |name, config|
+        config.keys.uniq.each do |key|
+          if owner = seen[key]?
+            raise ArgumentError.new(
+              "Saci::Auth: session key #{key.inspect} is used by both :#{owner} and :#{name}")
+          end
+          seen[key] = name
+        end
+      end
+    end
+
+    # The session representation of a record id: always a String, so
+    # Int64, UUID and String primary keys share one format.
+    def self.session_id(id) : String
+      id.to_s
     end
 
     # Default finder lambda: resolves nobody. Apps override it by
     # reopening the module (or, preferably, by overriding
     # `find_current_user` per controller, which isolates concurrent
-    # apps/specs sharing one binary):
+    # apps/specs sharing one binary). The lambda may take `Int64`,
+    # `Int32`, `UUID` or `String`:
     #
     # ```
     # module Saci::Auth
     #   def self.user_finder
-    #     ->(id : Int64) { User.find?(id) }
+    #     ->(id : UUID) { User.find?(id) }
     #   end
     # end
     # ```
     def self.user_finder
       ->(id : Int64) { nil }
+    end
+
+    # Calls `user_finder` with the stored id converted to the lambda's
+    # parameter type (nil when it does not parse).
+    def self.find_with_user_finder(id : String)
+      call_finder(user_finder, id)
+    end
+
+    def self.call_finder(finder : Proc(Int64, T), id : String) forall T
+      id.to_i64?.try { |value| finder.call(value) }
+    end
+
+    def self.call_finder(finder : Proc(Int32, T), id : String) forall T
+      id.to_i32?.try { |value| finder.call(value) }
+    end
+
+    def self.call_finder(finder : Proc(UUID, T), id : String) forall T
+      UUID.parse?(id).try { |value| finder.call(value) }
+    end
+
+    def self.call_finder(finder : Proc(String, T), id : String) forall T
+      finder.call(id)
+    end
+
+    # Resolves the record signed in to `scope` from a session: reads the
+    # stored id, yields it (a String) to the finder and checks the
+    # record's rolling `session_token` when it has one. Shared by
+    # controllers and cable connections.
+    def self.resolve(session : Session, scope : Symbol = DEFAULT_SCOPE, &)
+      config = config(scope)
+      id = session.string(config.session_key)
+      return nil if id.nil? || id.empty?
+      found = yield id
+      return nil if found.nil?
+      if found.responds_to?(:session_token)
+        stored = session.string(config.token_key)
+        return nil if stored.nil? || stored != found.session_token.to_s
+      end
+      found
+    end
+
+    # Whether `record` is still the one signed in to `scope` (same id and,
+    # when the record has one, same `session_token`).
+    def self.current?(session : Session, record, scope : Symbol = DEFAULT_SCOPE) : Bool
+      config = config(scope)
+      return false unless record.id.to_s == session.string(config.session_key)
+      if record.responds_to?(:session_token)
+        session.string(config.token_key) == record.session_token.to_s
+      else
+        true
+      end
     end
   end
 
@@ -157,30 +327,30 @@ module Saci
     end
 
     # Session key holding the logged-in record's id.
-    def self.session_key : Symbol
-      Auth.session_key
+    def self.session_key(scope : Symbol = Auth::DEFAULT_SCOPE) : Auth::Key
+      Auth.session_key(scope)
     end
 
     # Session key holding the pre-login redirect target.
-    def self.redirect_key : Symbol
-      Auth.redirect_key
+    def self.redirect_key(scope : Symbol = Auth::DEFAULT_SCOPE) : Auth::Key
+      Auth.redirect_key(scope)
     end
 
     # Session key holding the rolling `session_token`.
-    def self.token_key : Symbol
-      Auth.token_key
+    def self.token_key(scope : Symbol = Auth::DEFAULT_SCOPE) : Auth::Key
+      Auth.token_key(scope)
     end
 
-    def self.login_path : String
-      Auth.login_path
+    def self.login_path(scope : Symbol = Auth::DEFAULT_SCOPE) : String
+      Auth.login_path(scope)
     end
 
-    def self.already_logged_in_path : String
-      Auth.already_logged_in_path
+    def self.already_logged_in_path(scope : Symbol = Auth::DEFAULT_SCOPE) : String
+      Auth.already_logged_in_path(scope)
     end
 
-    def self.after_authentication_path : String
-      Auth.after_authentication_path
+    def self.after_authentication_path(scope : Symbol = Auth::DEFAULT_SCOPE) : String
+      Auth.after_authentication_path(scope)
     end
 
     # Authenticates a record by non-password attributes plus `password`.
@@ -202,28 +372,52 @@ module Saci
   end
 
   class Controller
-    # Logs `user` in, fixation-safe: the session is reset first, then the
-    # record's id is stored under `Saci::Auth.session_key`. When the
-    # record responds to `session_token`, its rolling token is stored too
-    # (`current_user` rejects the session once the record rotates it).
-    # Duck-typed: any object with `id` works.
-    def login(user) : Nil
-      reset_session
-      case raw = user.id
-      when Int
-        session[Saci::Auth.session_key] = raw.to_i64
-      when String
-        session[Saci::Auth.session_key] = raw
-      else
-        session[Saci::Auth.session_key] = raw.to_s
+    # Logs `user` in to `scope`, fixation-safe: the session is reset first
+    # (new id, pre-login data dropped), then the record's id is stored as
+    # a String under the scope's `session_key`. When the record responds
+    # to `session_token`, its rolling token is stored too (`current_user`
+    # rejects the session once the record rotates it). Other scopes stay
+    # signed in, and the scope's return-to target survives the reset so
+    # `after_authentication_url` still finds it. Duck-typed: any object
+    # with `id` works.
+    #
+    # ```
+    # login(user)
+    # login(staff, :staff)
+    # ```
+    def login(user, scope : Symbol = Saci::Auth::DEFAULT_SCOPE) : Nil
+      config = Saci::Auth.config(scope)
+      kept = {} of String => JSON::Any
+      Saci::Auth.scopes.each do |name|
+        keys = name == scope ? [config.redirect_key.to_s] : Saci::Auth.config(name).keys
+        keys.each { |key| session[key].try { |value| kept[key] = value } }
       end
+      reset_session
+      kept.each { |key, value| session[key] = value }
+      session[config.session_key] = Saci::Auth.session_id(user.id)
       if user.responds_to?(:session_token)
-        session[Saci::Auth.token_key] = user.session_token.to_s
+        session[config.token_key] = user.session_token.to_s
       end
     end
 
-    # Logs out: full session reset.
-    def logout : Nil
+    # Logs `scope` out. While another scope is still signed in, only this
+    # scope's keys are removed (and the session id rotated); otherwise
+    # the whole session is reset, as a single-scope app expects.
+    def logout(scope : Symbol = Saci::Auth::DEFAULT_SCOPE) : Nil
+      config = Saci::Auth.config(scope)
+      others = Saci::Auth.scopes.any? do |name|
+        name != scope && session.key?(Saci::Auth.config(name).session_key)
+      end
+      if others
+        config.keys.each { |key| session.delete(key) }
+        session.rotate_id
+      else
+        reset_session
+      end
+    end
+
+    # Logs every scope out: full session reset.
+    def logout_all : Nil
       reset_session
     end
 
@@ -235,26 +429,63 @@ module Saci
       resolve_current_user
     end
 
+    # The record signed in to `scope`. Written without a receiver and with
+    # a literal scope, `current_user(:staff)` expands to the typed
+    # `current_staff` that `memoize_current_user Staff, scope: :staff`
+    # generates; any other form resolves at runtime and returns the union
+    # of the scopes' types.
+    macro current_user(scope)
+      {% if scope.is_a?(SymbolLiteral) && scope.id == "user" %}
+        current_user
+      {% elsif scope.is_a?(SymbolLiteral) %}
+        current_{{scope.id}}
+      {% else %}
+        __saci_current_user_for({{scope}})
+      {% end %}
+    end
+
+    def current_user(scope : Symbol)
+      __saci_current_user_for(scope)
+    end
+
     def logged_in? : Bool
       !current_user.nil?
+    end
+
+    def logged_in?(scope : Symbol) : Bool
+      !__saci_current_user_for(scope).nil?
     end
 
     # Finder seam (override in `ApplicationController`, e.g.
     # `User.find?(id)`). The first non-nil result across the three hooks
     # wins; all three default to consulting `Saci::Auth.user_finder`, so
     # overriding any one of them — or reopening `user_finder` — is enough.
+    # The parameter type picks the id format: `Int64`, `Int32`, `UUID` or
+    # `String`.
     def find_current_user(id : Int64)
-      Saci::Auth.user_finder.call(id)
+      Saci::Auth.find_with_user_finder(id.to_s)
+    end
+
+    def find_current_user(id : String)
+      Saci::Auth.find_with_user_finder(id)
     end
 
     # Fallback finder hooks (same contract as `find_current_user`).
     def find_user(id : Int64)
-      Saci::Auth.user_finder.call(id)
+      Saci::Auth.find_with_user_finder(id.to_s)
+    end
+
+    def find_user(id : String)
+      Saci::Auth.find_with_user_finder(id)
     end
 
     # Fallback finder hooks (same contract as `find_current_user`).
     def load_user(id : Int64)
-      Saci::Auth.user_finder.call(id)
+      Saci::Auth.find_with_user_finder(id.to_s)
+    end
+
+    def load_user(id : String)
+      Saci::Auth.find_with_user_finder(id)
     end
 
     # Generates a memoized, self-validating `current_user` override typed
@@ -271,21 +502,95 @@ module Saci
     #   end
     # end
     # ```
-    macro memoize_current_user(klass)
-      @__saci_current_user : {{klass}}? = nil
+    #
+    # With `scope:`, it wires a named scope instead: `current_staff`
+    # (also reachable as `current_user(:staff)`) resolves through
+    # `find_current_staff(id)`, which the controller defines:
+    #
+    # ```
+    # memoize_current_user Staff, scope: :staff
+    #
+    # private def find_current_staff(id : UUID) : Staff?
+    #   Staff.find?(id)
+    # end
+    # ```
+    macro memoize_current_user(klass, scope = nil)
+      {% if scope.is_a?(NilLiteral) || scope.id == "user" %}
+        @__saci_current_user : {{klass}}? = nil
 
-      def current_user : {{klass}}?
-        if memo = @__saci_current_user
-          if memo.id.to_s == session.string(Saci::Auth.session_key)
-            if memo.responds_to?(:session_token)
-              return memo if session.string(Saci::Auth.token_key) == memo.session_token.to_s
-            else
-              return memo
-            end
+        def current_user : {{klass}}?
+          if memo = @__saci_current_user
+            return memo if Saci::Auth.current?(session, memo)
           end
+          @__saci_current_user = resolve_current_user.as({{klass}}?)
         end
-        @__saci_current_user = resolve_current_user.as({{klass}}?)
-      end
+
+        macro current_user(scope)
+          \{% if scope.is_a?(SymbolLiteral) && scope.id == "user" %}
+            current_user
+          \{% elsif scope.is_a?(SymbolLiteral) %}
+            current_\{{scope.id}}
+          \{% else %}
+            __saci_current_user_for(\{{scope}})
+          \{% end %}
+        end
+      {% else %}
+        Saci::Auth.scope({{scope}})
+
+        @__saci_current_{{scope.id}} : {{klass}}? = nil
+
+        def current_{{scope.id}} : {{klass}}?
+          if memo = @__saci_current_{{scope.id}}
+            return memo if Saci::Auth.current?(session, memo, {{scope}})
+          end
+          @__saci_current_{{scope.id}} = Saci::Auth.resolve(session, {{scope}}) do |%id|
+            __saci_find_by_session_id(find_current_{{scope.id}}, %id)
+          end.as({{klass}}?)
+        end
+
+        private def __saci_scope_current_{{scope.id}}
+          current_{{scope.id}}
+        end
+      {% end %}
+    end
+
+    # Calls the finder overloads named `finder` that the app defines, with
+    # the stored id converted to each overload's parameter type. Without
+    # app overloads the framework's `String` default runs.
+    macro __saci_find_by_session_id(finder, raw)
+      {% app_types = [] of String %}
+      {% base_types = [] of String %}
+      {% for t in [@type] + @type.ancestors %}
+        {% for m in t.methods %}
+          {% if m.name == finder.id && m.args.size == 1 %}
+            {% restriction = m.args[0].restriction.stringify.gsub(/^::/, "") %}
+            {% if t.name == "Saci::Controller" %}
+              {% base_types << restriction %}
+            {% elsif !app_types.includes?(restriction) %}
+              {% app_types << restriction %}
+            {% end %}
+          {% end %}
+        {% end %}
+      {% end %}
+      {% if app_types.empty? && base_types.empty? %}
+        {% raise "#{@type}: define `#{finder.id}(id)` (id : Int64, Int32, UUID or String) to resolve the signed-in record" %}
+      {% end %}
+      {% types = app_types.empty? ? ["String"] : app_types %}
+      {% calls = [] of String %}
+      {% for type in types %}
+        {% if type == "Int64" %}
+          {% calls << "#{raw.id}.to_i64?.try { |__saci_sid| #{finder.id}(__saci_sid) }" %}
+        {% elsif type == "Int32" %}
+          {% calls << "#{raw.id}.to_i32?.try { |__saci_sid| #{finder.id}(__saci_sid) }" %}
+        {% elsif type == "UUID" %}
+          {% calls << "UUID.parse?(#{raw.id}).try { |__saci_sid| #{finder.id}(__saci_sid) }" %}
+        {% elsif type == "String" || type == "" %}
+          {% calls << "#{finder.id}(#{raw.id})" %}
+        {% else %}
+          {% raise "#{@type}##{finder.id}(id : #{type.id}): session ids resolve to Int64, Int32, UUID or String" %}
+        {% end %}
+      {% end %}
+      ({{calls.map { |call| "(#{call.id})" }.join(" || ").id}})
     end
 
     # Before-action guard: anonymous visitors are redirected to
@@ -295,6 +600,40 @@ module Saci
     private def require_login : Nil
       return if logged_in?
       redirect_unauthenticated
+    end
+
+    # Requires a login in a named scope. In the class body it installs a
+    # before filter (`only:`/`except:` as in `before_action`); inside a
+    # method it runs the check right away:
+    #
+    # ```
+    # class StaffController < ApplicationController
+    #   require_login :staff
+    # end
+    # ```
+    #
+    # Anonymous visitors go to the scope's `login_path`, and the scope's
+    # own `redirect_key` remembers GET targets.
+    macro require_login(scope, only = nil, except = nil)
+      {% if @def %}
+        __saci_require_login({{scope}})
+      {% elsif scope.id == "user" %}
+        before_action :require_login, only: {{only}}, except: {{except}}
+      {% else %}
+        Saci::Auth.scope({{scope}})
+
+        private def __saci_require_login_{{scope.id}} : Nil
+          return if __saci_own_skip?(:before, :require_login, action_name)
+          __saci_require_login({{scope}})
+        end
+
+        before_action :__saci_require_login_{{scope.id}}, only: {{only}}, except: {{except}}
+      {% end %}
+    end
+
+    private def __saci_require_login(scope : Symbol) : Nil
+      return if logged_in?(scope)
+      redirect_unauthenticated(scope)
     end
 
     # Rails 8 authentication-generator name for `require_login`.
@@ -309,18 +648,20 @@ module Saci
     end
 
     # Stores the requested GET target (so login can return there) and
-    # redirects anonymous visitors to the configured login path.
-    private def redirect_unauthenticated : Nil
+    # redirects anonymous visitors to the scope's login path.
+    private def redirect_unauthenticated(scope : Symbol = Saci::Auth::DEFAULT_SCOPE) : Nil
+      config = Saci::Auth.config(scope)
       if request.method == "GET"
-        session[Saci::Auth.redirect_key] = request.resource
+        session[config.redirect_key] = request.resource
       end
-      redirect_to Saci::Auth.login_path
+      redirect_to config.login_path
     end
 
     # Where to send the user after a successful login: the target saved by
     # `require_login`/`redirect_unauthenticated`, or
     # `Saci::Auth.after_authentication_path` (`/` by default). The saved
-    # target is deleted so it can't be replayed.
+    # target is deleted so it can't be replayed. Each scope has its own
+    # target (`after_authentication_url(:staff)`).
     #
     # ```
     # def create
@@ -332,10 +673,11 @@ module Saci
     #   end
     # end
     # ```
-    def after_authentication_url : String
-      target = session.string(Saci::Auth.redirect_key)
-      session.delete(Saci::Auth.redirect_key)
-      target || Saci::Auth.after_authentication_path
+    def after_authentication_url(scope : Symbol = Saci::Auth::DEFAULT_SCOPE) : String
+      config = Saci::Auth.config(scope)
+      target = session.string(config.redirect_key)
+      session.delete(config.redirect_key)
+      target || config.after_authentication_path
     end
 
     def authenticate_by(model, **attrs)
@@ -353,8 +695,32 @@ module Saci
       redirect_to Saci::Auth.already_logged_in_path if logged_in?
     end
 
-    # Opens actions to anonymous visitors by skipping an inherited
-    # `require_login` filter (thin wrapper over `skip_before_action`):
+    # `require_no_login` for a named scope: a class-body filter
+    # (`require_no_login :staff, only: [:new]`) or, inside a method, an
+    # immediate check.
+    macro require_no_login(scope, only = nil, except = nil)
+      {% if @def %}
+        __saci_require_no_login({{scope}})
+      {% elsif scope.id == "user" %}
+        before_action :require_no_login, only: {{only}}, except: {{except}}
+      {% else %}
+        Saci::Auth.scope({{scope}})
+
+        private def __saci_require_no_login_{{scope.id}} : Nil
+          __saci_require_no_login({{scope}})
+        end
+
+        before_action :__saci_require_no_login_{{scope.id}}, only: {{only}}, except: {{except}}
+      {% end %}
+    end
+
+    private def __saci_require_no_login(scope : Symbol) : Nil
+      redirect_to Saci::Auth.already_logged_in_path(scope) if logged_in?(scope)
+    end
+
+    # Opens actions to anonymous visitors by skipping inherited login
+    # filters (thin wrapper over `skip_before_action`). Without scopes it
+    # skips every login requirement; with scopes, only theirs:
     #
     # ```
     # class SessionsController < ApplicationController
@@ -364,21 +730,51 @@ module Saci
     # class HealthController < ApplicationController
     #   allow_unauthenticated_access # whole controller is public
     # end
+    #
+    # class StaffSessionsController < StaffController
+    #   allow_unauthenticated_access :staff, only: [:new, :create]
+    # end
     # ```
-    macro allow_unauthenticated_access(only = nil, except = nil)
-      skip_before_action :require_login, only: {{only}}, except: {{except}}
+    macro allow_unauthenticated_access(*scopes, only = nil, except = nil)
+      {% if scopes.empty? %}
+        skip_before_action :require_login, only: {{only}}, except: {{except}}
+      {% else %}
+        {% for scope in scopes %}
+          {% if scope.id == "user" %}
+            skip_before_action :require_login, only: {{only}}, except: {{except}}
+          {% else %}
+            skip_before_action :__saci_require_login_{{scope.id}}, only: {{only}}, except: {{except}}
+          {% end %}
+        {% end %}
+      {% end %}
     end
 
     private def resolve_current_user
-      id = session.int(Saci::Auth.session_key)
-      return nil if id.nil?
-      found = find_current_user(id) || find_user(id) || load_user(id)
-      return nil if found.nil?
-      if found.responds_to?(:session_token)
-        stored = session.string(Saci::Auth.token_key)
-        return nil if stored.nil? || stored != found.session_token.to_s
+      Saci::Auth.resolve(session) do |id|
+        __saci_find_by_session_id(find_current_user, id) ||
+          __saci_find_by_session_id(find_user, id) ||
+          __saci_find_by_session_id(load_user, id)
       end
-      found
+    end
+
+    private def __saci_current_user_for(scope : Symbol)
+      return current_user if scope == Saci::Auth::DEFAULT_SCOPE
+      {% begin %}
+        {% seen = [] of String %}
+        {% for t in [@type] + @type.ancestors %}
+          {% for m in t.methods %}
+            {% name = m.name.stringify %}
+            {% if name.starts_with?("__saci_scope_current_") && !seen.includes?(name) %}
+              {% seen << name %}
+              return {{m.name.id}} if scope == {{name.gsub(/^__saci_scope_current_/, "").id.symbolize}}
+            {% end %}
+          {% end %}
+        {% end %}
+      {% end %}
+      Saci::Auth.config(scope)
+      raise Saci::Auth::UnknownScopeError.new(
+        "#{self.class} cannot resolve the :#{scope} scope; add " \
+        "`memoize_current_user YourModel, scope: :#{scope}` and `find_current_#{scope}(id)`")
     end
   end
 end

@@ -102,23 +102,26 @@ module Saci
     end
 
     # Logs `user` in for the following requests: writes the session
-    # `Controller#login` would (the id under `Saci::Auth.session_key`, plus
-    # `session_token` when the record has one) through the active
-    # `Session.store`, puts its cookie in `cookies` and turns on
+    # `Controller#login` would (the id, as a String, under the scope's
+    # `session_key`, plus `session_token` when the record has one) through
+    # the active `Session.store`, puts its cookie in `cookies` and turns on
     # `track_cookies`. Duck-typed like `login`: any object with `id` works.
-    def sign_in_as(user) : self
-      data = {} of String => JSON::Any
-      data[Saci::Auth.session_key.to_s] = case raw = user.id
-                                          when Int    then JSON::Any.new(raw.to_i64)
-                                          when String then JSON::Any.new(raw)
-                                          else             JSON::Any.new(raw.to_s)
-                                          end
+    # Signing in to another scope keeps the scopes already signed in:
+    #
+    # ```
+    # app.sign_in_as(staff, scope: :staff)
+    # app.sign_in_as(citizen, scope: :citizen)
+    # ```
+    def sign_in_as(user, scope : Symbol = Saci::Auth::DEFAULT_SCOPE) : self
+      config = Saci::Auth.config(scope)
+      data = current_session_data
+      data[config.session_key.to_s] = JSON::Any.new(Saci::Auth.session_id(user.id))
       if user.responds_to?(:session_token)
-        data[Saci::Auth.token_key.to_s] = JSON::Any.new(user.session_token.to_s)
+        data[config.token_key.to_s] = JSON::Any.new(user.session_token.to_s)
+      else
+        data.delete(config.token_key.to_s)
       end
-      payload = Session.store.commit(Session.generate_id, data)
-      @cookies << HTTP::Cookie.new(Session::COOKIE_KEY, payload, path: "/")
-      @track_cookies = true
+      write_session(data)
       self
     end
 
@@ -126,6 +129,29 @@ module Saci
     def sign_out : self
       @cookies.delete(Session::COOKIE_KEY)
       self
+    end
+
+    # Signs out of one scope only; other scopes stay signed in.
+    def sign_out(scope : Symbol) : self
+      data = current_session_data
+      Saci::Auth.config(scope).keys.each { |key| data.delete(key) }
+      write_session(data)
+      self
+    end
+
+    private def current_session_data : Hash(String, JSON::Any)
+      payload = @cookies[Session::COOKIE_KEY]?.try(&.value)
+      stored = Session.store.load(payload)
+      @session_id = stored.try(&.id)
+      stored.try(&.data.dup) || {} of String => JSON::Any
+    end
+
+    @session_id : String? = nil
+
+    private def write_session(data : Hash(String, JSON::Any)) : Nil
+      payload = Session.store.commit(@session_id || Session.generate_id, data)
+      @cookies << HTTP::Cookie.new(Session::COOKIE_KEY, payload, path: "/")
+      @track_cookies = true
     end
 
     private def exec(method : String, path : String, headers : HTTP::Headers?, body : HTTP::Client::BodyType = nil) : HTTP::Client::Response

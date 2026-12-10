@@ -158,7 +158,7 @@ type behind `Saci::`.
 
 | Gem | Saci |
 |---|---|
-| Devise, Sorcery, `has_secure_password` | Auth helpers (`login`, `current_user`, `require_login`), `has_secure_password`, `authenticate_by`, `generates_token_for`, `saci g authentication` |
+| Devise, Sorcery, `has_secure_password` | Auth helpers (`login`, `current_user`, `require_login`), Devise-style scopes (`Saci::Auth.scope(:staff)`, `require_login :staff`, `current_user(:staff)`), `has_secure_password`, `authenticate_by`, `generates_token_for`, `saci g authentication [--scope=staff]` |
 | Pundit, CanCanCan, ActionPolicy | `Policy` (roles, `can`, scopes), `authorize!`, `policy_scope` |
 | ActiveModel::Serializers, Jbuilder | `Serializer(T)` |
 | Ransack | `Search` with `searchable_attributes` |

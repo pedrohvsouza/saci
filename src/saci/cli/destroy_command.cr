@@ -59,7 +59,7 @@ module Saci
         when "scaffold_controller", "scaffold-controller"
           destroy_scaffold_controller(name!(raw, kind))
         when "authentication", "auth"
-          destroy_authentication(raw)
+          destroy_authentication(rest)
         when "helper"
           destroy_helper(name!(raw, kind))
         when "task"
@@ -225,26 +225,29 @@ module Saci
         Generate.remove_routes([%(r.resources "#{table}", #{plural}Controller)])
       end
 
-      def self.destroy_authentication(raw : String?) : Nil
-        user_class = raw ? Util.class_name(Util.file_name(raw)) : "User"
+      def self.destroy_authentication(args : Array(String)) : Nil
+        scope, args = Generate.extract_auth_scope(args)
+        names = Generate::AuthNames.new(scope)
+        raw = args.first?
+        user_class = raw ? Util.class_name(Util.file_name(raw)) : (scope ? Util.class_name(scope) : "User")
         table = Record::Inflector.pluralize(Util.file_name(user_class))
         remove("src/models/#{Util.file_name(user_class)}.cr", Generate.auth_user_source(user_class))
         destroy_migrations("Create#{Util.class_name(table)}", "create_#{table}")
-        remove("src/controllers/authentication.cr", Generate.auth_module_source(user_class))
-        remove("src/controllers/sessions_controller.cr", Generate.auth_sessions_source(user_class))
-        remove("src/controllers/passwords_controller.cr", Generate.auth_passwords_source(user_class))
-        remove("src/mailers/password_mailer.cr", Generate.auth_mailer_source)
-        remove("src/views/sessions/new.ecr", Generate.auth_login_view)
-        remove("src/views/passwords/new.ecr", Generate.auth_forgot_view)
-        remove("src/views/passwords/create.ecr", Generate.auth_sent_view)
-        remove("src/views/passwords/edit.ecr", Generate.auth_reset_view)
-        remove("spec/requests/sessions_controller_spec.cr", Generate.auth_spec_source(user_class))
-        Generate.remove_routes(Generate.auth_route_lines)
-        remove(Generate::AUTH_HELPER, Generate.auth_helper_source(user_class))
+        remove(names.module_file, Generate.auth_module_source(user_class, scope))
+        remove("src/controllers/#{names.prefix}sessions_controller.cr", Generate.auth_sessions_source(user_class, scope))
+        remove("src/controllers/#{names.prefix}passwords_controller.cr", Generate.auth_passwords_source(user_class, scope))
+        remove("src/mailers/#{names.prefix}password_mailer.cr", Generate.auth_mailer_source(scope))
+        remove("src/views/#{names.sessions_views}/new.ecr", Generate.auth_login_view(scope))
+        remove("src/views/#{names.passwords_views}/new.ecr", Generate.auth_forgot_view(scope))
+        remove("src/views/#{names.passwords_views}/create.ecr", Generate.auth_sent_view)
+        remove("src/views/#{names.passwords_views}/edit.ecr", Generate.auth_reset_view(scope))
+        remove("spec/requests/#{names.prefix}sessions_controller_spec.cr", Generate.auth_spec_source(user_class, scope))
+        Generate.remove_routes(Generate.auth_route_lines(scope))
+        remove(names.helper_path, Generate.auth_helper_source(user_class, scope))
         spec_helper = "spec/spec_helper.cr"
-        if File.exists?(spec_helper) && !File.exists?(Generate::AUTH_HELPER)
+        if File.exists?(spec_helper) && !File.exists?(names.helper_path)
           current = File.read(spec_helper)
-          line = Generate::AUTH_HELPER_REQUIRE + "\n"
+          line = names.helper_require + "\n"
           if current.includes?(line)
             if Generate.pretend?
               Generate.log "  update #{spec_helper} (remove the authentication helper require)"
@@ -253,6 +256,12 @@ module Saci
               Generate.log "  update #{spec_helper}"
             end
           end
+        end
+        if scope
+          if Dir["src/**/*.cr"].any? { |file| File.read(file).includes?("include #{names.module_name}") }
+            @@notes << "note: some controllers still `include #{names.module_name}`; remove those lines."
+          end
+          return
         end
         if Dir["spec/**/*_spec.cr"].any? { |spec| File.read(spec).includes?("sign_in(app)") }
           @@notes << "note: some specs still call `sign_in(app)`; remove those lines."

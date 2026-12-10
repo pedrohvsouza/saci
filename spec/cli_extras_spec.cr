@@ -378,6 +378,61 @@ describe "saci generate extras" do
     end
   end
 
+  it "generates and destroys a named authentication scope next to the default one" do
+    with_extras_app(name: "gen_auth_scope") do |dir|
+      Dir.cd(dir) do
+        capture_extras_output do
+          Saci::CLI::Generate.run(["authentication"]).should eq(0)
+          Saci::CLI::Generate.run(["authentication", "--scope=staff"]).should eq(0)
+        end
+        File.read("src/models/staff.cr").should contain("class Staff < ApplicationRecord")
+        Dir.glob("db/migrate/*_create_staffs.cr").size.should eq(1)
+        auth = File.read("src/controllers/staff_authentication.cr")
+        auth.should contain("module StaffAuthentication")
+        auth.should contain("require_login :staff")
+        auth.should contain("memoize_current_user Staff, scope: :staff")
+        auth.should contain("private def find_current_staff(id : Int64) : Staff?")
+        sessions = File.read("src/controllers/staff_sessions_controller.cr")
+        sessions.should contain(%(require "./staff_authentication"))
+        sessions.should contain("class StaffSessionsController < ApplicationController")
+        sessions.should contain("include StaffAuthentication")
+        sessions.should contain("require_no_login :staff, only: [:new]")
+        sessions.should contain("login(user, :staff)")
+        sessions.should contain("redirect_to after_authentication_url(:staff)")
+        sessions.should contain("logout(:staff)")
+        File.read("src/controllers/sessions_controller.cr").should contain("redirect_to after_authentication_url\n")
+        File.read("src/controllers/staff_passwords_controller.cr").should contain(%("/staff/passwords/\#{token}/edit"))
+        File.read("src/mailers/staff_password_mailer.cr").should contain("class StaffPasswordMailer")
+        File.read("src/views/staff_sessions/new.ecr").should contain(%(form_with("/staff/login")))
+        File.read("src/views/staff_passwords/edit.ecr").should contain("form_with(\"/staff/passwords/")
+        File.read("spec/support/staff_authentication_helper.cr").should contain("app.sign_in_as(record, scope: :staff)")
+        File.read("spec/spec_helper.cr").should contain(%(require "./support/staff_authentication_helper"))
+        File.read("src/controllers/application_controller.cr").should_not contain("StaffAuthentication")
+        entry = File.read("src/gen_auth_scope.cr")
+        entry.should contain(%(r.get "/staff/login", StaffSessionsController, :new))
+        entry.should contain(%(r.patch "/staff/passwords/:token", StaffPasswordsController, :update))
+        entry.should contain(%(r.get "/login", SessionsController, :new))
+
+        capture_extras_output do
+          Saci::CLI::Destroy.run(["authentication", "--scope=staff"]).should eq(0)
+        end
+        File.exists?("src/controllers/staff_authentication.cr").should be_false
+        File.exists?("src/controllers/staff_sessions_controller.cr").should be_false
+        File.exists?("src/models/staff.cr").should be_false
+        File.exists?("spec/support/staff_authentication_helper.cr").should be_false
+        File.read("spec/spec_helper.cr").should_not contain("staff_authentication_helper")
+        File.read("spec/spec_helper.cr").should contain(%(require "./support/authentication_helper"))
+        File.read("src/gen_auth_scope.cr").should_not contain("/staff/login")
+        File.exists?("src/controllers/sessions_controller.cr").should be_true
+        File.read("src/controllers/application_controller.cr").should contain("include Authentication")
+
+        expect_raises(Saci::CLI::Error, /--scope/) do
+          Saci::CLI::Generate.run(["authentication", "--scope=Bad-Name"])
+        end
+      end
+    end
+  end
+
   it "signs the spec user in from request specs generated after authentication" do
     with_extras_app(name: "gen_auth_specs") do |dir|
       Dir.cd(dir) do

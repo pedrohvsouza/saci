@@ -259,6 +259,31 @@ module Saci
         cookies.try { |jar| Saci::Session.new(jar) }
       end
 
+      # The id signed in to an auth scope in the upgrade request's
+      # session (the String `Controller#login` stored), or nil.
+      def session_user_id(scope : Symbol = Saci::Auth::DEFAULT_SCOPE) : String?
+        id = session.try(&.string(Saci::Auth.session_key(scope)))
+        id unless id.nil? || id.empty?
+      end
+
+      # Resolves the record signed in to an auth scope the way controllers
+      # do: the block receives the stored id (a String) and returns the
+      # record, whose rolling `session_token` is then checked when it has
+      # one. Nil without a session or a valid login.
+      #
+      # ```
+      # Saci::Cable.identify do |connection|
+      #   staff = connection.authenticated_user(:staff) { |id| Staff.find?(UUID.new(id)) }
+      #   connection.reject_unauthorized_connection if staff.nil?
+      #   connection.set_identifier("current_staff", staff)
+      # end
+      # ```
+      def authenticated_user(scope : Symbol = Saci::Auth::DEFAULT_SCOPE, &)
+        if current = session
+          Saci::Auth.resolve(current, scope) { |id| yield id }
+        end
+      end
+
       # Queues one JSON frame. Never blocks: when the bounded buffer is full
       # the peer is considered dead/slow and is disconnected (backpressure
       # policy documented on the class).
