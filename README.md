@@ -542,6 +542,34 @@ Post.transaction(isolation: :serializable) { post.lock!; ... }
   `reversible` for those. Also available: `change_table`, `revert`,
   `execute`, `if_not_exists:`, `disable_ddl_transaction!` and
   `algorithm: :concurrently`.
+- **Column types Saci does not model** keep their SQL type verbatim:
+  `t.column :geom, sql_type: "geometry(MultiPolygon,4674)"` (also
+  `add_column :t, :c, sql_type: "citext"`). `t.smallint`, `t.real`,
+  `t.timestamptz` (time zone kept on PostgreSQL) and typed arrays have
+  their own helpers: `t.array :scores, of: :integer` renders `INTEGER[]`
+  (logical `:integer_array`; likewise `:bigint_array` and `:float_array`,
+  other element types as `:array`) and JSON text off PostgreSQL.
+- **Index options**: a string that is not a column name is an expression
+  index on every adapter (`add_index :schools, "lower(name)"`). On
+  PostgreSQL, `add_index`/`t.index` also take `using:` (`:gist`, `:gin`,
+  `:brin`, `:hash`, `:spgist`, `:hnsw`, `:ivfflat`), `opclass:` (one
+  operator class, or per column: `opclass: {name: :gin_trgm_ops}`),
+  `include:` (covering columns) and `with:` (storage parameters, e.g.
+  `with: "lists = 100"`); they raise on SQLite and MySQL.
+
+  ```crystal
+  add_index :sectors, :geom, using: :gist
+  add_index :schools, :name, using: :gin, opclass: :gin_trgm_ops
+  add_index :readings, :measured_at, using: :brin
+  add_index :orders, :customer_id, include: [:total], where: "total > 0"
+  ```
+- **PostgreSQL schemas**: `create_schema :staging` / `drop_schema
+  :staging, cascade: true` in migrations (PostgreSQL only). A dotted name
+  is quoted part by part (`"staging.sectors"` → `"staging"."sectors"`), so
+  `create_table "staging.sectors"`, `add_index "staging.sectors", ...`
+  and `table_name "curated.sector_indicators"` (alias of `table`) on a
+  model all work. Generated index and constraint names drop the dot
+  (`index_staging_sectors_on_geom`).
 - **SQLite `STRICT` tables**: SQLite accepts any value in any column
   unless the table is `STRICT`. `create_table :posts, strict: true` opts
   in: the wrong storage class raises instead of being stored. Columns are
@@ -802,6 +830,11 @@ Record.connected_to("analytics") { Event.count }
   `crystal-lang/crystal-mysql` to your `shard.yml` and require them
   yourself; `saci new --db=...` does this for you. Saci never requires a
   driver itself, so SQLite-only apps link nothing extra.
+- **PostgreSQL `search_path`** per connection: add
+  `?search_path=staging,public` to the URL, or pass
+  `Record.establish_connection("etl", url, search_path: ["staging",
+  "public"])` (also `Record.connect(url, search_path: ...)`). Every pooled
+  connection runs `SET search_path` when it opens; other adapters raise.
 - SQLite connections are tuned for web workloads (WAL and
   `busy_timeout`). Transactions are scoped per fiber and per database;
   there is no atomicity across databases.
@@ -854,9 +887,24 @@ exception: each is kept as its `CREATE VIRTUAL TABLE` statement plus its
 sync triggers, and their shadow tables are skipped. Re-dumping a loaded
 database produces the same bytes.
 
+On PostgreSQL the snapshot covers every non-system schema. Tables outside
+the default schema (`current_schema()`, normally `public`) are named
+`"schema.table"`, and the file creates those schemas, the installed
+extensions (`postgis`, `pg_trgm`, ...) and the enum and domain types
+before the tables. Objects owned by an extension (PostGIS
+`spatial_ref_sys`, `geometry_columns`) are skipped. Columns of types Saci
+does not model (`geometry(...)`, `vector(n)`, `citext`, enums, domains)
+are kept verbatim through `sql_type:` instead of collapsing to `TEXT`;
+`smallint`, `timestamptz`, typed arrays and `numeric(p,s)` keep their
+types. Indexes keep their method, operator classes, expressions,
+`INCLUDE` columns, storage parameters and partial `WHERE`.
+
 Every model registers itself, so `Record.check_schema!(db)` can
 return one warning per mismatch: a table without a model, a model without
 a table, or a column missing on either side. Only names are compared.
+Columns whose type Saci does not model are not drift:
+`Record.check_schema_notes(db)` lists them, and `db:schema:check` prints
+them as `note` lines without failing.
 
 ## Views
 

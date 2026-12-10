@@ -25,7 +25,9 @@ module Saci
     #   delete without nulling anything; tables are still deleted children
     #   first, and the remaining checks run when the transaction commits.
     #   `AUTOINCREMENT` counters (`sqlite_sequence`) are kept.
-    # * PostgreSQL — one `TRUNCATE ... CASCADE` over every `public` table.
+    # * PostgreSQL — one `TRUNCATE ... CASCADE` over every application
+    #   table of every non-system schema (extension-owned tables such as
+    #   PostGIS `spatial_ref_sys` are kept).
     #   Identity/serial sequences are not restarted (like the previous
     #   `DELETE`), so ids keep growing across examples.
     # * MySQL — `DELETE` per base table with `FOREIGN_KEY_CHECKS` off for
@@ -57,9 +59,10 @@ module Saci
     end
 
     private def self.clean_postgres!(db : DB::Database | DB::Connection) : Int32
-      tables = [] of String
-      query_compat(db, "SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename != 'schema_migrations' ORDER BY tablename") do |rs|
-        rs.each { tables << rs.read(String) }
+      default_schema = Introspection.pg_default_schema(db)
+      tables = Introspection.pg_user_tables(db).compact_map do |(schema, table)|
+        next if schema == default_schema && table == Migrator::SCHEMA_TABLE
+        "#{schema}.#{table}"
       end
       return 0 if tables.empty?
       exec_compat(db, "TRUNCATE TABLE #{tables.map { |t| quote(t, :postgres) }.join(", ")} CASCADE")

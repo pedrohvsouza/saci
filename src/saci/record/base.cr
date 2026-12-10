@@ -319,11 +319,17 @@ module Saci
       end
 
       # Explicit table name (`table "posts"`). Default: inflected class name
-      # (`SpecUser` -> `spec_users`).
+      # (`SpecUser` -> `spec_users`). A PostgreSQL schema-qualified name
+      # (`table "curated.sector_indicators"`) is quoted part by part.
       macro table(name)
         def self.__saci_table_name : String
           {{name}}
         end
+      end
+
+      # Rails-style alias of `table`: `table_name "curated.sector_indicators"`.
+      macro table_name(name)
+        table({{name}})
       end
 
       def self.__saci_table_name : String

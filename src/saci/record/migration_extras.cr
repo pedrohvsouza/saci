@@ -145,12 +145,12 @@ module Saci
           change(name, type, null, default)
         end
 
-        def index(cols : String | Symbol | Array(String | Symbol), name : String? = nil, unique : Bool = false, if_not_exists : Bool = false) : Nil
-          @migration.add_index(@table, cols, name, unique, if_not_exists)
+        def index(cols : String | Symbol | Array(String | Symbol), name : String? = nil, unique : Bool = false, if_not_exists : Bool = false, *, where : String? = nil, using : Symbol | String | Nil = nil, opclass = nil, include include_cols : Array(String | Symbol) | String | Symbol | Nil = nil, with with_params : String? = nil) : Nil
+          @migration.add_index(@table, cols, name, unique, if_not_exists, where: where, using: using, opclass: opclass, include: include_cols, with: with_params)
         end
 
-        def add_index(cols : String | Symbol | Array(String | Symbol), name : String? = nil, unique : Bool = false, if_not_exists : Bool = false) : Nil
-          index(cols, name, unique, if_not_exists)
+        def add_index(cols : String | Symbol | Array(String | Symbol), name : String? = nil, unique : Bool = false, if_not_exists : Bool = false, *, where : String? = nil, using : Symbol | String | Nil = nil, opclass = nil, include include_cols : Array(String | Symbol) | String | Symbol | Nil = nil, with with_params : String? = nil) : Nil
+          index(cols, name, unique, if_not_exists, where: where, using: using, opclass: opclass, include: include_cols, with: with_params)
         end
 
         def remove_index(name : String | Symbol, *, column : String | Symbol | Array(String | Symbol) | Nil = nil) : Nil
@@ -338,9 +338,9 @@ module Saci
         index_name = if polymorphic
                        type_col = "#{name}_type"
                        add_column(tbl, type_col, :string, null: null)
-                       "index_#{tbl}_on_#{name}"
+                       Migration.index_name(tbl, [name])
                      else
-                       "index_#{tbl}_on_#{id_col}"
+                       Migration.index_name(tbl, [id_col])
                      end
         add_index(tbl, polymorphic ? ["#{name}_type", id_col] : id_col, name: index_name) if index
         if fk = foreign_key
@@ -368,7 +368,7 @@ module Saci
           remove_foreign_key(tbl, column: id_col) rescue nil
         end
         if index
-          index_name = polymorphic ? "index_#{tbl}_on_#{name}" : "index_#{tbl}_on_#{id_col}"
+          index_name = Migration.index_name(tbl, [polymorphic ? name : id_col])
           remove_index(tbl, index_name, if_exists: true)
         end
         remove_column(tbl, "#{name}_type") if polymorphic
@@ -460,7 +460,7 @@ module Saci
       def self.generated_check_name(table : String, expression : String) : String
         slug = expression.downcase.gsub(/[^a-z0-9]+/, "_").strip('_')
         slug = slug[0, 40] if slug.size > 40
-        "chk_#{table}_#{slug}"
+        "chk_#{Record.identifier_slug(table)}_#{slug}"
       end
 
       # Creates a database view from a SELECT body. SQLite supports views
@@ -599,8 +599,8 @@ module Saci
         when :mysql
           info = Introspection.columns(@db, table).find { |c| c.name == column }
           raise ArgumentError.new("change_column_null #{table}.#{column}: column does not exist") unless info
-          definition = ColumnDef.new(column, info.type, null, info.default, info.primary_key, nil, nil,
-            subtype: info.subtype, size: info.size, default_sql: info.default_sql).to_sql(ad)
+          definition = ColumnDef.new(column, info.type, null, info.default, info.primary_key, nil, info.precision, info.scale,
+            subtype: info.subtype, size: info.size, default_sql: info.default_sql, sql_type: info.sql_type).to_sql(ad)
           Record.exec_compat(@db, "ALTER TABLE #{Record.quote(table, ad)} MODIFY COLUMN #{definition}")
         else
           sqlite_rebuild_table(table) do |cols|
@@ -631,14 +631,14 @@ module Saci
       private def copy_column(c : Introspection::ColumnInfo, *, null : Bool) : Introspection::ColumnInfo
         Introspection::ColumnInfo.new(
           c.name, c.type, null, c.default, c.primary_key, c.generated,
-          c.generated_as, c.subtype, c.size, c.default_sql, c.stored
+          c.generated_as, c.subtype, c.size, c.default_sql, c.stored, c.sql_type, c.precision, c.scale
         )
       end
 
       private def copy_column(c : Introspection::ColumnInfo, *, default : Value, default_sql : String?) : Introspection::ColumnInfo
         Introspection::ColumnInfo.new(
           c.name, c.type, c.null, default, c.primary_key, c.generated,
-          c.generated_as, c.subtype, c.size, default_sql, c.stored
+          c.generated_as, c.subtype, c.size, default_sql, c.stored, c.sql_type, c.precision, c.scale
         )
       end
 
@@ -664,11 +664,11 @@ module Saci
 
         strict = Introspection.sqlite_strict?(@db, table)
 
-        rebuild = "#{table}__saci_rebuild"
+        rebuild = "#{Record.identifier_slug(table)}__saci_rebuild"
         Record.exec_compat(@db, "DROP TABLE IF EXISTS #{Record.quote(rebuild, ad)}")
         col_sql = columns.map do |c|
-          ColumnDef.new(c.name, c.type, c.null, c.default, c.primary_key, nil, nil,
-            subtype: c.subtype, size: c.size, default_sql: c.default_sql).to_sql(ad, rebuild, strict)
+          ColumnDef.new(c.name, c.type, c.null, c.default, c.primary_key, nil, c.precision, c.scale,
+            subtype: c.subtype, size: c.size, default_sql: c.default_sql, sql_type: c.sql_type).to_sql(ad, rebuild, strict)
         end
         fk_sql = fks.map do |fk|
           Migration.create_table_fk_sql(ad, table, TableForeignKey.new(fk.column, fk.to_table, on_delete_symbol(fk.on_delete), fk.name, fk.deferrable))
@@ -683,7 +683,7 @@ module Saci
         Record.exec_compat(@db, "DROP TABLE #{Record.quote(table, ad)}")
         Record.exec_compat(@db, "ALTER TABLE #{Record.quote(rebuild, ad)} RENAME TO #{Record.quote(table, ad)}")
         indexes.each do |ix|
-          Record.exec_compat(@db, Migration.create_index_sql(ad, table, ix.columns, ix.name, unique: ix.unique))
+          Record.exec_compat(@db, Migration.create_index_sql(ad, table, ix.columns, ix.name, unique: ix.unique, where: ix.where))
         end
       end
 

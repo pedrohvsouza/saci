@@ -15,6 +15,11 @@ module DB
   private def self.build_database(uri : URI)
     db = previous_def
     db.saci_uri = uri
+    if uri.scheme.in?("postgres", "postgresql")
+      if (path = uri.query_params["search_path"]?) && !path.blank?
+        Saci::Record.apply_search_path(db, path)
+      end
+    end
     db
   end
 end

@@ -13,7 +13,8 @@ module Saci
     # `NativeTypes`; `default_sql` carries a raw SQL default expression
     # (e.g. `"gen_random_uuid()"`), `subtype` serves `:range`, `size`
     # serves `:bit`/`:bit_varying`, and `generated_as`/`stored` render
-    # generated columns (`t.virtual`).
+    # generated columns (`t.virtual`). `sql_type` is rendered verbatim
+    # instead of the logical type (`:custom` columns always carry one).
     struct ColumnDef
       getter name : String
       getter logical_type : Symbol
@@ -28,20 +29,33 @@ module Saci
       getter size : Int32?
       getter generated_as : String?
       getter stored : Bool
+      getter sql_type : String?
 
-      def initialize(@name, @logical_type, @null, @default_value, @primary_key, @enum_values : Array(String)? = nil, @precision : Int32? = nil, @scale : Int32? = nil, *, @default_sql : String? = nil, @subtype : Symbol? = nil, @size : Int32? = nil, @generated_as : String? = nil, @stored : Bool = false)
+      def initialize(@name, @logical_type, @null, @default_value, @primary_key, @enum_values : Array(String)? = nil, @precision : Int32? = nil, @scale : Int32? = nil, *, @default_sql : String? = nil, @subtype : Symbol? = nil, @size : Int32? = nil, @generated_as : String? = nil, @stored : Bool = false, @sql_type : String? = nil)
+        if @logical_type == :custom && (@sql_type.nil? || @sql_type.try(&.blank?))
+          raise ArgumentError.new("column #{@name}: a :custom column needs sql_type: (e.g. sql_type: \"geometry(Point,4326)\")")
+        end
+      end
+
+      # SQL type for `adapter`: `sql_type` verbatim when given, otherwise
+      # the logical type through `NativeTypes`/`Record.db_type`.
+      def type_sql(adapter : Adapter, table : String? = nil) : String
+        if st = @sql_type
+          return st
+        end
+        if NativeTypes.extended?(@logical_type)
+          NativeTypes.db_type(@logical_type, adapter, @subtype, @size, @precision)
+        else
+          enum_type = table ? Migration.enum_type_name(table, @name) : nil
+          Record.db_type(@logical_type, adapter, @enum_values, enum_type, @precision, @scale)
+        end
       end
 
       # `strict: true` renders the column for a SQLite `STRICT` table
       # (`Migration.sqlite_strict_type`); ignored on other adapters.
       def to_sql(adapter : Adapter = :sqlite, table : String? = nil, strict : Bool = false) : String
         String.build do |s|
-          enum_type = table ? Migration.enum_type_name(table, @name) : nil
-          type_sql = if NativeTypes.extended?(@logical_type)
-                       NativeTypes.db_type(@logical_type, adapter, @subtype, @size)
-                     else
-                       Record.db_type(@logical_type, adapter, @enum_values, enum_type, @precision, @scale)
-                     end
+          type_sql = type_sql(adapter, table)
           type_sql = Migration.sqlite_strict_type(type_sql) if strict && adapter == :sqlite
           s << "#{Record.quote(@name, adapter)} #{type_sql}"
           if @primary_key
@@ -99,13 +113,18 @@ module Saci
     end
 
     # An index declared inside `create_table` (`t.index`), executed after
-    # the table has been created.
+    # the table has been created. The PostgreSQL options mirror `add_index`.
     struct TableIndex
       getter columns : Array(String)
       getter name : String?
       getter unique : Bool
+      getter using : String?
+      getter opclass : Hash(String, String)?
+      getter include : Array(String)?
+      getter where : String?
+      getter with : String?
 
-      def initialize(@columns, @name = nil, @unique = false)
+      def initialize(@columns, @name = nil, @unique = false, *, @using : String? = nil, @opclass : Hash(String, String)? = nil, @include : Array(String)? = nil, @where : String? = nil, @with : String? = nil)
       end
     end
 
@@ -268,8 +287,14 @@ module Saci
         @columns << ColumnDef.new(name.to_s, :oid, null, default, false)
       end
 
-      # Generic column helper: `t.column :token, :uuid`.
-      def column(name : String | Symbol, type : Symbol, null : Bool = true, default : Value = nil, values : Array(String)? = nil, precision : Int32? = nil, scale : Int32? = nil, *, default_sql : String? = nil, subtype : Symbol? = nil, size : Int32? = nil, generated_as : String? = nil, stored : Bool = false, primary_key : Bool = false)
+      # Generic column helper: `t.column :token, :uuid`. `sql_type:` keeps
+      # a database type Saci does not model verbatim:
+      # `t.column :geom, sql_type: "geometry(MultiPolygon,4674)"`.
+      def column(name : String | Symbol, *, sql_type : String, null : Bool = true, default : Value = nil, default_sql : String? = nil, primary_key : Bool = false)
+        column(name, :custom, null, default, default_sql: default_sql, primary_key: primary_key, sql_type: sql_type)
+      end
+
+      def column(name : String | Symbol, type : Symbol, null : Bool = true, default : Value = nil, values : Array(String)? = nil, precision : Int32? = nil, scale : Int32? = nil, *, default_sql : String? = nil, subtype : Symbol? = nil, size : Int32? = nil, generated_as : String? = nil, stored : Bool = false, primary_key : Bool = false, sql_type : String? = nil)
         if type == :enum
           vals = values
           if vals.nil? || vals.empty?
@@ -282,7 +307,24 @@ module Saci
           end
         end
         @columns << ColumnDef.new(name.to_s, type, null, default, primary_key, values, precision, scale,
-          default_sql: default_sql, subtype: subtype, size: size, generated_as: generated_as, stored: stored)
+          default_sql: default_sql, subtype: subtype, size: size, generated_as: generated_as, stored: stored, sql_type: sql_type)
+      end
+
+      # Timestamp with time zone (`TIMESTAMPTZ` on PostgreSQL, `DATETIME`
+      # on MySQL, text on SQLite).
+      def timestamptz(name : String | Symbol, null : Bool = true, default : Value = nil, precision : Int32? = nil)
+        column(name, :timestamptz, null, default, nil, precision)
+      end
+
+      # Typed array: `t.array :scores, of: :integer` renders `INTEGER[]` on
+      # PostgreSQL and JSON text elsewhere (integer, bigint and float
+      # arrays become `:integer_array`/`:bigint_array`/`:float_array`).
+      # String arrays keep using `t.string_array`.
+      def array(name : String | Symbol, of element : Symbol, null : Bool = true, default : Value = nil)
+        logical = NativeTypes.array_logical(element)
+        subtype = logical == :array ? element : nil
+        NativeTypes.db_type(logical, :postgres, subtype)
+        @columns << ColumnDef.new(name.to_s, logical, null, default, false, subtype: subtype)
       end
 
       # Generated/virtual column:
@@ -299,10 +341,13 @@ module Saci
       end
 
       # Index created after CREATE TABLE. `t.index :email, unique: true`,
-      # `t.index [:user_id, :created_at], name: "idx"`.
-      def index(cols : String | Symbol | Array(String | Symbol), name : String? = nil, unique : Bool = false)
+      # `t.index [:user_id, :created_at], name: "idx"`. Accepts the same
+      # options as `add_index` (`using:`, `opclass:`, `include:`, `where:`,
+      # `with:`, expressions).
+      def index(cols : String | Symbol | Array(String | Symbol), name : String? = nil, unique : Bool = false, *, using : Symbol | String | Nil = nil, opclass = nil, include include_cols : Array(String | Symbol) | String | Symbol | Nil = nil, where : String? = nil, with with_params : String? = nil)
         list = cols.is_a?(Array) ? cols.map(&.to_s) : [cols.to_s]
-        @defined_indexes << TableIndex.new(list, name, unique)
+        @defined_indexes << TableIndex.new(list, name, unique, using: using.try(&.to_s), opclass: Migration.normalize_opclass(opclass, list),
+          include: Migration.index_include_list(include_cols), where: where, with: with_params)
       end
 
       # Check constraint emitted inside CREATE TABLE (works on SQLite,
@@ -446,7 +491,7 @@ module Saci
 
       # Default FK constraint name: `fk_<from>_on_<column>`.
       def self.fk_constraint_name(from_table : String | Symbol, column : String | Symbol) : String
-        "fk_#{from_table}_on_#{column}"
+        "fk_#{Record.identifier_slug(from_table)}_on_#{column}"
       end
 
       # Maps `:cascade`/`:nullify`/`:restrict`/`:no_action` to DDL.
@@ -527,18 +572,90 @@ module Saci
         sql
       end
 
+      # Index access methods accepted by `using:` (PostgreSQL; `hnsw` and
+      # `ivfflat` come from pgvector). Other names raise, to catch typos.
+      INDEX_METHODS = {"btree", "hash", "gist", "spgist", "gin", "brin", "hnsw", "ivfflat"}
+
+      # True when an index entry is an expression (`"lower(name)"`) rather
+      # than a plain column name. Expressions are rendered in parentheses.
+      def self.index_expression?(entry : String) : Bool
+        !entry.matches?(/\A[A-Za-z_][A-Za-z0-9_$]*\z/)
+      end
+
+      # Conventional index name: `index_<table>_on_<a>_and_<b>`. A schema
+      # prefix becomes part of the name (`index_staging_sectors_on_geom`)
+      # and expressions are slugged (`index_schools_on_lower_name`).
+      def self.index_name(table : String | Symbol, cols : Array(String)) : String
+        parts = cols.map do |c|
+          index_expression?(c) ? c.downcase.gsub(/[^a-z0-9]+/, "_").strip('_') : c
+        end
+        "index_#{Record.identifier_slug(table)}_on_#{parts.join("_and_")}"
+      end
+
+      # Normalizes the `opclass:` option to `{entry => opclass}`. A single
+      # value applies to every key column; a Hash/NamedTuple picks columns.
+      def self.normalize_opclass(opclass : Nil, cols : Array(String)) : Hash(String, String)?
+        nil
+      end
+
+      def self.normalize_opclass(opclass : String | Symbol, cols : Array(String)) : Hash(String, String)?
+        cols.to_h { |c| {c, opclass.to_s} }
+      end
+
+      def self.normalize_opclass(opclass : Hash, cols : Array(String)) : Hash(String, String)?
+        opclass.to_h { |k, v| {k.to_s, v.to_s} }
+      end
+
+      def self.normalize_opclass(opclass : NamedTuple, cols : Array(String)) : Hash(String, String)?
+        normalize_opclass(opclass.to_h, cols)
+      end
+
       # `CREATE [UNIQUE] INDEX [CONCURRENTLY] [IF NOT EXISTS] ...`.
       # `algorithm: :concurrently` is PostgreSQL-only (and cannot run
       # inside a transaction — combine it with `disable_ddl_transaction!`).
       # `where:` renders a partial index (PostgreSQL/SQLite). MySQL lacks
       # `IF NOT EXISTS` for indexes; callers fall back to introspection
       # (`IndexExists`) and only then build this statement.
-      def self.create_index_sql(adapter : Adapter, table : String | Symbol, cols : Array(String), name : String, unique : Bool = false, if_not_exists : Bool = false, algorithm : Symbol? = nil, where : String? = nil) : String
+      #
+      # Entries of `cols` that are not plain identifiers are expressions
+      # (`"lower(name)"`), rendered in parentheses on every adapter.
+      # PostgreSQL-only options: `using:` (access method, see
+      # `INDEX_METHODS`), `opclass:` (`{entry => operator class}`),
+      # `include:` (covering columns) and `with:` (storage parameters such
+      # as `"lists = 100"`). They raise on SQLite/MySQL.
+      def self.create_index_sql(adapter : Adapter, table : String | Symbol, cols : Array(String), name : String, unique : Bool = false, if_not_exists : Bool = false, algorithm : Symbol? = nil, where : String? = nil, *, using : Symbol | String | Nil = nil, opclass : Hash(String, String)? = nil, include include_cols : Array(String)? = nil, with with_params : String? = nil) : String
         if algorithm && algorithm != :concurrently
           raise ArgumentError.new("Unknown index algorithm #{algorithm.inspect} (expected :concurrently or nil)")
         end
         if algorithm == :concurrently && adapter != :postgres
           raise ArgumentError.new("algorithm: :concurrently is only supported on PostgreSQL (adapter: #{adapter})")
+        end
+        if cols.empty?
+          raise ArgumentError.new("index #{name} on #{table}: give at least one column or expression")
+        end
+        include_cols = nil if include_cols.try(&.empty?)
+        opclass = nil if opclass.try(&.empty?)
+        unless adapter == :postgres
+          {"using" => using, "opclass" => opclass, "include" => include_cols, "with" => with_params}.each do |option, value|
+            unless value.nil?
+              raise ArgumentError.new("add_index #{option}: is only supported on PostgreSQL (adapter: #{adapter}, index #{name})")
+            end
+          end
+        end
+        method = using.try(&.to_s.downcase)
+        if method && !INDEX_METHODS.includes?(method)
+          raise ArgumentError.new("Unknown index method #{using.inspect} (expected one of #{INDEX_METHODS.join(", ")})")
+        end
+        if oc = opclass
+          unknown = oc.keys - cols
+          unless unknown.empty?
+            raise ArgumentError.new("opclass: names #{unknown.join(", ")}, which is not an indexed column of #{name}")
+          end
+          oc.each_value do |v|
+            unless v.matches?(/\A[A-Za-z_][A-Za-z0-9_$.]*\z/)
+              raise ArgumentError.new("Invalid operator class #{v.inspect}")
+            end
+          end
         end
         concurrent = algorithm == :concurrently ? " CONCURRENTLY" : ""
         exists_sql = if if_not_exists
@@ -550,9 +667,32 @@ module Saci
                        ""
                      end
         uniq = unique ? "UNIQUE " : ""
-        sql = "CREATE #{uniq}INDEX#{concurrent}#{exists_sql} #{Record.quote(name, adapter)} ON #{Record.quote(table, adapter)} (#{cols.map { |c| Record.quote(c, adapter) }.join(", ")})"
+        entries = cols.map do |c|
+          sql = index_expression?(c) ? "(#{c})" : Record.quote(c, adapter)
+          if op = opclass.try(&.[c]?)
+            sql += " #{op}"
+          end
+          sql
+        end
+        sql = "CREATE #{uniq}INDEX#{concurrent}#{exists_sql} #{Record.quote(name, adapter)} ON #{Record.quote(table, adapter)}"
+        sql += " USING #{method}" if method
+        sql += " (#{entries.join(", ")})"
+        if inc = include_cols
+          sql += " INCLUDE (#{inc.map { |c| Record.quote(c, adapter) }.join(", ")})"
+        end
+        sql += " WITH (#{with_params})" if with_params
         sql += " WHERE #{where}" if where
         sql
+      end
+
+      # Index name as PostgreSQL addresses it in `DROP INDEX`/`ALTER INDEX`:
+      # qualified with the table's schema (indexes live next to their
+      # table), unless the name already carries one.
+      def self.qualified_index_name(adapter : Adapter, table : String | Symbol, name : String | Symbol) : String
+        n = name.to_s
+        return n unless adapter == :postgres && !n.includes?('.')
+        schema, _ = Record.split_qualified(table)
+        schema ? "#{schema}.#{n}" : n
       end
 
       # `DROP INDEX ...` per adapter. PostgreSQL/SQLite use the index name
@@ -567,7 +707,7 @@ module Saci
           "DROP INDEX #{Record.quote(name, adapter)} ON #{Record.quote(table, adapter)}"
         else
           concurrent = algorithm == :concurrently ? " CONCURRENTLY" : ""
-          "DROP INDEX#{concurrent}#{exists_sql} #{Record.quote(name, adapter)}"
+          "DROP INDEX#{concurrent}#{exists_sql} #{Record.quote(qualified_index_name(adapter, table, name), adapter)}"
         end
       end
 
@@ -636,7 +776,7 @@ module Saci
       def self.rename_index_sql(adapter : Adapter, table : String | Symbol, old_name : String | Symbol, new_name : String | Symbol) : String
         case adapter
         when :postgres
-          "ALTER INDEX #{Record.quote(old_name, adapter)} RENAME TO #{Record.quote(new_name, adapter)}"
+          "ALTER INDEX #{Record.quote(qualified_index_name(adapter, table, old_name), adapter)} RENAME TO #{Record.quote(new_name, adapter)}"
         when :mysql
           "ALTER TABLE #{Record.quote(table, adapter)} RENAME INDEX #{Record.quote(old_name, adapter)} TO #{Record.quote(new_name, adapter)}"
         else
@@ -801,12 +941,13 @@ module Saci
         create = "CREATE TABLE#{if_not_exists ? " IF NOT EXISTS" : ""} #{Record.quote(tbl, ad)} (#{all_sql})#{strict ? " STRICT" : ""}"
         Record.exec_compat(@db, create)
         t.pending_indexes.each do |col|
-          index_name = "index_#{tbl}_on_#{col}"
+          index_name = Migration.index_name(tbl, [col])
           Record.exec_compat(@db, Migration.create_index_sql(ad, tbl, [col], index_name, if_not_exists: if_not_exists))
         end
         t.defined_indexes.each do |ix|
-          index_name = ix.name || "index_#{tbl}_on_#{ix.columns.join("_and_")}"
-          Record.exec_compat(@db, Migration.create_index_sql(ad, tbl, ix.columns, index_name, unique: ix.unique, if_not_exists: if_not_exists))
+          index_name = ix.name || Migration.index_name(tbl, ix.columns)
+          Record.exec_compat(@db, Migration.create_index_sql(ad, tbl, ix.columns, index_name, unique: ix.unique, if_not_exists: if_not_exists,
+            where: ix.where, using: ix.using, opclass: ix.opclass, include: ix.include, with: ix.with))
         end
       end
 
@@ -839,6 +980,45 @@ module Saci
         "DROP TABLE#{if_exists ? " IF EXISTS" : ""} #{Record.quote(name, adapter)}"
       end
 
+      # `CREATE SCHEMA [IF NOT EXISTS]` (PostgreSQL only; raises elsewhere).
+      def self.create_schema_sql(adapter : Adapter, name : String | Symbol, if_not_exists : Bool = false) : String
+        ensure_schemas_supported!(adapter, "create_schema #{name}")
+        "CREATE SCHEMA#{if_not_exists ? " IF NOT EXISTS" : ""} #{Record.quote(name, adapter)}"
+      end
+
+      # `DROP SCHEMA [IF EXISTS] ... [CASCADE]` (PostgreSQL only).
+      def self.drop_schema_sql(adapter : Adapter, name : String | Symbol, if_exists : Bool = false, cascade : Bool = false) : String
+        ensure_schemas_supported!(adapter, "drop_schema #{name}")
+        "DROP SCHEMA#{if_exists ? " IF EXISTS" : ""} #{Record.quote(name, adapter)}#{cascade ? " CASCADE" : ""}"
+      end
+
+      private def self.ensure_schemas_supported!(adapter : Adapter, what : String) : Nil
+        return if adapter == :postgres
+        raise ArgumentError.new("#{what}: schemas are only supported on PostgreSQL (adapter: #{adapter})")
+      end
+
+      # Creates a PostgreSQL schema (`create_schema :staging`); tables in it
+      # are addressed as `"staging.sectors"`. Auto-inverts to
+      # `drop_schema`. Raises on SQLite/MySQL.
+      def create_schema(name : String | Symbol, if_not_exists : Bool = false) : Nil
+        ad = Record.adapter_of(@db)
+        if @inverting
+          drop_sql = Migration.drop_schema_sql(ad, name, if_exists: true)
+          @inverse_ops << -> { Record.exec_compat(@db, drop_sql); nil }
+          return
+        end
+        Record.exec_compat(@db, Migration.create_schema_sql(ad, name, if_not_exists))
+      end
+
+      # Drops a PostgreSQL schema; `cascade: true` drops its objects too.
+      # Irreversible inside `change`.
+      def drop_schema(name : String | Symbol, if_exists : Bool = false, cascade : Bool = false) : Nil
+        if @inverting
+          raise IrreversibleMigration.new("Cannot auto-invert drop_schema #{name}; define up/down instead of change.")
+        end
+        Record.exec_compat(@db, Migration.drop_schema_sql(Record.adapter_of(@db), name, if_exists, cascade))
+      end
+
       def drop_table(name : String | Symbol, if_exists : Bool = false) : Nil
         if @inverting
           raise IrreversibleMigration.new("Cannot auto-invert drop_table #{name}; define up/down instead of change.")
@@ -852,8 +1032,14 @@ module Saci
       # introspection and become a no-op when the column is present.
       # Extended types (`:uuid`, `:binary`, `:hstore`, …) are rendered by
       # `NativeTypes`; `default_sql:` carries a raw SQL default,
-      # `generated_as:`/`stored:` create a generated column.
-      def add_column(table : String | Symbol, name : String | Symbol, type : Symbol, null : Bool = true, default : Value = nil, values : Array(String)? = nil, precision : Int32? = nil, scale : Int32? = nil, if_not_exists : Bool = false, *, default_sql : String? = nil, subtype : Symbol? = nil, size : Int32? = nil, generated_as : String? = nil, stored : Bool = false) : Nil
+      # `generated_as:`/`stored:` create a generated column. `sql_type:`
+      # keeps a type Saci does not model verbatim
+      # (`add_column :sectors, :geom, sql_type: "geometry(Point,4674)"`).
+      def add_column(table : String | Symbol, name : String | Symbol, *, sql_type : String, null : Bool = true, default : Value = nil, if_not_exists : Bool = false, default_sql : String? = nil) : Nil
+        add_column(table, name, :custom, null, default, if_not_exists: if_not_exists, default_sql: default_sql, sql_type: sql_type)
+      end
+
+      def add_column(table : String | Symbol, name : String | Symbol, type : Symbol, null : Bool = true, default : Value = nil, values : Array(String)? = nil, precision : Int32? = nil, scale : Int32? = nil, if_not_exists : Bool = false, *, default_sql : String? = nil, subtype : Symbol? = nil, size : Int32? = nil, generated_as : String? = nil, stored : Bool = false, sql_type : String? = nil) : Nil
         ad = Record.adapter_of(@db)
         tbl, col = table.to_s, name.to_s
         if if_not_exists && Introspection.column_exists?(@db, tbl, col)
@@ -882,7 +1068,7 @@ module Saci
         end
         exists_sql = (if_not_exists && ad == :postgres) ? " IF NOT EXISTS" : ""
         column_sql = ColumnDef.new(col, type, null, default, false, values, precision, scale,
-          default_sql: default_sql, subtype: subtype, size: size, generated_as: generated_as, stored: stored)
+          default_sql: default_sql, subtype: subtype, size: size, generated_as: generated_as, stored: stored, sql_type: sql_type)
         strict = ad == :sqlite && Introspection.sqlite_strict?(@db, tbl)
         Record.exec_compat(@db, "ALTER TABLE #{Record.quote(tbl, ad)} ADD COLUMN#{exists_sql} #{column_sql.to_sql(ad, tbl, strict)}")
       end
@@ -924,19 +1110,42 @@ module Saci
       # (PostgreSQL) cannot run inside a transaction — combine it with
       # `disable_ddl_transaction!`. `where:` creates a partial index on
       # PostgreSQL/SQLite.
-      def add_index(table : String | Symbol, cols : String | Symbol | Array(String | Symbol), name : String? = nil, unique : Bool = false, if_not_exists : Bool = false, algorithm : Symbol? = nil, where : String? = nil) : Nil
+      #
+      # A string that is not a plain column name is an expression index
+      # (`add_index :schools, "lower(name)"`, every adapter). PostgreSQL
+      # also takes:
+      #
+      # ```
+      # add_index :sectors, :geom, using: :gist
+      # add_index :schools, :name, using: :gin, opclass: :gin_trgm_ops
+      # add_index :readings, [:sensor_id, :at], opclass: {at: :timestamptz_minmax_ops}, using: :brin
+      # add_index :orders, :customer_id, include: [:total, :status]
+      # add_index :items, :embedding, using: :ivfflat, opclass: :vector_cosine_ops, with: "lists = 100"
+      # ```
+      def add_index(table : String | Symbol, cols : String | Symbol | Array(String | Symbol), name : String? = nil, unique : Bool = false, if_not_exists : Bool = false, algorithm : Symbol? = nil, where : String? = nil, *, using : Symbol | String | Nil = nil, opclass = nil, include include_cols : Array(String | Symbol) | String | Symbol | Nil = nil, with with_params : String? = nil) : Nil
         ad = Record.adapter_of(@db)
         list = cols.is_a?(Array) ? cols.map(&.to_s) : [cols.to_s]
-        index_name = name || "index_#{table}_on_#{list.join("_and_")}"
-        if if_not_exists && Introspection.index_exists?(@db, table, list, name: index_name)
-          return
+        index_name = name || Migration.index_name(table, list)
+        if if_not_exists
+          by_columns = list.any? { |c| Migration.index_expression?(c) } ? nil : list
+          return if Introspection.index_exists?(@db, table, by_columns, name: index_name)
         end
         if @inverting
           drop_sql = Migration.drop_index_sql(ad, table, index_name, if_exists: true, algorithm: algorithm)
           @inverse_ops << -> { Record.exec_compat(@db, drop_sql); nil }
           return
         end
-        Record.exec_compat(@db, Migration.create_index_sql(ad, table, list, index_name, unique: unique, if_not_exists: if_not_exists, algorithm: algorithm, where: where))
+        Record.exec_compat(@db, Migration.create_index_sql(ad, table, list, index_name, unique: unique, if_not_exists: if_not_exists, algorithm: algorithm, where: where,
+          using: using, opclass: Migration.normalize_opclass(opclass, list), include: Migration.index_include_list(include_cols), with: with_params))
+      end
+
+      # `include:` option as a column list (nil when absent).
+      def self.index_include_list(cols : Array(String | Symbol) | String | Symbol | Nil) : Array(String)?
+        case cols
+        when Nil   then nil
+        when Array then cols.map(&.to_s)
+        else            [cols.to_s]
+        end
       end
 
       # Removes an index by name, or by column(s) using the conventional
@@ -977,12 +1186,13 @@ module Saci
         index_name = if n = name
                        n
                      elsif l = list
-                       "index_#{table}_on_#{l.join("_and_")}"
+                       Migration.index_name(table, l)
                      else
                        raise ArgumentError.new("remove_index #{table}: give an index name or column:/columns:")
                      end
         if if_exists
-          unless Introspection.index_exists?(@db, table, list, name: index_name)
+          by_columns = list.try { |l| l.any? { |c| Migration.index_expression?(c) } ? nil : l }
+          unless Introspection.index_exists?(@db, table, by_columns, name: index_name)
             return
           end
         end
@@ -1000,7 +1210,7 @@ module Saci
           unless idx
             raise ArgumentError.new("rename_index #{tbl}: index #{old_s.inspect} does not exist")
           end
-          Record.exec_compat(@db, Migration.create_index_sql(ad, tbl, idx.columns, new_s, unique: idx.unique))
+          Record.exec_compat(@db, Migration.create_index_sql(ad, tbl, idx.columns, new_s, unique: idx.unique, where: idx.where))
           Record.exec_compat(@db, Migration.drop_index_sql(ad, tbl, old_s, if_exists: true))
         else
           Record.exec_compat(@db, Migration.rename_index_sql(ad, tbl, old_s, new_s))
