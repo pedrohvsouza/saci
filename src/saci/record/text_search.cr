@@ -224,6 +224,9 @@ module Saci
       # Builds the search scope onto `scope` (powers `search_scope`).
       def self.apply(scope : Query(T), klass, options : Options, query : String, highlight = nil) : Query(T) forall T
         ad = Record.adapter_of(klass.connection)
+        unless ad.in?(:postgres, :sqlite)
+          raise ArgumentError.new("search_scope supports PostgreSQL (tsvector) and SQLite (FTS5); got #{ad}")
+        end
         highlight_cols = highlight_columns(highlight)
         against_cols = options.against.map(&.[0])
         highlight_cols.each do |c|
@@ -233,11 +236,10 @@ module Saci
         end
         words = terms(query)
         return scope.where("1 = 0") if words.empty?
-        case ad
-        when :postgres then apply_postgres(scope, klass, options, words, highlight_cols)
-        when :sqlite   then apply_sqlite(scope, klass, options, words, highlight_cols)
+        if ad == :postgres
+          apply_postgres(scope, klass, options, words, highlight_cols)
         else
-          raise ArgumentError.new("search_scope supports PostgreSQL (tsvector) and SQLite (FTS5); got #{ad}")
+          apply_sqlite(scope, klass, options, words, highlight_cols)
         end
       end
 
