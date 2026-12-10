@@ -787,7 +787,7 @@ module Saci
         precision = nil
         scale = nil
         case logical
-        when :bit, :bit_varying
+        when :bit, :bit_varying, :vector
           size = typmod.to_i32 if typmod > 0
         when :decimal
           if typmod >= 4

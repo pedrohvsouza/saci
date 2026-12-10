@@ -65,7 +65,7 @@ Application.new(router).listen(3000)
 | Area | What you get |
 |---|---|
 | HTTP | Router with resources, namespaces, constraints and optional segments; named route helpers; controllers with filters, `rescue_from`, `respond_to`; a configurable middleware stack (CORS, host authorization, trusted proxies, static files, gzip, `/up`, body limits) |
-| Data | `Saci::Record` ORM for SQLite, PostgreSQL and MySQL: associations, validations, callbacks, dirty tracking, exact decimals, enums, nested attributes, locking, bulk writes, migrations, introspection, schema snapshots, full-text search (PostgreSQL `tsvector`, SQLite FTS5) |
+| Data | `Saci::Record` ORM for SQLite, PostgreSQL and MySQL: associations, validations, callbacks, dirty tracking, exact decimals, enums, nested attributes, locking, bulk writes, migrations, introspection, schema snapshots, full-text search (PostgreSQL `tsvector`, SQLite FTS5), pgvector |
 | Views | ECR templates, layouts, partials, form builders, asset pipeline with fingerprinting, fragment caching, Turbo Frames/Streams, Turbo Drive, Stimulus, importmap, PWA assets |
 | Background | Jobs (`:async`, `:inline`, `:test`, durable `:db`) with retries, priorities, uniqueness, batches and continuations; recurring jobs (cron); dashboard |
 | Messaging | Mailers (SMTP, sendmail, SendGrid, Mailgun, Postmark, SES, DKIM, attachments, previews); inbound email (mailboxes, routing, ingress) |
@@ -834,6 +834,41 @@ end
 columns do not need a model declaration (`schema:check` does not report
 them), and schema dumps keep the generation expression and recreate the
 text search configurations it depends on.
+
+### Vector search (pgvector)
+
+```crystal
+class CreateReports < Record::Migration
+  def change
+    enable_extension :vector
+    create_table :reports do |t|
+      t.text :description
+      t.vector :embedding, dimensions: 1024
+      t.index :embedding, using: :hnsw, opclass: :cosine, with: "m = 16, ef_construction = 64"
+    end
+  end
+end
+
+class Report < ApplicationRecord
+  column embedding : Saci::Vector
+end
+
+report.embedding = Saci::Vector.new(floats)  # any numbers; stored as float4
+similar = Report.where(status: "open").nearest_neighbors(:embedding, query, k: 10, distance: :cosine)
+similar.first.try(&.neighbor_distance)        # Float64
+```
+
+`distance:` is `:cosine` (`<=>`), `:l2` (`<->`, the default),
+`:inner_product` (`<#>`; `neighbor_distance` is the inner product itself)
+or `:l1` (`<+>`). Rows with a NULL vector are skipped and `k:` limits
+the result. For `hnsw` and `ivfflat` indexes, `opclass:` takes the same
+distance names (`:cosine` renders `vector_cosine_ops`; also
+`vector_*_ops` verbatim), and `with:` the index parameters (`"lists =
+100"` for IVFFlat). `Saci::Vector` is registered with
+`Saci::Record.register_type`; on SQLite and MySQL `t.vector` is a `TEXT`
+column holding `[1,2,3]`, so models still round-trip vectors there, but
+`nearest_neighbors` needs PostgreSQL. `add_column :reports, :embedding,
+:vector, size: 1024` adds a column to an existing table.
 
 ## Databases
 
