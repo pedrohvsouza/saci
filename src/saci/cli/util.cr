@@ -1,3 +1,4 @@
+require "yaml"
 require "./progress"
 
 module Saci
@@ -115,6 +116,117 @@ module Saci
             io << "require \"" << src << "/" << dir << "/" << base << "\"\n" if File.exists?(File.join("src", dir, "#{base}.cr"))
           end
           present.each { |dir| io << "require \"" << src << "/" << dir << "/**\"\n" }
+        end
+      end
+
+      LOAD_PATHS_FILE = "config/application.yml"
+
+      # Directories under `src/` that load before the others (helper and
+      # service modules, then the conventional app dirs); the rest follow
+      # alphabetically.
+      LOAD_ORDER = ["helpers", "services", "models", "controllers", "channels", "jobs", "mailers"]
+
+      # App code every runner that boots the app loads (`saci runner`,
+      # `console`, `task`, `db:seed`, `db:seed:replant`, `initializers`).
+      # `load_paths` in config/application.yml lists directories and `.cr`
+      # files relative to the app root (globs allowed, e.g. `src/*`).
+      # Without it, every directory under `src/` that holds `.cr` files is
+      # loaded. The app's entry point (`src/<app>.cr`) is never included.
+      def self.load_paths(dir : String = Dir.current) : Array(String)
+        configured = configured_load_paths(dir)
+        entries = configured || default_load_paths(dir)
+        entry_point = File.join("src", "#{shard_name(dir)}.cr")
+        result = [] of String
+        entries.each do |entry|
+          expand_load_path(dir, entry, configured.nil?).each do |path|
+            around_entry_point(dir, path, entry_point).each do |item|
+              result << item unless result.includes?(item)
+            end
+          end
+        end
+        result
+      end
+
+      # A directory that holds the entry point (`src` itself, from `src` or
+      # `src/**`) is replaced by its contents minus the entry point.
+      private def self.around_entry_point(dir : String, path : String, entry_point : String) : Array(String)
+        return [] of String if path == entry_point
+        return [path] unless entry_point.starts_with?(path + "/") && Dir.exists?(File.join(dir, path))
+        full = File.join(dir, path)
+        children = Dir.children(full).reject(&.starts_with?("."))
+        dirs = children.select { |name| Dir.exists?(File.join(full, name)) }
+        files = (children - dirs).select(&.ends_with?(".cr")).sort
+        known = LOAD_ORDER.select { |name| dirs.includes?(name) }
+        ordered = (known + (dirs - known).sort).map { |name| File.join(path, name) } + files.map { |name| File.join(path, name) }
+        ordered.flat_map { |child| around_entry_point(dir, child, entry_point) }
+      end
+
+      def self.configured_load_paths(dir : String = Dir.current) : Array(String)?
+        path = File.join(dir, LOAD_PATHS_FILE)
+        return nil unless File.exists?(path)
+        data = YAML.parse(File.read(path))
+        value = data.as_h? ? data["load_paths"]? : nil
+        return nil if value.nil? || value.raw.nil?
+        list = value.as_a? || raise Error.new("#{LOAD_PATHS_FILE}: load_paths must be a list of paths.")
+        list.map do |item|
+          entry = item.as_s? || raise Error.new("#{LOAD_PATHS_FILE}: load_paths entries must be strings (got #{item.raw.inspect}).")
+          entry = entry.strip.rchop("/**").rchop("/").lchop("./")
+          raise Error.new("#{LOAD_PATHS_FILE}: load_paths entries must be relative to the app root (got #{entry.inspect}).") if entry.empty? || entry.starts_with?("/")
+          entry
+        end
+      rescue ex : YAML::ParseException
+        raise Error.new("#{LOAD_PATHS_FILE}: #{ex.message}")
+      end
+
+      def self.default_load_paths(dir : String = Dir.current) : Array(String)
+        src = File.join(dir, "src")
+        return [] of String unless Dir.exists?(src)
+        names = Dir.children(src).select { |name| !name.starts_with?(".") && Dir.exists?(File.join(src, name)) }
+        known = LOAD_ORDER.select { |name| names.includes?(name) }
+        (known + (names - known).sort).map { |name| "src/#{name}" }
+      end
+
+      private def self.expand_load_path(dir : String, entry : String, lenient : Bool) : Array(String)
+        unless entry.includes?('*')
+          full = File.join(dir, entry)
+          return [entry] if Dir.exists?(full) || (File.file?(full) && entry.ends_with?(".cr"))
+          return [entry + ".cr"] if File.file?(full + ".cr")
+          return [] of String if lenient
+          raise Error.new("#{LOAD_PATHS_FILE}: load path #{entry.inspect} is not a directory or .cr file.")
+        end
+        Dir.glob(File.join(dir, entry)).sort.compact_map do |match|
+          relative = match.lchop(dir.rstrip('/') + "/")
+          relative if Dir.exists?(match) || match.ends_with?(".cr")
+        end
+      end
+
+      # Requires for `load_paths` from a runner in `from_dir` (`tmp/`): base
+      # classes (`application_record`, ...) first, then each directory with
+      # `**` and each file, in order. Directories without `.cr` files (views,
+      # assets) are skipped.
+      def self.load_path_requires(dir : String = Dir.current, from_dir : String = "tmp") : String
+        paths = load_paths(dir)
+        from = File.expand_path(from_dir, dir)
+        target = ->(path : String) {
+          rel = relative_path(from, File.expand_path(path, dir))
+          rel.starts_with?(".") ? rel : "./#{rel}"
+        }
+        String.build do |io|
+          paths.each do |path|
+            next unless Dir.exists?(File.join(dir, path))
+            next unless base = APP_BASES[File.basename(path)]?
+            next unless File.exists?(File.join(dir, path, "#{base}.cr"))
+            io << "require \"" << target.call(File.join(path, base)) << "\"\n"
+          end
+          paths.each do |path|
+            full = File.join(dir, path)
+            if Dir.exists?(full)
+              next if Dir.glob(File.join(full, "**", "*.cr")).empty?
+              io << "require \"" << target.call(path) << "/**\"\n"
+            else
+              io << "require \"" << target.call(path.rchop(".cr")) << "\"\n"
+            end
+          end
         end
       end
 

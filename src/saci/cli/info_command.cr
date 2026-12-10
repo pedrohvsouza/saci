@@ -159,7 +159,7 @@ module Saci
           io << "require \"file_utils\"\n"
           io << Inspect::Runner.driver_require_line(name)
           io << "require \"../config/environments/*\"\n" if Dir.exists?("config/environments")
-          io << Util.app_requires("../src", ["models", "controllers", "channels", "jobs", "mailers"])
+          io << Util.load_path_requires
           io << "\nenv_name = ENV.fetch(\"APP_ENV\", \"development\")\n"
           io << Inspect::Runner.connect_app_line(Inspect::Runner.db_default(name))
           io << "Saci::I18n.reload!\n"

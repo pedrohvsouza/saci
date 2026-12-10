@@ -1,5 +1,6 @@
-require "mime"
 require "uri"
+require "../http_range"
+require "../mime_types"
 
 module Saci
   module Middleware
@@ -24,8 +25,12 @@ module Saci
     #   traversal/dotfile attempts return `404` directly and never touch disk
     #   outside the root.
     #
-    # Responses carry `ETag`, `Last-Modified`, `Cache-Control` (when configured)
-    # and answer `If-None-Match` / `If-Modified-Since` with `304 Not Modified`.
+    # Responses carry a strong `ETag`, `Last-Modified`, `Accept-Ranges` and
+    # `Cache-Control` (when configured), answer `If-None-Match` /
+    # `If-Modified-Since` with `304 Not Modified` and single byte ranges with
+    # `206 Partial Content` (see `Saci::HTTPRange`), so range readers such as
+    # PMTiles work against files in the public root. Content types come from
+    # `Saci::MimeTypes`.
     #
     # Unless `cache_control` is set explicitly, development and test send
     # `no-cache` (the browser revalidates every time, which the validators
@@ -33,6 +38,8 @@ module Saci
     # `public, max-age=3600`. Fingerprinted files (`app-<sha256>.css`, as
     # written by `saci assets:precompile`) never change, so they get
     # `digest_cache_control` (`public, max-age=31536000, immutable`).
+    # `digest_pattern` decides which file names count as fingerprinted (for
+    # tiles or data files named with a shorter hash, for instance).
     class Static
       include HTTP::Handler
       include Conditional
@@ -44,6 +51,7 @@ module Saci
         # For files whose name carries a SHA-256 digest; nil falls back to
         # `cache_control`.
         property digest_cache_control : String? = "public, max-age=31536000, immutable"
+        property digest_pattern : Regex = DIGEST_FILENAME
         property index_files : Array(String) = ["index.html"]
         # How long the root's existence and its top-level entries are
         # remembered. Requests whose first path segment is not one of those
@@ -164,12 +172,13 @@ module Saci
 
       private def serve(context : HTTP::Server::Context, file : Path, info : File::Info) : Nil
         response = context.response
-        etag = %(W/"#{info.modification_time.to_unix}-#{info.size}")
+        etag = HTTPRange.file_etag(info)
         last_modified = info.modification_time
 
         response.headers["ETag"] = etag
         response.headers["Last-Modified"] = HTTP.format_time(last_modified)
-        cache_control = Static.digested?(file) ? (settings.digest_cache_control || settings.cache_control) : settings.cache_control
+        digested = File.basename(file.to_s).matches?(settings.digest_pattern)
+        cache_control = digested ? (settings.digest_cache_control || settings.cache_control) : settings.cache_control
         if cache_control
           response.headers["Cache-Control"] = cache_control
         end
@@ -180,17 +189,11 @@ module Saci
           return
         end
 
-        response.status_code = 200
-        response.headers["Content-Type"] = MIME.from_filename(file.to_s, "application/octet-stream")
-        response.headers["Content-Length"] = info.size.to_s
+        response.headers["Content-Type"] = MimeTypes.from_filename(file)
         apply_custom_headers(response)
 
-        return if context.request.method == "HEAD"
-
         begin
-          File.open(file) do |io|
-            IO.copy(io, response)
-          end
+          HTTPRange.send_file(context.request, response, file, info.size, etag, last_modified)
         rescue File::Error
           # The file disappeared between stat and open. Fall back to a plain
           # 404; headers may already be committed, but the status is the useful

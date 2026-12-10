@@ -13,15 +13,20 @@ module Saci
     #
     # The middleware buffers the downstream body so it can decide based on the
     # final size and content type. It only compresses:
-    # * statuses `200..299` (not 204/304),
+    # * statuses `200..299` (not 204/304) except `206 Partial Content`,
     # * non-`HEAD` requests,
     # * bodies at least `min_size` bytes,
     # * compressible content types and `Accept-Encoding: gzip` (q=0 is honored),
-    # * responses that do not already carry `Content-Encoding`.
+    # * responses that do not already carry `Content-Encoding` or
+    #   `Content-Range`.
     #
     # `Content-Length` is rewritten to the compressed size and
-    # `Vary: Accept-Encoding` is added. This is intentionally not a streaming
-    # compressor; streaming/SSE responses should disable it.
+    # `Vary: Accept-Encoding` is added. A compressed body is a different
+    # representation, so a strong `ETag` becomes weak and `Accept-Ranges` is
+    # dropped (byte ranges only apply to the uncompressed file). This is
+    # intentionally not a streaming compressor: a response is buffered only
+    # when its headers, at the first write, still allow compression (so
+    # large binary files, ranges and event streams pass straight through).
     class Compression
       include HTTP::Handler
       include Conditional
@@ -37,6 +42,8 @@ module Saci
           "application/xml",
           "application/xhtml+xml",
           "image/svg+xml",
+          "application/geo+json",
+          "application/vnd.mapbox-vector-tile",
         ]
 
         def initialize
@@ -65,11 +72,12 @@ module Saci
       def call(context : HTTP::Server::Context) : Nil
         return call_next(context) unless enabled?
         return call_next(context) if context.request.method == "HEAD"
+        return call_next(context) unless accepts_gzip?(context.request)
 
         response = context.response
         original_output = response.output
-        buffer = IO::Memory.new
-        response.output = buffer
+        output = DeferredOutput.new(self, response, original_output)
+        response.output = output
 
         begin
           call_next(context)
@@ -77,15 +85,21 @@ module Saci
           response.output = original_output
         end
 
-        body = buffer.to_slice
-        if compressible?(context, body.size)
+        body = output.buffered
+        return unless body
+        if body.size >= settings.min_size && eligible?(response)
           compressed = IO::Memory.new
           Compress::Gzip::Writer.open(compressed, level: settings.level) do |gzip|
             gzip.write(body)
           end
           payload = compressed.to_slice
-          response.headers["Content-Encoding"] = "gzip"
-          response.headers["Content-Length"] = payload.size.to_s
+          headers = response.headers
+          headers["Content-Encoding"] = "gzip"
+          headers["Content-Length"] = payload.size.to_s
+          headers.delete("Accept-Ranges")
+          if (etag = headers["ETag"]?) && etag.starts_with?('"')
+            headers["ETag"] = "W/#{etag}"
+          end
           Middleware.vary(response, "Accept-Encoding")
           original_output.write(payload)
         else
@@ -93,18 +107,74 @@ module Saci
         end
       end
 
-      private def compressible?(context : HTTP::Server::Context, size : Int32) : Bool
-        response = context.response
+      # Header-only part of the decision (status, encoding, range, type and
+      # a declared `Content-Length` below `min_size`).
+      def eligible?(response : HTTP::Server::Response) : Bool
         return false unless response.status_code.in?(200..299)
-        return false if size < settings.min_size
-        return false if response.headers.has_key?("Content-Encoding")
-        return false unless accepts_gzip?(context.request)
-        content_type = response.headers["Content-Type"]?
+        return false if response.status_code == 206
+        headers = response.headers
+        return false if headers.has_key?("Content-Encoding") || headers.has_key?("Content-Range")
+        if declared = headers["Content-Length"]?.try(&.to_i64?)
+          return false if declared < settings.min_size
+        end
+        content_type = headers["Content-Type"]?
         return false unless content_type
         content_type = content_type.downcase
         return false if content_type.starts_with?("text/event-stream")
         settings.content_types.any? do |candidate|
           candidate == "*" || content_type.starts_with?(candidate)
+        end
+      end
+
+      # Response output that decides at the first write whether the body
+      # may be compressed: if so it buffers, otherwise it writes through.
+      class DeferredOutput < IO
+        @buffer : IO::Memory? = nil
+        @decided = false
+        @closed = false
+
+        def initialize(@middleware : Compression, @response : HTTP::Server::Response, @inner : IO)
+        end
+
+        # The buffered body, or nil when it was written through.
+        def buffered : Bytes?
+          decide
+          @buffer.try(&.to_slice)
+        end
+
+        def read(slice : Bytes) : Int32
+          raise IO::Error.new("response body is write-only")
+        end
+
+        def write(slice : Bytes) : Nil
+          return if slice.empty?
+          decide
+          if buffer = @buffer
+            buffer.write(slice)
+          else
+            @inner.write(slice)
+          end
+        end
+
+        def flush : Nil
+          @inner.flush if @decided && @buffer.nil?
+        end
+
+        def closed? : Bool
+          @closed
+        end
+
+        def close : Nil
+          return if @closed
+          decide
+          @closed = true
+          @inner.close unless @buffer
+        end
+
+        private def decide : Nil
+          return if @decided
+          @decided = true
+          @buffer = IO::Memory.new if @middleware.eligible?(@response)
         end
       end
 
