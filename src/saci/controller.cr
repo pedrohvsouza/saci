@@ -948,3 +948,4 @@ module Saci
 end
 
 require "./controller_extras"
+require "./controller_tenant"

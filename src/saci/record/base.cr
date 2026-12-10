@@ -1407,6 +1407,7 @@ module Saci
         pk = self.class.__saci_primary_key
         pk_val = __saci_get_attr(pk)
         raise RecordNotSaved.new("Cannot update #{self.class} without primary key") if pk_val.nil?
+        __saci_tenant_check_update!(pairs)
         conn = self.class.connection
         ad = Record.adapter_of(conn)
         sets = pairs.map { |(n, _)| "#{Record.quote(n, ad)} = ?" }.join(", ")
@@ -3271,7 +3272,7 @@ module Saci
             target = Saci::Record.quote({{k}}.table_name, ad)
             target_pk = Saci::Record.quote({{k}}.primary_key_name, ad)
             base_fk = Saci::Record.quote({{fk_str}}, ad)
-            "INNER JOIN " + target + " ON " + target + "." + target_pk + " = " + base + "." + base_fk
+            "INNER JOIN " + target + " ON " + target + "." + target_pk + " = " + base + "." + base_fk + {{k}}.__saci_tenant_join(target, ad)
           else
             previous_def
           end
@@ -3372,7 +3373,7 @@ module Saci
               target = Saci::Record.quote({{k}}.table_name, ad)
               fkq = Saci::Record.quote({{poly_fk}}, ad)
               typeq = Saci::Record.quote({{poly_type}}, ad)
-              "INNER JOIN " + target + " ON " + target + "." + fkq + " = " + base + "." + base_pk + " AND " + target + "." + typeq + " = '" + self.name.gsub("'", "''") + "'"
+              "INNER JOIN " + target + " ON " + target + "." + fkq + " = " + base + "." + base_pk + " AND " + target + "." + typeq + " = '" + self.name.gsub("'", "''") + "'" + {{k}}.__saci_tenant_join(target, ad)
             else
               previous_def
             end
@@ -3813,7 +3814,7 @@ module Saci
               {% else %}
                 fkq = Saci::Record.quote(Saci::Record::Inflector.underscore(self.name.split("::").last) + "_id", ad)
               {% end %}
-              "INNER JOIN " + target + " ON " + target + "." + fkq + " = " + base + "." + base_pk
+              "INNER JOIN " + target + " ON " + target + "." + fkq + " = " + base + "." + base_pk + {{k}}.__saci_tenant_join(target, ad)
             else
               previous_def
             end
@@ -4110,10 +4111,10 @@ module Saci
               target_pk = Saci::Record.quote({{k}}.primary_key_name, ad)
               src_meta = {{k}}.__saci_assoc_meta({{src}})
               second = if src_meta && src_meta.kind == :belongs_to
-                "INNER JOIN " + target + " ON " + target + "." + target_pk + " = " + through_tbl + "." + Saci::Record.quote(src_meta.foreign_key.not_nil!, ad)
+                "INNER JOIN " + target + " ON " + target + "." + target_pk + " = " + through_tbl + "." + Saci::Record.quote(src_meta.foreign_key.not_nil!, ad) + {{k}}.__saci_tenant_join(target, ad)
               else
                 %target_fk = src_meta.try(&.foreign_key) || "#{ {{through_s}} }_id"
-                "INNER JOIN " + target + " ON " + target + "." + Saci::Record.quote(%target_fk, ad) + " = " + through_tbl + "." + through_pk
+                "INNER JOIN " + target + " ON " + target + "." + Saci::Record.quote(%target_fk, ad) + " = " + through_tbl + "." + through_pk + {{k}}.__saci_tenant_join(target, ad)
               end
               first + " " + second
             else
@@ -4340,7 +4341,7 @@ module Saci
             {% else %}
               fkq = Saci::Record.quote(Saci::Record::Inflector.underscore(self.name.split("::").last) + "_id", ad)
             {% end %}
-            "INNER JOIN " + target + " ON " + target + "." + fkq + " = " + base + "." + base_pk
+            "INNER JOIN " + target + " ON " + target + "." + fkq + " = " + base + "." + base_pk + {{k}}.__saci_tenant_join(target, ad)
           else
             previous_def
           end

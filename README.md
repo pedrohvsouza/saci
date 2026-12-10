@@ -766,6 +766,70 @@ Serializer `attributes` that expose a custom value directly need the type
 to define `to_json(JSON::Builder)`; `record.as_json`/`to_json` use the
 converter.
 
+### Tenant scoping
+
+`acts_as_tenant` scopes a model to `Saci::Tenant.current` (Rails
+`acts_as_tenant`). The column can hold any key type: integer, string or
+UUID.
+
+```crystal
+class School < ApplicationRecord
+  column id : Int64, primary: true
+  column municipality_code : String
+  belongs_to :municipality, foreign_key: :municipality_code
+  acts_as_tenant :municipality_code
+end
+
+Saci::Tenant.with_tenant("3556206") do
+  School.count                     # WHERE "schools"."municipality_code" = '3556206'
+  School.create!(name: "Centro")   # municipality_code filled in
+  Network.joins(:schools).count    # the JOIN is scoped too
+end
+
+School.count                                  # raises Saci::Tenant::NoTenantSet
+Saci::Tenant.without_tenant { School.count }  # every tenant (ETL, admin, seeds)
+Saci::Tenant.with_tenant(municipality) { }    # a record stands for its primary key
+```
+
+- Every query on the model gets the tenant condition when it runs: `all`,
+  `where`, `find`, aggregates, `update_all`, `delete_all`, association
+  readers, `includes` and symbol `joins` / `left_joins`. `unscoped`,
+  `unscope(:where)`, `or` and `invert_where` keep it. Only
+  `without_tenant` removes it.
+- New records take the column from the current tenant. A value for another
+  tenant fails validation. A `belongs_to` whose foreign key is the tenant
+  column must point to an existing row.
+- Changing the column of a saved record (`save`, `update_columns`,
+  `update_all`) raises `Saci::Tenant::TenantImmutable`; `update_all` may
+  move rows inside `without_tenant`.
+- `insert_all` / `upsert_all` fill the column, raise
+  `Saci::Tenant::TenantMismatch` for rows of another tenant, and an upsert
+  never updates a conflicting row that belongs to another tenant.
+- Uniqueness validations are checked within the tenant.
+- Raw SQL is never scoped: `find_by_sql`, `select_all` and friends,
+  `joins("...")` strings and `copy_from`. Add the condition yourself.
+
+The tenant lives on the current fiber. Concurrent requests and jobs cannot
+see each other's tenant, and a fiber started with `spawn` starts without
+one. Controllers set it per request, and the router clears it when the
+request ends:
+
+```crystal
+class ApplicationController < Saci::Controller
+  set_current_tenant_by { request.headers["X-Municipality"]? }  # runs before other filters
+end
+
+class ReportsController < ApplicationController
+  def show
+    set_current_tenant(params["city"])   # or set it in an action
+    render json: {tenant: current_tenant}
+  end
+end
+```
+
+Jobs enqueued inside a tenant run inside the same tenant on every adapter.
+The `:test` adapter records it in `Saci::Job.enqueued_jobs[i][:tenant]`.
+
 ## Databases
 
 ```crystal

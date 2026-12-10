@@ -62,6 +62,7 @@ module Saci
           end
         end
 
+        __saci_tenant_fill_rows(normalized)
         conn = connection
         ad = Record.adapter_of(conn)
         pk = __saci_primary_key
@@ -138,12 +139,22 @@ module Saci
           # Plain INSERT: conflicts raise.
         when :upsert
           updates = __saci_bulk_update_columns(columns, target)
+          tenant = __saci_tenant_column
+          tenant = nil unless tenant && columns.includes?(tenant)
           if ad == :mysql
             if updates.empty?
               pkq = Record.quote(__saci_primary_key, ad)
               suffix = " ON DUPLICATE KEY UPDATE #{pkq} = #{pkq}"
             else
-              parts = updates.map { |c| "#{Record.quote(c, ad)} = VALUES(#{Record.quote(c, ad)})" }
+              parts = updates.map do |c|
+                qc = Record.quote(c, ad)
+                if tenant
+                  qt = Record.quote(tenant, ad)
+                  "#{qc} = IF(#{qt} = VALUES(#{qt}), VALUES(#{qc}), #{qc})"
+                else
+                  "#{qc} = VALUES(#{qc})"
+                end
+              end
               suffix = " ON DUPLICATE KEY UPDATE #{parts.join(", ")}"
             end
           else
@@ -151,7 +162,8 @@ module Saci
               suffix = target_sql(ad, target, " DO NOTHING", false)
             else
               sets = updates.map { |c| "#{Record.quote(c, ad)} = excluded.#{Record.quote(c, ad)}" }
-              suffix = target_sql(ad, target, " DO UPDATE SET #{sets.join(", ")}", false)
+              guard = tenant ? " WHERE #{table}.#{Record.quote(tenant, ad)} = excluded.#{Record.quote(tenant, ad)}" : ""
+              suffix = target_sql(ad, target, " DO UPDATE SET #{sets.join(", ")}#{guard}", false)
             end
           end
         else
@@ -199,7 +211,7 @@ module Saci
       # conflict target and `created_at` (Rails preserves creation time).
       private def self.__saci_bulk_update_columns(columns : Array(String), target : Array(String)) : Array(String)
         columns.reject do |c|
-          c == __saci_primary_key || c == "created_at" || target.includes?(c)
+          c == __saci_primary_key || c == "created_at" || c == __saci_tenant_column || target.includes?(c)
         end
       end
 

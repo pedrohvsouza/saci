@@ -258,7 +258,7 @@ module Saci
           target = Saci::Record.quote({{k}}.table_name, ad)
           target_pk = Saci::Record.quote({{k}}.primary_key_name, ad)
           "INNER JOIN " + join + " ON " + join + "." + fk + " = " + base + "." + base_pk +
-            " INNER JOIN " + target + " ON " + target + "." + target_pk + " = " + join + "." + afk
+            " INNER JOIN " + target + " ON " + target + "." + target_pk + " = " + join + "." + afk + {{k}}.__saci_tenant_join(target, ad)
         else
           previous_def
         end
