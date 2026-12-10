@@ -3,9 +3,10 @@ require "file_utils"
 require "../src/saci"
 require "../src/saci/cli/util"
 require "../src/saci/cli/assets_command"
+require "./support/spec_tmp"
 
 private def assets_tmp(label : String) : String
-  dir = File.join("/tmp/opencode", "saci-assets-#{label}-#{Random::Secure.hex(4)}")
+  dir = File.join(SPEC_TMP, "saci-assets-#{label}-#{Random::Secure.hex(4)}")
   Dir.mkdir_p(dir)
   dir
 end

@@ -8,9 +8,10 @@ require "../src/saci/stimulus"
 require "../src/saci/pwa"
 require "../src/saci/frontend"
 require "../src/saci/cli/importmap_command"
+require "./support/spec_tmp"
 
 def frontend_tmp_dir(name : String, & : String ->) : Nil
-  dir = File.join("/tmp/opencode", "saci-frontend-#{name}-#{Random.rand(1_000_000)}")
+  dir = File.join(SPEC_TMP, "saci-frontend-#{name}-#{Random.rand(1_000_000)}")
   Dir.mkdir_p(dir)
   begin
     yield dir

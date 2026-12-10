@@ -1,8 +1,9 @@
 require "spec"
 require "file_utils"
 require "../src/saci"
+require "./support/spec_tmp"
 
-JOBS_DB_PATH = "/tmp/opencode/saci_jobs_db_test.db"
+JOBS_DB_PATH = "#{SPEC_TMP}/saci_jobs_db_test.db"
 
 class DbProbeJob < Saci::Job::Base
   queue_as :probes

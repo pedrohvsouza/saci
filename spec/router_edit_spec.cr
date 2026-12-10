@@ -2,9 +2,10 @@ require "spec"
 require "file_utils"
 require "../src/saci/cli/util"
 require "../src/saci/cli/router_edit"
+require "./support/spec_tmp"
 
 private def with_router_dir(name : String = "router_demo", & : String ->) : Nil
-  dir = File.join("/tmp/opencode", "saci-router-edit-#{Random.rand(1_000_000)}")
+  dir = File.join(SPEC_TMP, "saci-router-edit-#{Random.rand(1_000_000)}")
   begin
     Dir.mkdir_p(File.join(dir, "src"))
     File.write(File.join(dir, "shard.yml"), "name: #{name}\n")

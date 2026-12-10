@@ -3,6 +3,7 @@ require "http/client"
 require "base64"
 require "file_utils"
 require "../src/saci"
+require "./support/spec_tmp"
 
 class SpecExtrasBoomError < Exception
 end
@@ -816,7 +817,7 @@ describe "controller extras (integration)" do
   end
 
   it "reads http_basic_authenticate_with credentials: from encrypted credentials" do
-    dir = "/tmp/opencode/saci-basic-creds-#{Random.rand(1_000_000)}"
+    dir = "#{SPEC_TMP}/saci-basic-creds-#{Random.rand(1_000_000)}"
     Dir.mkdir_p(dir)
     old_file = Saci::Credentials.file_path
     old_key = Saci::Credentials.key_path

@@ -3,9 +3,10 @@ require "file_utils"
 require "../src/saci"
 require "../src/saci/cli/util"
 require "../src/saci/cli/watch"
+require "./support/spec_tmp"
 
 def with_watch_dir(& : String ->) : Nil
-  dir = File.join("/tmp/opencode", "saci-watch-#{Random.rand(1_000_000)}")
+  dir = File.join(SPEC_TMP, "saci-watch-#{Random.rand(1_000_000)}")
   begin
     Dir.mkdir_p(File.join(dir, "src"))
     Dir.mkdir_p(File.join(dir, "db"))

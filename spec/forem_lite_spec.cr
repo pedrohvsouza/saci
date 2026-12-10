@@ -1,10 +1,11 @@
 require "spec"
 require "file_utils"
 require "../examples/forem_lite_domain"
+require "./support/spec_tmp"
 
-LITE_SPEC_DB           = "/tmp/opencode/forem_lite_spec.db"
-LITE_SPEC_ANALYTICS_DB = "/tmp/opencode/forem_lite_spec_analytics.db"
-LITE_SPEC_STORAGE      = "/tmp/opencode/forem_lite_spec_storage"
+LITE_SPEC_DB           = "#{SPEC_TMP}/forem_lite_spec.db"
+LITE_SPEC_ANALYTICS_DB = "#{SPEC_TMP}/forem_lite_spec_analytics.db"
+LITE_SPEC_STORAGE      = "#{SPEC_TMP}/forem_lite_spec_storage"
 
 # Cookie-jar HTTP driver (Crystal's client keeps no cookies itself).
 class LiteClient
@@ -430,7 +431,7 @@ describe "forem-lite validation app" do
     tampered[1] = tail[0...-2] + (tail[-2..] == "AA" ? "BB" : "AA")
     expect_raises(Exception) { Saci::MessageEncryptor.decrypt_and_verify(key, tampered.join("--")) }
 
-    dir = "/tmp/opencode/forem_lite_creds"
+    dir = "#{SPEC_TMP}/forem_lite_creds"
     Dir.mkdir_p(dir)
     key_path = File.join(dir, "master.key")
     file_path = File.join(dir, "credentials.yml.enc")

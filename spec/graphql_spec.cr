@@ -4,8 +4,9 @@ require "file"
 require "uri"
 require "../src/saci"
 require "../src/saci/graphql"
+require "./support/spec_tmp"
 
-GRAPHQL_DB_PATH = "/tmp/opencode/saci_graphql_spec.db"
+GRAPHQL_DB_PATH = "#{SPEC_TMP}/saci_graphql_spec.db"
 
 class GqlUser < Saci::Record::Base
   column id : Int64, primary: true

@@ -1,6 +1,7 @@
 require "spec"
 require "file_utils"
 require "../src/saci"
+require "./support/spec_tmp"
 
 class MailersUserMailer < Saci::Mailer::Base
   default_from "noreply@example.com"
@@ -80,7 +81,7 @@ describe Saci::Mailer do
   end
 
   it "writes .eml files with the file adapter" do
-    dir = "/tmp/opencode/saci-mails-#{Random.rand(1_000_000)}"
+    dir = "#{SPEC_TMP}/saci-mails-#{Random.rand(1_000_000)}"
     begin
       Saci::Mailer.file_path = dir
       Saci::Mailer.delivery_adapter = :file

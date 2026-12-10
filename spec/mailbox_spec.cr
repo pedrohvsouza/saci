@@ -4,6 +4,7 @@ require "file_utils"
 require "base64"
 require "../src/saci"
 require "../src/saci/mailbox"
+require "./support/spec_tmp"
 
 include Saci::Mailbox::TestHelpers
 
@@ -271,7 +272,7 @@ aGVsbG8=
 --outer--
 EMAIL
 
-MAILBOX_DB_PATH = "/tmp/opencode/saci_mailbox_spec.db"
+MAILBOX_DB_PATH = "#{SPEC_TMP}/saci_mailbox_spec.db"
 
 describe Saci::Mailbox do
   before_all do

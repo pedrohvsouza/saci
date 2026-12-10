@@ -1,6 +1,7 @@
 require "spec"
 require "file"
 require "../src/saci"
+require "./support/spec_tmp"
 
 class CreateOrmUsers < Saci::Record::Migration
   def change
@@ -565,7 +566,7 @@ class OrmMembership < Saci::Record::Base
   validates :orm_user_id, uniqueness: [:team_id]
 end
 
-DB_PATH = "/tmp/opencode/saci_record_test.db"
+DB_PATH = "#{SPEC_TMP}/saci_record_test.db"
 
 def record_db : DB::Database
   Saci::Record::Base.connection.as(DB::Database)

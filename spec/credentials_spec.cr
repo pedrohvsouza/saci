@@ -3,8 +3,9 @@ require "file_utils"
 require "../src/saci"
 require "../src/saci/cli/util"
 require "../src/saci/cli/credentials_command"
+require "./support/spec_tmp"
 
-CRED_TMP = "/tmp/opencode/saci-creds"
+CRED_TMP = "#{SPEC_TMP}/saci-creds"
 
 def with_cred_env(& : ->) : Nil
   FileUtils.rm_rf(CRED_TMP)

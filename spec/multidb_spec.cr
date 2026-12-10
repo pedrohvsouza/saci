@@ -1,9 +1,10 @@
 require "spec"
 require "file_utils"
 require "../src/saci"
+require "./support/spec_tmp"
 
-MULTI_PRIMARY   = "/tmp/opencode/saci_multi_primary.db"
-MULTI_ANALYTICS = "/tmp/opencode/saci_multi_analytics.db"
+MULTI_PRIMARY   = "#{SPEC_TMP}/saci_multi_primary.db"
+MULTI_ANALYTICS = "#{SPEC_TMP}/saci_multi_analytics.db"
 
 class MultiUser < Saci::Record::Base
   column id : Int64, primary: true

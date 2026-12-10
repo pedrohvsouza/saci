@@ -2,9 +2,10 @@ require "spec"
 require "file_utils"
 require "../src/saci/cli/util"
 require "../src/saci/cli/views_check_command"
+require "./support/spec_tmp"
 
 private def with_views_dir(& : String ->) : Nil
-  root = File.join("/tmp/opencode", "saci-views-check-#{Random.rand(1_000_000)}")
+  root = File.join(SPEC_TMP, "saci-views-check-#{Random.rand(1_000_000)}")
   dir = File.join(root, "src", "views")
   begin
     Dir.mkdir_p(File.join(dir, "posts"))
@@ -228,7 +229,7 @@ describe Saci::CLI::ViewsCheck do
     end
 
     expect_raises(Saci::CLI::Error, /No views directory/) do
-      Saci::CLI::ViewsCheck.run(["/tmp/opencode/saci-views-check-missing"], IO::Memory.new)
+      Saci::CLI::ViewsCheck.run(["#{SPEC_TMP}/saci-views-check-missing"], IO::Memory.new)
     end
   end
 end

@@ -1,5 +1,6 @@
 require "spec"
 require "../src/saci"
+require "./support/spec_tmp"
 
 class ConcSlowJob < Saci::Job::Base
   limits_concurrency to: 1, key: "conc-slow"
@@ -73,7 +74,7 @@ class ConcDefaultKeyJob < Saci::Job::Base
   end
 end
 
-CONC_LIMIT_DB_PATH = "/tmp/opencode/saci_conc_test.db"
+CONC_LIMIT_DB_PATH = "#{SPEC_TMP}/saci_conc_test.db"
 
 describe "Job concurrency limits" do
   before_all do

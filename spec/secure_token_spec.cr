@@ -1,7 +1,8 @@
 require "spec"
 require "../src/saci"
+require "./support/spec_tmp"
 
-TOKEN_DB_PATH = "/tmp/opencode/saci_secure_token_test.db"
+TOKEN_DB_PATH = "#{SPEC_TMP}/saci_secure_token_test.db"
 
 class TokenUser < Saci::Record::Base
   column id : Int64, primary: true

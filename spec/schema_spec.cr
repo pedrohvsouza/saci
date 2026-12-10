@@ -11,6 +11,7 @@ require "../src/saci/cli/credentials_command"
 require "../src/saci/cli/schema_command"
 require "../src/saci/cli/schema_check_command"
 require "../src/saci/cli"
+require "./support/spec_tmp"
 
 {% if env("PG_URL") %}
   require "pg"
@@ -48,7 +49,7 @@ class SchemaCreateGadgets < Saci::Record::Migration
   end
 end
 
-SCHEMA_SQLITE_PATH = "/tmp/opencode/saci_schema_test.db"
+SCHEMA_SQLITE_PATH = "#{SPEC_TMP}/saci_schema_test.db"
 
 class SchemaCreateFtsDocs < Saci::Record::Migration
   def change
@@ -284,7 +285,7 @@ describe "Saci::CLI::Schema" do
   end
 
   it "extracts the DATABASE_URL default from db/migrate.cr" do
-    dir = File.join("/tmp/opencode", "saci-schema-cli-#{Random.rand(1_000_000)}")
+    dir = File.join(SPEC_TMP, "saci-schema-cli-#{Random.rand(1_000_000)}")
     begin
       Dir.mkdir_p(File.join(dir, "db"))
       File.write(File.join(dir, "shard.yml"), "name: demo\n")
@@ -361,7 +362,7 @@ describe "Saci::CLI::Schema" do
   end
 
   it "loads db/<name>_schema.cr only when it exists" do
-    dir = File.join("/tmp/opencode", "saci-schema-load-#{Random.rand(1_000_000)}")
+    dir = File.join(SPEC_TMP, "saci-schema-load-#{Random.rand(1_000_000)}")
     begin
       Dir.mkdir_p(File.join(dir, "db"))
       File.write(File.join(dir, "shard.yml"), "name: demo\n")

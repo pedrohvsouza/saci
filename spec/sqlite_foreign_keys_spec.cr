@@ -1,7 +1,8 @@
 require "spec"
 require "../src/saci"
+require "./support/spec_tmp"
 
-SQLITE_FK_DIR = "/tmp/opencode"
+SQLITE_FK_DIR = SPEC_TMP
 
 class SqliteFkCreateNodes < Saci::Record::Migration
   def change

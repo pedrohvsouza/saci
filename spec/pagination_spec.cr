@@ -1,6 +1,7 @@
 require "spec"
 require "file"
 require "../src/saci"
+require "./support/spec_tmp"
 
 class CreatePaginationItems < Saci::Record::Migration
   def change
@@ -21,7 +22,7 @@ class PaginateItem < Saci::Record::Base
   timestamps
 end
 
-PAGINATION_DB_PATH = "/tmp/opencode/saci_pagination_test.db"
+PAGINATION_DB_PATH = "#{SPEC_TMP}/saci_pagination_test.db"
 
 def seed_paginate_items(n : Int32, published : Bool = true) : Nil
   n.times do |i|
@@ -200,7 +201,7 @@ describe "Saci::Pagination.paginate_nav" do
     page = Saci::Pagination::Page(PaginateItem).new([] of PaginateItem, 250_i64, 10_i32, 5_i32, 25_i32, 6, 4)
     Saci::Pagination.paginate_nav(page, "/items").should contain("« Prev")
 
-    dir = "/tmp/opencode/saci-pagination-i18n-#{Random.rand(1_000_000)}"
+    dir = "#{SPEC_TMP}/saci-pagination-i18n-#{Random.rand(1_000_000)}"
     Dir.mkdir_p(dir)
     path = File.join(dir, "pt-BR.yml")
     File.write(path, <<-YAML)

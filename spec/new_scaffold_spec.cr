@@ -5,9 +5,10 @@ require "../src/saci"
 require "../src/saci/cli/util"
 require "../src/saci/cli/generate_command"
 require "../src/saci/cli/new_command"
+require "./support/spec_tmp"
 
 private def with_new_app(name : String, db : String = "sqlite", & : String ->) : Nil
-  dir = File.join("/tmp/opencode", "saci-new-#{name}-#{Random.rand(1_000_000)}")
+  dir = File.join(SPEC_TMP, "saci-new-#{name}-#{Random.rand(1_000_000)}")
   begin
     Saci::CLI::New.create(name, dir: dir, skip_shards: true, skip_git: true, db: db)
     yield dir

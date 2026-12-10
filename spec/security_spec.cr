@@ -1,8 +1,9 @@
 require "spec"
 require "http/client"
 require "../src/saci"
+require "./support/spec_tmp"
 
-SEC_DB_PATH = "/tmp/opencode/saci_security_test.db"
+SEC_DB_PATH = "#{SPEC_TMP}/saci_security_test.db"
 
 class SecUser < Saci::Record::Base
   column id : Int64, primary: true

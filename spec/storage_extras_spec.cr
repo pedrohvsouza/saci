@@ -3,10 +3,11 @@ require "file_utils"
 require "json"
 require "uri"
 require "../src/saci"
+require "./support/spec_tmp"
 
-STORAGE_EXTRAS_TMP    = "/tmp/opencode/saci-storage-extras"
-STORAGE_EXTRAS_BACKUP = "/tmp/opencode/saci-storage-extras-backup"
-STORAGE_EXTRAS_DB     = "/tmp/opencode/saci_storage_extras_test.db"
+STORAGE_EXTRAS_TMP    = "#{SPEC_TMP}/saci-storage-extras"
+STORAGE_EXTRAS_BACKUP = "#{SPEC_TMP}/saci-storage-extras-backup"
+STORAGE_EXTRAS_DB     = "#{SPEC_TMP}/saci_storage_extras_test.db"
 
 class CreateStorageExtras < Saci::Record::Migration
   def change

@@ -1,9 +1,10 @@
 require "spec"
 require "file"
 require "../src/saci"
+require "./support/spec_tmp"
 
 def with_mx_db(& : DB::Database -> T) : T forall T
-  path = File.join("/tmp/opencode", "saci_mx_#{Random.rand(1_000_000_000)}.db")
+  path = File.join(SPEC_TMP, "saci_mx_#{Random.rand(1_000_000_000)}.db")
   File.delete(path) if File.exists?(path)
   db = DB.open("sqlite3://#{path}")
   begin

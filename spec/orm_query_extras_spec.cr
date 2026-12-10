@@ -4,8 +4,9 @@ require "../src/saci"
 require "../src/saci/record/bulk"
 require "../src/saci/record/finders"
 require "../src/saci/record/dialect"
+require "./support/spec_tmp"
 
-QX_DB_PATH = "/tmp/opencode/saci_orm_query_extras.db"
+QX_DB_PATH = "#{SPEC_TMP}/saci_orm_query_extras.db"
 
 def extras_db : DB::Database
   Saci::Record::Base.connection.as(DB::Database)

@@ -1,6 +1,7 @@
 require "spec"
 require "http/client"
 require "../src/saci"
+require "./support/spec_tmp"
 
 class ExtrasSecurityController < Saci::Controller
   protect_from_forgery
@@ -346,7 +347,7 @@ describe "session stores" do
   end
 
   it "stores sessions in a SQLite-backed saci_sessions table and GCs expired rows" do
-    db_path = "/tmp/opencode/saci_sessions_spec.db"
+    db_path = "#{SPEC_TMP}/saci_sessions_spec.db"
     File.delete(db_path) if File.exists?(db_path)
     db = DB.open("sqlite3://#{db_path}")
     begin
