@@ -31,6 +31,7 @@ def job_dashboard_router : Saci::Router
     r.get "/saci/jobs/dead", Saci::Job::DashboardController, :dead
     r.post "/saci/jobs/dead/:id/retry", Saci::Job::DashboardController, :retry_dead
     r.post "/saci/jobs/dead/:id/drop", Saci::Job::DashboardController, :drop_dead
+    r.get "/saci/jobs/recurring", Saci::Job::DashboardController, :recurring
   end
 end
 
@@ -214,6 +215,38 @@ describe Saci::Job::Dashboard do
       dead.body.should contain(":db")
       retry_resp = app.post("/saci/jobs/dead/1/retry")
       (retry_resp.status_code == 302 || retry_resp.status_code == 404).should be_true
+    end
+  end
+
+  it "lists recurring tasks and their run log with any queue adapter" do
+    Saci::Job.queue_adapter = :async
+    Saci::Recurring.reset!
+    Saci::Job.on_error { |_, _| }
+    begin
+      Saci::TestSession.serve(job_dashboard_router) do |app|
+        app.get("/saci/jobs").body.should_not contain("Recurring tasks")
+      end
+      ok = Saci::Recurring.daily("03:00 America/Sao_Paulo", "etl:schools") { }
+      bad = Saci::Recurring.every(1.hour, "etl:<fiscal>") { raise "upstream 503" }
+      ok.next_due = bad.next_due = Time.utc - 1.second
+      Saci::Recurring.run_due.should eq(2)
+      Saci::TestSession.serve(job_dashboard_router) do |app|
+        index = app.get("/saci/jobs").body
+        index.should contain("Recurring tasks")
+        index.should contain("0 3 * * * (America/Sao_Paulo)")
+        index.should contain("etl:&lt;fiscal&gt;")
+        index.should contain("succeeded")
+        index.should contain("failed")
+        log = app.get("/saci/jobs/recurring?name=etl%3A%3Cfiscal%3E")
+        log.status_code.should eq(200)
+        log.body.should contain("upstream 503")
+        log.body.should_not contain("etl:schools")
+        app.get("/saci/jobs/recurring").body.should contain("etl:schools")
+        Saci::Job::Dashboard.enabled = false
+        app.get("/saci/jobs/recurring").status_code.should eq(404)
+      end
+    ensure
+      Saci::Recurring.reset!
     end
   end
 end

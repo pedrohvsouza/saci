@@ -1130,10 +1130,35 @@ WelcomeJob.set(wait: 5.minutes, queue: :low).perform_later({email: "a@b.c"})
 - Recurring jobs:
   `Recurring.cron("*/5 * * * *", "refresh") { RefreshJob.perform_later({}) }`
   and `Recurring.every(1.hour, "cleanup") { ... }`, then
-  `Recurring.start`. Missed ticks collapse into a single run.
+  `Recurring.start`. Missed ticks collapse into a single run. Each cron
+  entry has a time zone (`time_zone: "America/Sao_Paulo"`, a sixth field
+  as in `"0 3 * * * America/Sao_Paulo"`, or `Recurring.time_zone`;
+  `Recurring.daily("03:00 America/Sao_Paulo", "etl") { ... }` is short for
+  the same). Across DST changes a skipped time runs shifted by the gap
+  and a repeated time runs once.
+- `Recurring.configure(store: :db)` keeps schedule state and a run log
+  in the database (`saci_recurring_tasks`, `saci_recurring_runs`, created
+  on first use). Every replica can run `Recurring.start`: each slot is
+  claimed with one conditional `UPDATE`, so it runs once, and a restart
+  neither repeats a finished slot nor skips one that came due while the
+  app was down. `Recurring.runs("etl")` and `Recurring.last_run("etl")`
+  return start, end, status and error; runs older than `run_retention:`
+  (30 days by default) are pruned by the scheduler. Without a database
+  the default `:memory` store keeps the old single-process behaviour and
+  a bounded in-memory log.
+
+```crystal
+Saci::Recurring.configure(store: :db, run_retention: 90.days)
+Saci::Recurring.daily("03:00 America/Sao_Paulo", "etl:census") { CensusImportJob.perform_later({}) }
+Saci::Recurring.start
+Saci::Recurring.last_run("etl:census").try(&.finished_at) # when the source was last refreshed
+```
+
 - Dashboard: mount `Job::DashboardController` to see pending and
-  dead jobs (`:db` or `:redis`), with retry and drop actions. It is disabled in production by
-  default.
+  dead jobs (`:db` or `:redis`), with retry and drop actions, plus the
+  recurring tasks (last run, status, next due) and their run log at
+  `/saci/jobs/recurring` (`:recurring` action). It is disabled in
+  production by default.
 
 ## Mailers
 
