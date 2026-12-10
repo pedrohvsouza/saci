@@ -65,7 +65,7 @@ Application.new(router).listen(3000)
 | Area | What you get |
 |---|---|
 | HTTP | Router with resources, namespaces, constraints and optional segments; named route helpers; controllers with filters, `rescue_from`, `respond_to`; a configurable middleware stack (CORS, host authorization, trusted proxies, static files, gzip, `/up`, body limits) |
-| Data | `Saci::Record` ORM for SQLite, PostgreSQL and MySQL: associations, validations, callbacks, dirty tracking, exact decimals, enums, nested attributes, locking, bulk writes, migrations, introspection, schema snapshots, SQLite FTS5 |
+| Data | `Saci::Record` ORM for SQLite, PostgreSQL and MySQL: associations, validations, callbacks, dirty tracking, exact decimals, enums, nested attributes, locking, bulk writes, migrations, introspection, schema snapshots, SQLite FTS5; optional PostGIS module (`saci/geo`) |
 | Views | ECR templates, layouts, partials, form builders, asset pipeline with fingerprinting, fragment caching, Turbo Frames/Streams, Turbo Drive, Stimulus, importmap, PWA assets |
 | Background | Jobs (`:async`, `:inline`, `:test`, durable `:db`) with retries, priorities, uniqueness, batches and continuations; recurring jobs (cron); dashboard |
 | Messaging | Mailers (SMTP, sendmail, SendGrid, Mailgun, Postmark, SES, DKIM, attachments, previews); inbound email (mailboxes, routing, ingress) |
@@ -171,7 +171,7 @@ mailers, channels, migrations, specs and routes use the short names.
 ## CLI
 
 ```sh
-saci new NAME [--db=sqlite|postgres|mysql] [--devcontainer] [--saci-path PATH] [--skip-git] [--skip-shards]
+saci new NAME [--db=sqlite|postgres|mysql] [--geo] [--devcontainer] [--saci-path PATH] [--skip-git] [--skip-shards]
 saci generate KIND NAME [fields...] [--pretend] [--force]
 saci destroy KIND NAME
 saci serve [--port 3000] [--host] [--watch] [--mt [--workers N]] [-- crystal flags]
@@ -1500,6 +1500,39 @@ send_csv rows, filename: "users.csv"
 
 XLSX is written as a ZIP package using the stdlib DEFLATE implementation.
 PDFs use the standard Helvetica fonts. CSV follows RFC 4180.
+
+## Maps and PostGIS
+
+PostGIS support is an optional module, not part of `require "saci"`:
+
+```crystal
+require "pg"
+require "saci"
+require "saci/geo"
+
+create_table :sectors do |t|
+  t.geometry :geom, type: :multi_polygon, srid: 4674
+  t.index :geom, using: :gist
+end
+
+class Sector < ApplicationRecord
+  column id : Int64, primary: true
+  column geom : Saci::Geo::Geometry
+end
+
+Sector.intersects(:geom, Saci::Geo::BBox.new(-47.1, -23.0, -46.9, -22.8, 4674))
+School.dwithin(:location, point, 500).nearest(:location, point, 5)
+render_mvt Sector.to_mvt(z, x, y, columns: [:code])
+render_geojson Sector.where(city_id: id)
+```
+
+It adds `t.geometry` / `t.geography` (dumped and reloaded exactly),
+geometry values with WKB/EWKB, WKT and GeoJSON codecs, the
+`Saci::Geo::Geometry` column type, `within` / `intersects` / `in_bbox` /
+`dwithin` / `nearest` query helpers, `ST_AsMVT` vector tiles and the
+`render_mvt` / `render_geojson` controller helpers. `saci new myapp
+--db=postgres --geo` sets an app up with it. See
+[docs/geo.md](docs/geo.md).
 
 ## Localization and time zones
 

@@ -273,5 +273,6 @@ type behind `Saci::`.
 - `delegated_type`, composite primary keys,
   async queries, `strict_loading`,
   `store_accessor` and `normalizes`.
-- GIS / PostGIS types.
+- GIS types in core. PostGIS columns, spatial queries and vector tiles
+  are the optional `saci/geo` module ([docs/geo.md](docs/geo.md)).
 - A bundled HTTP/2 proxy in place of Thruster.
