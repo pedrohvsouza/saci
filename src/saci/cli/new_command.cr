@@ -23,19 +23,20 @@ module Saci
       end
 
       def self.run(args : Array(String)) : Int32
-        name = args.find { |a| !a.starts_with?("-") } || raise Error.new("Usage: saci new APP_NAME [--db=sqlite|postgres|mysql] [--saci-path PATH] [--skip-shards] [--skip-git] [--devcontainer]")
+        name = args.find { |a| !a.starts_with?("-") } || raise Error.new("Usage: saci new APP_NAME [--db=sqlite|postgres|mysql] [--geo] [--saci-path PATH] [--skip-shards] [--skip-git] [--devcontainer]")
         Util.check_app_name!(name)
         opts = parse_opts(args)
-        create(name, saci_path: opts[:saci_path], skip_shards: opts[:skip_shards], skip_git: opts[:skip_git], db: opts[:db], devcontainer: opts[:devcontainer])
+        create(name, saci_path: opts[:saci_path], skip_shards: opts[:skip_shards], skip_git: opts[:skip_git], db: opts[:db], devcontainer: opts[:devcontainer], geo: opts[:geo])
         0
       end
 
-      def self.parse_opts(args : Array(String)) : NamedTuple(saci_path: String?, skip_shards: Bool, skip_git: Bool, db: String, devcontainer: Bool)
+      def self.parse_opts(args : Array(String)) : NamedTuple(saci_path: String?, skip_shards: Bool, skip_git: Bool, db: String, devcontainer: Bool, geo: Bool)
         saci_path = nil
         skip_shards = false
         skip_git = false
         db = "sqlite"
         devcontainer = false
+        geo = false
         i = 0
         while i < args.size
           a = args[i]
@@ -43,6 +44,7 @@ module Saci
           when "--skip-shards"  then skip_shards = true
           when "--skip-git"     then skip_git = true
           when "--devcontainer" then devcontainer = true
+          when "--geo"          then geo = true
           when .starts_with?("--saci-path=")
             saci_path = a.split("=", 2)[1]
           when "--saci-path"
@@ -56,7 +58,7 @@ module Saci
           end
           i += 1
         end
-        {saci_path: saci_path, skip_shards: skip_shards, skip_git: skip_git, db: db, devcontainer: devcontainer}
+        {saci_path: saci_path, skip_shards: skip_shards, skip_git: skip_git, db: db, devcontainer: devcontainer, geo: geo}
       end
 
       # Normalizes `--db` values (accepts common aliases, fails fast).
@@ -69,9 +71,10 @@ module Saci
         end
       end
 
-      def self.create(name : String, dir : String = name, saci_path : String? = nil, skip_shards : Bool = false, skip_git : Bool = false, db : String = "sqlite", devcontainer : Bool = false) : Nil
+      def self.create(name : String, dir : String = name, saci_path : String? = nil, skip_shards : Bool = false, skip_git : Bool = false, db : String = "sqlite", devcontainer : Bool = false, geo : Bool = false) : Nil
         Util.check_app_name!(name)
         db = normalize_db(db)
+        raise Error.new("--geo needs --db=postgres (PostGIS is a PostgreSQL extension).") if geo && db != "postgres"
         raise Error.new("Directory #{dir} already exists and is not empty.") if Dir.exists?(dir) && !Dir.empty?(dir)
         Dir.mkdir_p(dir)
 
@@ -79,8 +82,8 @@ module Saci
         write(File.join(dir, "shard.yml"), shard_yml(name, saci_path, db))
         write(File.join(dir, ".gitignore"), gitignore)
         write(File.join(dir, ".tool-versions"), "crystal #{Crystal::VERSION}\n")
-        write(File.join(dir, "README.md"), readme(name, devcontainer, local_saci))
-        write(File.join(dir, "src", "#{name}.cr"), entrypoint(name, db))
+        write(File.join(dir, "README.md"), readme(name, devcontainer, local_saci, geo))
+        write(File.join(dir, "src", "#{name}.cr"), entrypoint(name, db, geo))
         write(File.join(dir, "src", "controllers", "application_controller.cr"), application_controller)
         write(File.join(dir, "src", "controllers", "home_controller.cr"), home_controller)
         write(File.join(dir, "src", "controllers", "health_controller.cr"), health_controller)
@@ -91,8 +94,14 @@ module Saci
         write(File.join(dir, "src", "views", "home", "index.ecr"), home_view)
         write(File.join(dir, "src", "models", "application_record.cr"), application_record)
         write(File.join(dir, "src", "assets", "application.css"), application_css)
-        write(File.join(dir, "db", "migrations.cr"), Generate.manifest_source([] of String, [] of String))
-        write(File.join(dir, "db", "migrate.cr"), migrate_runner(name, db))
+        if geo
+          file = "db/migrate/#{Util.timestamp_version}_enable_postgis.cr"
+          write(File.join(dir, file), enable_postgis_migration)
+          write(File.join(dir, "db", "migrations.cr"), Generate.manifest_source([file], ["EnablePostgis"]))
+        else
+          write(File.join(dir, "db", "migrations.cr"), Generate.manifest_source([] of String, [] of String))
+        end
+        write(File.join(dir, "db", "migrate.cr"), migrate_runner(name, db, geo))
         write(File.join(dir, "db", "seed.cr"), seed_file)
         Dir.mkdir_p(File.join(dir, "config"))
         Dir.cd(dir) do
@@ -126,10 +135,10 @@ module Saci
         write(File.join(dir, "config", "server.yml"), server_yml)
         write(File.join(dir, "config", "server.cr"), server_cr)
         write(File.join(dir, "config", "ci.cr"), ci_config(name))
-        write(File.join(dir, "config", "deploy.yml"), deploy_yml(name, db))
+        write(File.join(dir, "config", "deploy.yml"), deploy_yml(name, db, geo))
         write(File.join(dir, ".kamal", "secrets"), kamal_secrets(db))
         write(File.join(dir, "script", "doctor.cr"), doctor_script(name))
-        write(File.join(dir, "spec", "spec_helper.cr"), spec_helper(name, db))
+        write(File.join(dir, "spec", "spec_helper.cr"), spec_helper(name, db, geo))
         write(File.join(dir, "spec", "app_spec.cr"), app_spec(name))
         write(File.join(dir, "spec", "controllers", ".gitkeep"), "")
         write(File.join(dir, "spec", "models", ".gitkeep"), "")
@@ -314,8 +323,9 @@ module Saci
         IGNORE
       end
 
-      def self.readme(name : String, devcontainer : Bool = false, local_saci : Bool = false) : String
+      def self.readme(name : String, devcontainer : Bool = false, local_saci : Bool = false, geo : Bool = false) : String
         app = Util.class_name(name)
+        geo_note = geo ? "\n" + geo_readme_section + "\n" : ""
         container_note = if devcontainer
                            <<-MD
 
@@ -472,7 +482,7 @@ module Saci
           Kamal secrets template.
         - `Dockerfile`, `.dockerignore`, `.github/workflows/ci.yml` — deployment
           and CI defaults. `.tool-versions` pins the Crystal version.
-        #{container_note}
+        #{container_note}#{geo_note}
         ## Docker
 
         ```sh
@@ -520,6 +530,62 @@ module Saci
         end
       end
 
+      # `require "saci/geo"` line for apps generated with `--geo`.
+      def self.geo_require(geo : Bool) : String
+        geo ? "require \"saci/geo\"\n" : ""
+      end
+
+      def self.enable_postgis_migration : String
+        <<-CRYSTAL
+        class EnablePostgis < Saci::Record::Migration
+          def change
+            enable_extension :postgis
+          end
+        end
+        CRYSTAL
+      end
+
+      def self.geo_readme_section : String
+        <<-MD
+
+        ## Maps and PostGIS
+
+        This app was generated with `--geo`: it requires `saci/geo` (next to
+        `saci`) and its first migration runs `enable_extension :postgis`, so
+        the database server needs PostGIS installed (for example the
+        `postgis/postgis` Docker image, which `config/deploy.yml` uses).
+
+        ```crystal
+        # db/migrate/..._create_sectors.cr
+        create_table :sectors do |t|
+          t.string :name
+          t.geometry :geom, type: :multi_polygon, srid: 4674
+          t.index :geom, using: :gist
+        end
+
+        # src/models/sector.cr
+        class Sector < ApplicationRecord
+          column id : Int64, primary: true
+          column name : String
+          column geom : Saci::Geo::Geometry
+        end
+
+        Sector.intersects(:geom, Saci::Geo::BBox.new(-47.1, -23.0, -46.9, -22.8, 4674))
+        Sector.nearest(:geom, Saci::Geo::Point.new(-46.99, -22.97, srid: 4674), 5)
+
+        # A vector tile endpoint: r.get "/tiles/:z/:x/:y", TilesController, :show
+        def show
+          tile = Saci::Geo::Tile.parse?(params["z"]?, params["x"]?, params["y"]?)
+          return head(:not_found) unless tile
+          render_mvt Sector.to_mvt(tile.z, tile.x, tile.y, columns: [:name])
+        end
+        ```
+
+        `render_geojson Sector.all` answers `application/geo+json`. See the
+        Saci geo guide (`docs/geo.md` in the framework) for every helper.
+        MD
+      end
+
       def self.db_driver_require(db : String) : String
         case normalize_db(db)
         when "postgres" then "require \"pg\"\n"
@@ -532,7 +598,7 @@ module Saci
       # `config.ru` (Saci is not Rack) and no generated `Rakefile` (tasks are
       # `saci db:migrate`, `saci db:seed`, ...). Keep the comment so new
       # contributors do not hunt for either.
-      def self.entrypoint(name : String, db : String = "sqlite") : String
+      def self.entrypoint(name : String, db : String = "sqlite", geo : Bool = false) : String
         ndb = normalize_db(db)
         url_default = db_url_default(name, ndb, "\#{env_name}")
         driver = db_driver_require(ndb)
@@ -540,7 +606,7 @@ module Saci
         # Boot file for #{Util.class_name(name)}. There is no config.ru:
         # Saci is a Crystal framework, not a Rack app.
         #{driver}require "saci"
-        require "file_utils"
+        #{geo_require(geo)}require "file_utils"
         # Globs so every env file and initializer (including files added
         # later) loads without editing this boot file.
         require "../config/environments/*"
@@ -773,7 +839,7 @@ module Saci
       # Standalone runner: loads models + migrations WITHOUT booting the
       # web server (the app entrypoint calls `listen`, so it must NOT be
       # required here).
-      def self.migrate_runner(name : String, db : String = "sqlite") : String
+      def self.migrate_runner(name : String, db : String = "sqlite", geo : Bool = false) : String
         ndb = normalize_db(db)
         url_default = db_url_default(name, ndb, "\#{env_name}")
         driver = db_driver_require(ndb)
@@ -784,7 +850,7 @@ module Saci
         # Without it only primary, or the one given with --database.)
         # (Do not edit by hand — `saci generate migration` keeps db/migrations.cr in sync.)
         #{driver}require "saci"
-        require "file_utils"
+        #{geo_require(geo)}require "file_utils"
         require "../src/models/application_record"
         require "../src/models/**"
         require "./migrations"
@@ -880,14 +946,14 @@ module Saci
         CRYSTAL
       end
 
-      def self.spec_helper(name : String, db : String = "sqlite") : String
+      def self.spec_helper(name : String, db : String = "sqlite", geo : Bool = false) : String
         ndb = normalize_db(db)
         url_default = db_url_default(name, ndb, "test")
         driver = db_driver_require(ndb)
         <<-CRYSTAL
         require "spec"
         #{driver}require "saci"
-        require "file_utils"
+        #{geo_require(geo)}require "file_utils"
         # Select the test environment before the env files load: each one
         # guards on `Saci.env`, and test settings (quiet logs, no request
         # lines, bcrypt cost) must win under `crystal spec`.
@@ -1476,7 +1542,7 @@ module Saci
         CRYSTAL
       end
 
-      def self.deploy_yml(name : String, db : String = "sqlite") : String
+      def self.deploy_yml(name : String, db : String = "sqlite", geo : Bool = false) : String
         ndb = normalize_db(db)
         lines = [
           "# config/deploy.yml — Kamal 2 deployment (G165).",
@@ -1552,7 +1618,7 @@ module Saci
             "",
             "accessories:",
             "  db:",
-            "    image: postgres:16",
+            "    image: #{geo ? "postgis/postgis:16-3.4" : "postgres:16"}",
             "    host: 192.168.0.1",
             "    port: \"127.0.0.1:5432:5432\"",
             "    env:",
