@@ -72,7 +72,7 @@ module Saci
       def call(context : HTTP::Server::Context) : Nil
         return call_next(context) unless enabled?
         return call_next(context) if context.request.method == "HEAD"
-        return call_next(context) unless accepts_gzip?(context.request)
+        return call_next(context) unless Compression.accepts_gzip?(context.request)
 
         response = context.response
         original_output = response.output
@@ -178,7 +178,8 @@ module Saci
         end
       end
 
-      private def accepts_gzip?(request : HTTP::Request) : Bool
+      # True when the request's `Accept-Encoding` allows gzip (q=0 refuses).
+      def self.accepts_gzip?(request : HTTP::Request) : Bool
         header = request.headers["Accept-Encoding"]?
         return false unless header
         header.split(',').any? do |entry|

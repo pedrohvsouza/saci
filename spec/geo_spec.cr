@@ -216,6 +216,38 @@ class GeoSqliteCreate < Saci::Record::Migration
   end
 end
 
+class GeoTilesController < Saci::Controller
+  def tile
+    render_mvt Saci::Geo::Point.new(1, 2).to_ewkb
+  end
+
+  def pregzipped
+    render_mvt Saci::Geo.gzip("tile-bytes".to_slice), max_age: 10.minutes, public: false
+  end
+
+  def empty
+    render_mvt Bytes.empty
+  end
+
+  def places
+    render_geojson Saci::Record.connected_to(GEO_SQLITE_DB) { GeoSqlitePlace.all.to_a }, geometry: :geom, except: [:pin]
+  end
+
+  def point
+    render_geojson Saci::Geo::Point.new(1, 2), status: :created
+  end
+end
+
+def geo_router : Saci::Router
+  Saci::Router.new.draw do |r|
+    r.get "/tiles/tile", GeoTilesController, :tile
+    r.get "/tiles/pregzipped", GeoTilesController, :pregzipped
+    r.get "/tiles/empty", GeoTilesController, :empty
+    r.get "/places", GeoTilesController, :places
+    r.get "/point", GeoTilesController, :point
+  end
+end
+
 private def geo_sqlite_db : DB::Database
   path = File.join(Dir.tempdir, "geo_spec_#{Random::Secure.hex(4)}.db")
   db = Saci::Record.establish_connection(GEO_SQLITE_DB, "sqlite3://#{path}")
@@ -334,6 +366,71 @@ describe "Saci::Geo model columns on SQLite" do
   end
 end
 
+describe "Saci::Geo controller helpers" do
+  it "sends vector tiles gzipped when accepted, with cache headers and ETag" do
+    raw = Saci::Geo::Point.new(1, 2).to_ewkb
+    Saci::TestSession.serve(geo_router) do |app|
+      zipped = app.get("/tiles/tile", HTTP::Headers{"Accept-Encoding" => "gzip"})
+      zipped.status_code.should eq(200)
+      zipped.headers["Content-Type"].should eq("application/vnd.mapbox-vector-tile")
+      zipped.headers["Content-Encoding"].should eq("gzip")
+      zipped.headers["Cache-Control"].should eq("public, max-age=3600")
+      zipped.headers["Vary"].should contain("Accept-Encoding")
+      Saci::Geo.gunzip(zipped.body.to_slice).should eq(raw)
+      etag = zipped.headers["ETag"]
+      etag.should start_with("W/")
+
+      plain = app.get("/tiles/tile", HTTP::Headers{"Accept-Encoding" => "identity"})
+      plain.headers["Content-Encoding"]?.should be_nil
+      plain.body.to_slice.should eq(raw)
+      plain.headers["ETag"].should eq(etag)
+
+      app.get("/tiles/tile", HTTP::Headers{"Accept-Encoding" => "gzip", "If-None-Match" => etag}).status_code.should eq(304)
+
+      inflated = app.get("/tiles/pregzipped", HTTP::Headers{"Accept-Encoding" => "identity"})
+      inflated.body.should eq("tile-bytes")
+      inflated.headers["Cache-Control"].should eq("private, max-age=600")
+      passthrough = app.get("/tiles/pregzipped", HTTP::Headers{"Accept-Encoding" => "gzip;q=1"})
+      passthrough.headers["Content-Encoding"].should eq("gzip")
+      Saci::Geo.gunzip(passthrough.body.to_slice).should eq("tile-bytes".to_slice)
+
+      empty = app.get("/tiles/empty", HTTP::Headers{"Accept-Encoding" => "gzip"})
+      empty.status_code.should eq(204)
+      empty.headers["Content-Encoding"]?.should be_nil
+    end
+  end
+
+  it "renders GeoJSON from geometries and records" do
+    db = geo_sqlite_db
+    begin
+      Saci::Record.connected_to(GEO_SQLITE_DB) do
+        GeoSqlitePlace.create!(name: "A", geom: Saci::Geo::MultiPolygon.new([[square(0.0, 0.0, 1.0)]], srid: 4674))
+        GeoSqlitePlace.create!(name: "B")
+      end
+      Saci::TestSession.serve(geo_router) do |app|
+        point = app.get("/point")
+        point.status_code.should eq(201)
+        point.headers["Content-Type"].should eq("application/geo+json")
+        point.body.should eq(%({"type":"Point","coordinates":[1,2]}))
+
+        response = app.get("/places")
+        response.headers["Content-Type"].should eq("application/geo+json")
+        doc = JSON.parse(response.body)
+        doc["type"].as_s.should eq("FeatureCollection")
+        features = doc["features"].as_a
+        features.size.should eq(2)
+        features[0]["id"].as_i.should eq(1)
+        features[0]["properties"].as_h.keys.should eq(["name"])
+        features[0]["geometry"]["type"].as_s.should eq("MultiPolygon")
+        features[1]["geometry"].raw.should be_nil
+      end
+    ensure
+      db.close
+      Saci::Record.remove_connection(GEO_SQLITE_DB)
+    end
+  end
+end
+
 {% if env("PG_URL") %}
   GEO_PG_DB = "geo_pg_spec"
 
@@ -370,6 +467,14 @@ end
       end
       add_geography_column :geo_places, :area, type: :polygon, srid: 4326, z: true
       add_index :geo_places, :location, using: :gist
+    end
+  end
+
+  class GeoPgTilesController < Saci::Controller
+    def show
+      tile = Saci::Geo::Tile.parse?(params["z"]?, params["x"]?, params["y"]?)
+      return head(:not_found) unless tile
+      render_mvt GeoPgSector.to_mvt(tile.z, tile.x, tile.y, columns: [:name]), max_age: 1.day
     end
   end
 
@@ -505,7 +610,7 @@ end
       end
     end
 
-    it "builds vector tiles for a scope" do
+    it "builds vector tiles for a scope and serves them" do
       url = ENV["PG_URL"]
       db = Saci::Record.establish_connection(GEO_PG_DB, url)
       begin
@@ -531,6 +636,17 @@ end
           GeoPgSector.none.to_mvt(tile.z, tile.x, tile.y).should be_empty
           wide = Saci::Geo::Tile.containing(-46.995, -22.995, 9)
           GeoPgSector.to_mvt(wide.z, wide.x, wide.y, columns: [:id]).should_not be_empty
+        end
+
+        router = Saci::Router.new.draw { |r| r.get "/tiles/:z/:x/:y", GeoPgTilesController, :show }
+        Saci::TestSession.serve(router) do |app|
+          response = app.get("/tiles/#{tile.z}/#{tile.x}/#{tile.y}.mvt", HTTP::Headers{"Accept-Encoding" => "gzip"})
+          response.status_code.should eq(200)
+          response.headers["Content-Type"].should eq("application/vnd.mapbox-vector-tile")
+          response.headers["Cache-Control"].should eq("public, max-age=86400")
+          String.new(Saci::Geo.gunzip(response.body.to_slice)).should contain("Ortizes")
+          app.get("/tiles/#{tile.z}/0/0.mvt").status_code.should eq(204)
+          app.get("/tiles/3/9/0.mvt").status_code.should eq(404)
         end
       ensure
         geo_pg_reset(db)
