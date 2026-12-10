@@ -108,7 +108,7 @@ module Saci
       end
 
       def self.data_source_exists?(db : DB::Database | DB::Connection, name : String | Symbol) : Bool
-        table_exists?(db, name) || view_exists?(db, name)
+        table_exists?(db, name) || view_exists?(db, name) || materialized_view_exists?(db, name)
       end
 
       # True when `table` is a SQLite `STRICT` table (`PRAGMA table_list`,

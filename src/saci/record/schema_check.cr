@@ -78,11 +78,13 @@ module Saci
     # * model column missing from the DB table.
     #
     # Comparison is adapter-agnostic (table/column NAMES only — types are
-    # intentionally ignored). Column-less models (e.g. `ApplicationRecord`
-    # intermediates) are skipped: they own no table by design. Framework
-    # models are only checked once their table exists, and `saci_*` tables
-    # without a model belong to framework features, so neither shows up as
-    # drift in an app that never enabled the feature.
+    # intentionally ignored). A model backed by a view or a materialized
+    # view is compared against the view's columns. Column-less models
+    # (e.g. `ApplicationRecord` intermediates) are skipped: they own no
+    # table by design. Framework models are only checked once their table
+    # exists, and `saci_*` tables without a model belong to framework
+    # features, so neither shows up as drift in an app that never enabled
+    # the feature.
     #
     # Only the models living in the checked database are compared (their
     # `connects_to` name, `"primary"` without one), so a multi-database app
@@ -112,6 +114,9 @@ module Saci
       end
       by_table.each do |t, m|
         db_cols = db_tables[t]?
+        if db_cols.nil? && Introspection.data_source_exists?(db, t)
+          db_cols = Introspection.relation_column_names(db, t)
+        end
         if db_cols.nil?
           next if framework_model?(m)
           warnings << "Model #{m.name} (table #{t.inspect}) has no matching table in the database (missing migration?)"

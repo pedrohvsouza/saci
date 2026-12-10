@@ -123,6 +123,7 @@ module Saci
         ad = Record.adapter_of(db)
         # Views may depend on tables that are about to be recreated; drop
         # them first so loading is repeatable even when views exist.
+        drop_materialized_views(db, materialized_views(db))
         drop_views(db, views(db))
         tables.each do |t|
           strict = t.strict && ad == :sqlite
@@ -313,6 +314,7 @@ module Saci
           io << "Saci::Record::Schema.load(db, SCHEMA_TABLES)\n"
           emit_virtual_tables(io, "SCHEMA_VIRTUAL_TABLES", "db", primary_vtables)
           io << "Saci::Record::Schema.load_views(db, SCHEMA_VIEWS)\n" unless primary_views.empty?
+          emit_materialized_views(io, "SCHEMA_MATERIALIZED_VIEWS", "db", materialized_views(db))
           rest.each do |o, other_tables, _, other_views, other_vtables|
             const = "SCHEMA_TABLES_" + o.name.upcase.gsub(/[^A-Z0-9_]/, "_")
             views_const = "SCHEMA_VIEWS_" + o.name.upcase.gsub(/[^A-Z0-9_]/, "_")
@@ -332,6 +334,7 @@ module Saci
             io << "Saci::Record::Schema.load(" << db_expr << ", " << const << ")\n"
             emit_virtual_tables(io, "SCHEMA_VIRTUAL_TABLES_" + o.name.upcase.gsub(/[^A-Z0-9_]/, "_"), db_expr, other_vtables)
             io << "Saci::Record::Schema.load_views(" << db_expr << ", " << views_const << ")\n" unless other_views.empty?
+            emit_materialized_views(io, "SCHEMA_MATERIALIZED_VIEWS_" + o.name.upcase.gsub(/[^A-Z0-9_]/, "_"), db_expr, materialized_views(o.db))
           end
         end
       end

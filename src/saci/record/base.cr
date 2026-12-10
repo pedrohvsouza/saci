@@ -1037,6 +1037,7 @@ module Saci
       end
 
       def save : Bool
+        __saci_check_writable!
         return false unless valid?
         __saci_persist_record
       end
@@ -1073,6 +1074,7 @@ module Saci
       # that never yields, halts the save: nothing is written and the
       # method returns false.
       private def __saci_persist_record : Bool
+        __saci_check_writable!
         @__saci_halted = false
         was_new = new_record?
         written = false
@@ -1286,6 +1288,7 @@ module Saci
 
       private def __saci_touch(keys : Array(String)) : Bool
         return false if new_record?
+        __saci_check_writable!
         # G238: `Saci::Record.no_touching { ... }` suppresses timestamp bumps.
         return true if Saci::Record.no_touching?
         now = Time.utc
@@ -1307,6 +1310,7 @@ module Saci
       # Pairs carry native values (encoded per adapter for SQL only, so
       # in-memory attributes keep their declared types).
       private def __saci_update_pairs(pairs : Array(Tuple(String, Value))) : Bool
+        __saci_check_writable!
         pk = self.class.__saci_primary_key
         pk_val = __saci_get_attr(pk)
         raise RecordNotSaved.new("Cannot update #{self.class} without primary key") if pk_val.nil?
@@ -1327,6 +1331,7 @@ module Saci
       end
 
       def destroy : Bool
+        __saci_check_writable!
         return false if new_record? || destroyed?
         pk = self.class.__saci_primary_key
         pk_val = __saci_get_attr(pk)

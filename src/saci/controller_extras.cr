@@ -692,6 +692,35 @@ module Saci
         Saci::Controller.register_rescue_response({{exc.stringify}}, {{status}})
       {% end %}
     end
+
+    # Default per-statement time limit for this controller's actions
+    # (`only:`/`except:` narrow it to some actions; a later declaration in
+    # a subclass wraps inside it). Each action runs in
+    # `Saci::Record.with_statement_timeout` (inside a transaction on that
+    # database), so a runaway query raises `Saci::Record::StatementTimeout`
+    # instead of pinning a connection. `database:` picks a named database
+    # (the current one by default). Skipped on adapters without statement
+    # timeouts (SQLite), so development on SQLite keeps working.
+    #
+    # ```
+    # class MapTilesController < ApplicationController
+    #   statement_timeout 2.seconds, only: [:show]
+    #
+    #   rescue_from Saci::Record::StatementTimeout do
+    #     render json: {error: "busy"}, status: :service_unavailable
+    #   end
+    # end
+    # ```
+    macro statement_timeout(timeout, only = nil, except = nil, database = nil)
+      around_action only: {{only}}, except: {{except}} do |__saci_action|
+        %db = {% if database %}Saci::Record.database({{database}}.to_s){% else %}Saci::Record.connection{% end %}
+        if Saci::Record.statement_timeout_supported?(%db)
+          Saci::Record.with_statement_timeout({{timeout}}, %db) { __saci_action.call }
+        else
+          __saci_action.call
+        end
+      end
+    end
   end
 end
 
@@ -701,3 +730,4 @@ Saci::Controller.register_rescue_response("Saci::ParameterMissing", 400)
 Saci::Controller.register_rescue_response("Saci::Controller::UnsafeRedirectError", 500)
 Saci::Controller.register_rescue_response("Saci::Controller::UnknownFormat", 406)
 Saci::Controller.register_rescue_response("Saci::RoutingError", 404)
+Saci::Controller.register_rescue_response("Saci::Record::StatementTimeout", 503)

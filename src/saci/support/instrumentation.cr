@@ -146,5 +146,18 @@ module Saci
         }, (Time.instant - started).total_milliseconds)
       end
     end
+
+    def self.copy_in_compat(db : DB::Database | DB::Connection, sql : String, &block : IO ->) : Int64
+      started = Time.instant
+      begin
+        previous_def(db, sql) { |io| block.call(io) }
+      ensure
+        Saci::Notifications.publish("sql.saci", Saci::Notifications::Payload{
+          "sql"     => sql,
+          "adapter" => adapter_of(db).to_s,
+          "binds"   => 0,
+        }, (Time.instant - started).total_milliseconds)
+      end
+    end
   end
 end

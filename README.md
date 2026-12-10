@@ -571,6 +571,69 @@ Post.transaction(isolation: :serializable) { post.lock!; ... }
   `create_fts_table` + `fts_search`; it still does it all at runtime, but
   only creates and rebuilds what is missing, changed or out of sync
   (`force: true` always rebuilds).
+- **Raw SQL**: `Record.select_all(sql, args)` returns one
+  `Hash(String, Value)` per row, `select_value` the first column of the
+  first row, `select_values` the first column of every row and
+  `select_rows` arrays of values, or typed tuples with
+  `as: {String, Float64}` (named tuples with `as: {name: String}`).
+  `Post.find_by_sql(sql, args)` loads models; columns the model does not
+  declare are kept as extras (`post["distance"]`). All of them take `?`
+  placeholders (as an array or as trailing arguments), run on the current
+  connection (`connected_to` and open transactions apply, `db:` picks
+  another handle) and are logged like every other query.
+
+  ```crystal
+  Record.select_rows("SELECT name, ST_Area(geom) FROM sectors WHERE city_id = ?", [id], as: {String, Float64})
+  Record.select_value("SELECT ST_AsMVT(t, 'sectors') FROM (...) t", z, x, y).as(Bytes)
+  Sector.find_by_sql("SELECT s.*, ST_Area(s.geom) AS area FROM sectors s WHERE s.city_id = ?", [id])
+  ```
+- **Bulk loads**: `Record.copy_from(table, columns, source)` streams an
+  IO (`format: :csv`, `:text` or `:binary`, with `header:`,
+  `delimiter:` and `null:` as in `COPY`) or an `Enumerable` of row
+  arrays into PostgreSQL through `COPY ... FROM STDIN` and returns the
+  row count. A server error or an exception raised while producing rows
+  aborts the whole load. `Model.copy_from(rows)` (hashes, named tuples
+  or positional rows with `columns:`) and `Model.copy_from(io, header:
+  true)` convert values to the model's column types first (`"42"`, `"t"`,
+  `"2024-05-01 10:00:00"`, enum labels), encrypt `encrypts` columns and
+  fill timestamps. SQLite and MySQL have no `COPY`: there the rows go
+  through multi-row `INSERT`s (`batch_size:`) in one transaction, and a
+  raw IO is parsed in Crystal (values inserted as text, an empty CSV field
+  or the `null:` string is `NULL`, no `:binary`).
+
+  ```crystal
+  File.open("db/raw/sectors.csv") { |io| Record.copy_from("raw_sectors", %w[code name population], io, header: true) }
+  School.copy_from(rows.each.map { |r| {code: r[0], name: r[1]} }, columns: [:code, :name])
+  ```
+- **Read-only models and materialized views**: `read_only` in a model
+  (typically one backed by a view) makes `save`, `update`,
+  `update_columns`, `touch` and `destroy` raise `ReadOnlyRecord`;
+  `Post.readonly.to_a` and `record.readonly!` do the same per record.
+  On PostgreSQL, migrations get `create_materialized_view(name, sql,
+  with_data: true)` (reversible), `drop_materialized_view` and
+  `refresh_materialized_view(name, concurrently: false)`; at runtime use
+  `Record.refresh_materialized_view(name)` or `Model.refresh_materialized_view`
+  (`concurrently: true` keeps the view readable but needs a unique
+  index, added with `add_index`). `Record.materialized_view_exists?` and
+  `Record.materialized_views` introspect them, schema dumps keep them
+  with their indexes (recreated after tables and views), and
+  `check_schema!` compares a view-backed model with the view's columns.
+  Materialized views raise `ArgumentError` on SQLite and MySQL.
+
+  ```crystal
+  create_materialized_view :sector_indicators, <<-SQL
+    SELECT s.id AS sector_id, count(e.id) AS enrolled FROM sectors s LEFT JOIN enrollments e ON e.sector_id = s.id GROUP BY s.id
+  SQL
+  add_index :sector_indicators, :sector_id, unique: true
+
+  class SectorIndicator < ApplicationRecord
+    read_only
+    column sector_id : Int64, primary: true
+    column enrolled : Int64
+  end
+
+  SectorIndicator.refresh_materialized_view(concurrently: true)
+  ```
 
 ## Databases
 
@@ -647,6 +710,22 @@ Record.connected_to("analytics") { Event.count }
   transaction with foreign keys checked once before commit
   (`PRAGMA foreign_key_check`), so table rebuilds and rollbacks of
   self-referencing tables work with data in place.
+- **Advisory locks**: `Record.with_advisory_lock("etl:census") { ... }`
+  keeps two processes from running the block at once (`timeout:` raises
+  `AdvisoryLockTimeout` instead of waiting forever), and
+  `Record.try_advisory_lock(key) { ... }` returns false without waiting
+  when the lock is taken. PostgreSQL uses session advisory locks
+  (`pg_advisory_lock`, string keys hashed to 64 bits) and MySQL
+  `GET_LOCK`, both on one pinned connection; SQLite uses a row in
+  `saci_advisory_locks`, polled while waiting, and reclaims rows left by
+  dead processes on the same host. Nested calls for the same key re-enter.
+- **Statement timeouts**: `Record.with_statement_timeout(2.seconds) { ... }`
+  runs the block in a transaction where any slower statement is cancelled
+  and raises `StatementTimeout` (PostgreSQL `statement_timeout`; MySQL
+  `max_execution_time`, SELECTs only; SQLite raises `ArgumentError`). In
+  a controller, `statement_timeout 2.seconds, only: [:show]` wraps those
+  actions the same way (`database:` for a named database) and is skipped
+  on SQLite.
 - On OpenSSL ≥ 3.2, `crystal-pg` needs a two-symbol link shim (see
   [`live/README.md`](live/README.md)). `crystal-mysql` requires the server
   to accept `mysql_native_password`.

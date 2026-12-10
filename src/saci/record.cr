@@ -16,6 +16,11 @@ require "./record/secure_token"
 require "./record/encryption"
 require "./record/blind_index"
 require "./record/app_connection"
+require "./record/sql"
+require "./record/copy"
+require "./record/materialized_views"
+require "./record/read_only"
+require "./record/session_locks"
 
 module Saci
   # ActiveRecord-equivalent ORM (crystal-db: SQLite, PostgreSQL, MySQL).
