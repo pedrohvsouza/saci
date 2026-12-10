@@ -35,6 +35,71 @@ Saci::Record.register_type(TypesMoney, TypesMoneyType.new, migration_type: :mone
 
 record TypesUnregistered, x : Int32
 
+abstract class TypesShape
+  abstract def sides : Int32
+
+  def ==(other : TypesShape) : Bool
+    sides == other.sides
+  end
+
+  def to_s(io : IO) : Nil
+    io << sides
+  end
+end
+
+class TypesTriangle < TypesShape
+  def sides : Int32
+    3
+  end
+end
+
+class TypesSquare < TypesShape
+  def sides : Int32
+    4
+  end
+end
+
+class TypesShapeType < Saci::Record::Type(TypesShape)
+  def db_type(adapter : Saci::Record::Adapter) : String
+    "INTEGER"
+  end
+
+  def to_db(value : TypesShape, adapter : Saci::Record::Adapter) : Saci::Record::Value
+    value.sides
+  end
+
+  def from_db(raw : Saci::Record::Value) : TypesShape?
+    case Saci::Record.to_i64(raw)
+    when 3 then TypesTriangle.new
+    when 4 then TypesSquare.new
+    end
+  end
+end
+
+class TypesSquareType < Saci::Record::Type(TypesSquare)
+  def db_type(adapter : Saci::Record::Adapter) : String
+    "INTEGER"
+  end
+
+  def to_db(value : TypesSquare, adapter : Saci::Record::Adapter) : Saci::Record::Value
+    4
+  end
+
+  def from_db(raw : Saci::Record::Value) : TypesSquare?
+    Saci::Record.to_i64(raw) == 4 ? TypesSquare.new : nil
+  end
+end
+
+Saci::Record.register_type(TypesShape, TypesShapeType.new)
+Saci::Record.register_type(TypesSquare, TypesSquareType.new)
+
+class TypesDrawing < Saci::Record::Base
+  table "types_drawings"
+  column id : Int64, primary: true
+  column shape : TypesShape
+  column square : TypesSquare
+end
+
 class TypesCreate < Saci::Record::Migration
   def change
     create_table :types_authors, id: :uuid do |t|
@@ -270,6 +335,20 @@ describe "model column types" do
     expect_raises(ArgumentError, /built-in/) do
       Saci::Record.register_type(TypesMoney, TypesMoneyType.new, migration_type: :uuid)
     end
+  end
+
+  it "accepts types registered on an abstract base class and on its subclasses" do
+    drawing = TypesDrawing.new
+    drawing.shape = TypesTriangle.new
+    drawing.shape_changed?.should be_true
+    drawing.shape = TypesSquare.new
+    drawing.shape_was.should be_nil
+    drawing.__saci_get_attr("shape").as(Saci::Record::CustomValue).to_db(:sqlite).should eq(4)
+    drawing.__saci_set_attr("shape", "3")
+    drawing.shape.should be_a(TypesTriangle)
+    drawing.square = TypesSquare.new
+    drawing.__saci_set_attr("square", "4")
+    drawing.square.should be_a(TypesSquare)
   end
 
   it "raises a clear error for a column type nobody registered" do
