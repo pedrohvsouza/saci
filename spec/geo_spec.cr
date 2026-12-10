@@ -178,6 +178,23 @@ describe Saci::Geo::GeoJSON do
   end
 end
 
+describe Saci::Geo::Tile do
+  it "validates addresses and computes bounds" do
+    tile = Saci::Geo::Tile.new(1, 1, 0)
+    tile.envelope_sql.should eq("ST_TileEnvelope(1, 1, 0)")
+    bbox = tile.bbox
+    bbox.min_x.should eq(0.0)
+    bbox.max_x.should eq(180.0)
+    bbox.min_y.should be_close(0.0, 1e-9)
+    bbox.max_y.should be_close(85.0511287798, 1e-6)
+    expect_raises(ArgumentError, /outside/) { Saci::Geo::Tile.new(2, 4, 0) }
+    expect_raises(ArgumentError, /zoom/) { Saci::Geo::Tile.new(31, 0, 0) }
+    Saci::Geo::Tile.parse?("12", "1517", "2323.mvt").not_nil!.to_s.should eq("12/1517/2323")
+    Saci::Geo::Tile.parse?("2", "9", "0").should be_nil
+    Saci::Geo::Tile.parse?("a", "0", "0").should be_nil
+  end
+end
+
 GEO_SQLITE_DB = "geo_sqlite_spec"
 
 class GeoSqlitePlace < Saci::Record::Base
@@ -276,6 +293,45 @@ describe "Saci::Geo model columns on SQLite" do
     end
   end
 
+  it "raises a clear error for spatial query helpers off PostgreSQL" do
+    db = geo_sqlite_db
+    begin
+      Saci::Record.connected_to(GEO_SQLITE_DB) do
+        point = Saci::Geo::Point.new(0, 0, srid: 4674)
+        expect_raises(ArgumentError, /within needs PostgreSQL with PostGIS \(the database is sqlite\)/) { GeoSqlitePlace.within(:geom, point) }
+        expect_raises(ArgumentError, /intersects needs PostgreSQL/) { GeoSqlitePlace.intersects(:geom, point) }
+        expect_raises(ArgumentError, /in_bbox needs PostgreSQL/) { GeoSqlitePlace.in_bbox(:geom, 0, 0, 1, 1) }
+        expect_raises(ArgumentError, /dwithin needs PostgreSQL/) { GeoSqlitePlace.dwithin(:geom, point, 100) }
+        expect_raises(ArgumentError, /nearest needs PostgreSQL/) { GeoSqlitePlace.nearest(:geom, point, 3) }
+        expect_raises(ArgumentError, /to_mvt needs PostgreSQL/) { GeoSqlitePlace.to_mvt(0, 0, 0) }
+      end
+    ensure
+      db.close
+      Saci::Record.remove_connection(GEO_SQLITE_DB)
+    end
+  end
+
+  it "builds the vector tile SQL for a scope" do
+    db = geo_sqlite_db
+    begin
+      Saci::Record.connected_to(GEO_SQLITE_DB) do
+        sql, args = GeoSqlitePlace.where(name: "A").mvt_sql(12, 1513, 2316, columns: [:name], srid: 4674)
+        args.should eq(["A"] of Saci::Record::Value)
+        sql.should contain(%(ST_AsMVTGeom(ST_Transform("geo_places"."geom"::geometry, 3857), ST_TileEnvelope(12, 1513, 2316), 4096, 64, true) AS mvt_geom, "geo_places"."name"))
+        sql.should contain(%("geo_places"."geom" && ST_Transform(ST_TileEnvelope(12, 1513, 2316), 4674)))
+        sql.should contain(%(SELECT ST_AsMVT(mvt, 'geo_places', 4096, 'mvt_geom')))
+        lookup, _ = GeoSqlitePlace.all.mvt_sql(0, 0, 0, layer: "it's")
+        lookup.should contain(%(ST_Transform(ST_TileEnvelope(0, 0, 0), (SELECT ST_SRID("geom") FROM "geo_places" WHERE "geom" IS NOT NULL LIMIT 1))))
+        lookup.should contain("'it''s'")
+        mercator, _ = GeoSqlitePlace.all.mvt_sql(0, 0, 0, srid: 3857)
+        mercator.should contain(%("geo_places"."geom" && ST_TileEnvelope(0, 0, 0)))
+        expect_raises(ArgumentError, /outside/) { GeoSqlitePlace.all.mvt_sql(1, 2, 0) }
+      end
+    ensure
+      db.close
+      Saci::Record.remove_connection(GEO_SQLITE_DB)
+    end
+  end
 end
 
 {% if env("PG_URL") %}
@@ -404,6 +460,84 @@ end
       end
     end
 
+    it "filters with within, intersects, in_bbox, dwithin and nearest" do
+      url = ENV["PG_URL"]
+      db = Saci::Record.establish_connection(GEO_PG_DB, url)
+      begin
+        geo_pg_reset(db)
+        Saci::Record::Migrator.migrate(db, [GeoPgCreate] of Saci::Record::Migration.class)
+        Saci::Record.connected_to(GEO_PG_DB) do
+          GeoPgSector.create!(name: "A", geom: geo_pg_square(-47.0, -23.0, 0.01), centroid: Saci::Geo::Point.new(-46.995, -22.995, srid: 4674))
+          GeoPgSector.create!(name: "B", geom: geo_pg_square(-46.98, -23.0, 0.01), centroid: Saci::Geo::Point.new(-46.975, -22.995, srid: 4674))
+          GeoPgSector.create!(name: "C", geom: geo_pg_square(-46.0, -22.0, 0.01), centroid: Saci::Geo::Point.new(-45.995, -21.995, srid: 4674))
+
+          region = Saci::Geo::BBox.new(-47.01, -23.01, -46.96, -22.98, 4674)
+          GeoPgSector.within(:geom, region).order(:name).map(&.name).should eq(["A", "B"])
+          GeoPgSector.within(:geom, region.to_polygon).count.should eq(2)
+          GeoPgSector.within(:centroid, geo_pg_square(-47.0, -23.0, 0.01)).map(&.name).should eq(["A"])
+
+          crossing = Saci::Geo::LineString.new([[-46.995, -23.1], [-46.995, -22.9]], srid: 4674)
+          GeoPgSector.intersects(:geom, crossing).map(&.name).should eq(["A"])
+          GeoPgSector.intersects(:geom, Saci::Geo::BBox.new(-46.985, -23.0, -46.97, -22.99, 4674)).map(&.name).should eq(["B"])
+          GeoPgSector.in_bbox(:geom, -46.1, -22.1, -45.9, -21.9, 4674).map(&.name).should eq(["C"])
+          GeoPgSector.where(name: ["A", "C"]).in_bbox(:geom, region).map(&.name).should eq(["A"])
+
+          origin = Saci::Geo::Point.new(-46.995, -22.995, srid: 4674)
+          GeoPgSector.dwithin(:centroid, origin, 100).map(&.name).should eq(["A"])
+          GeoPgSector.dwithin(:centroid, origin, 2_500).order(:name).map(&.name).should eq(["A", "B"])
+          GeoPgSector.dwithin(:centroid, origin, 0.03, geography: false).count.should eq(2)
+          GeoPgSector.nearest(:centroid, Saci::Geo::Point.new(-46.0, -22.0, srid: 4674), 2).map(&.name).should eq(["C", "B"])
+          GeoPgSector.where(name: ["A", "B"]).nearest(:geom, origin, 5).map(&.name).should eq(["A", "B"])
+
+          GeoPgPlace.create!(name: "Prefeitura", location: Saci::Geo::Point.new(-46.9956, -22.9707, srid: 4326))
+          GeoPgPlace.create!(name: "Rodoviária", location: Saci::Geo::Point.new(-46.9980, -22.9740, srid: 4326))
+          GeoPgPlace.create!(name: "Campinas", location: Saci::Geo::Point.new(-47.0626, -22.9056, srid: 4326))
+          here = Saci::Geo::Point.new(-46.9957, -22.9708, srid: 4326)
+          GeoPgPlace.dwithin(:location, here, 50).map(&.name).should eq(["Prefeitura"])
+          GeoPgPlace.dwithin(:location, here, 1_000).count.should eq(2)
+          GeoPgPlace.nearest(:location, here, 3).map(&.name).should eq(["Prefeitura", "Rodoviária", "Campinas"])
+          GeoPgPlace.intersects(:location, Saci::Geo::BBox.new(-47.1, -23.0, -47.0, -22.9)).map(&.name).should eq(["Campinas"])
+        end
+      ensure
+        geo_pg_reset(db)
+        db.close
+        Saci::Record.remove_connection(GEO_PG_DB)
+      end
+    end
+
+    it "builds vector tiles for a scope" do
+      url = ENV["PG_URL"]
+      db = Saci::Record.establish_connection(GEO_PG_DB, url)
+      begin
+        geo_pg_reset(db)
+        Saci::Record::Migrator.migrate(db, [GeoPgCreate] of Saci::Record::Migration.class)
+        tile = Saci::Geo::Tile.containing(-46.995, -22.995, 12)
+        Saci::Record.connected_to(GEO_PG_DB) do
+          GeoPgSector.create!(name: "Centro", geom: geo_pg_square(-47.0, -23.0, 0.01))
+          GeoPgSector.create!(name: "Ortizes", geom: geo_pg_square(-46.99, -23.0, 0.01))
+
+          bytes = GeoPgSector.to_mvt(tile.z, tile.x, tile.y, columns: [:name])
+          bytes.should_not be_empty
+          text = String.new(bytes)
+          text.should contain("geo_sectors")
+          text.should contain("Centro")
+          text.should contain("Ortizes")
+
+          GeoPgSector.where(name: "Centro").to_mvt(tile.z, tile.x, tile.y, columns: [:name], srid: 4674, layer: "sectors").tap do |scoped|
+            String.new(scoped).should contain("sectors")
+            String.new(scoped).should_not contain("Ortizes")
+          end
+          GeoPgSector.to_mvt(tile.z, 0, 0).should be_empty
+          GeoPgSector.none.to_mvt(tile.z, tile.x, tile.y).should be_empty
+          wide = Saci::Geo::Tile.containing(-46.995, -22.995, 9)
+          GeoPgSector.to_mvt(wide.z, wide.x, wide.y, columns: [:id]).should_not be_empty
+        end
+      ensure
+        geo_pg_reset(db)
+        db.close
+        Saci::Record.remove_connection(GEO_PG_DB)
+      end
+    end
   end
 {% else %}
   pending "live PostGIS round trip (set PG_URL at compile time, e.g. postgres://saci:saci@127.0.0.1:55432/saci_test)" do
