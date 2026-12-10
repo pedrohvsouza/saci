@@ -172,4 +172,82 @@ describe Saci::Recurring do
     runs.should eq(1)
     Saci::Cache.exist?(Saci::Recurring.claim_key("deduped", due_slot)).should be_true
   end
+
+  it "evaluates cron entries in their own time zone" do
+    sp = Saci::Recurring.location("America/Sao_Paulo")
+    Saci::Recurring.next_after("0 3 * * *", Time.utc(2026, 12, 9, 12, 0), "America/Sao_Paulo").should eq(Time.utc(2026, 12, 10, 6, 0))
+    Saci::Recurring.next_after("0 3 * * * America/Sao_Paulo", Time.utc(2026, 12, 9, 12, 0)).should eq(Time.utc(2026, 12, 10, 6, 0))
+    Saci::Recurring.next_after("0 3 * * *", Time.utc(2026, 12, 9, 12, 0), sp).should eq(Time.utc(2026, 12, 10, 6, 0))
+    Saci::Recurring.next_after("0 3 * * 1", Time.utc(2026, 12, 8, 6, 0), sp).should eq(Time.utc(2026, 12, 14, 6, 0))
+
+    entry = Saci::Recurring.cron("0 3 * * *", "etl:sp", time_zone: "America/Sao_Paulo") { }
+    entry.time_zone.name.should eq("America/Sao_Paulo")
+    entry.next_due.in(sp).hour.should eq(3)
+    entry.schedule.description.should eq("0 3 * * * (America/Sao_Paulo)")
+
+    Saci::Recurring.time_zone = "America/Sao_Paulo"
+    Saci::Recurring.cron("0 3 * * *", "etl:default") { }.time_zone.name.should eq("America/Sao_Paulo")
+    Saci::Recurring.cron("0 3 * * * UTC", "etl:utc") { }.time_zone.name.should eq("UTC")
+  end
+
+  it "registers daily entries from a wall-clock time" do
+    Saci::Recurring.daily_expr("03:00").should eq("0 3 * * *")
+    Saci::Recurring.daily_expr("7:45 America/Sao_Paulo").should eq("45 7 * * * America/Sao_Paulo")
+    entry = Saci::Recurring.daily("03:00 America/Sao_Paulo", "daily") { }
+    entry.time_zone.name.should eq("America/Sao_Paulo")
+    entry.next_due.in(entry.time_zone).hour.should eq(3)
+    expect_raises(ArgumentError, /daily time/) { Saci::Recurring.daily("3am", "bad") { } }
+    expect_raises(ArgumentError, /out of range/) { Saci::Recurring.daily("24:00", "bad") { } }
+  end
+
+  it "rejects unknown or conflicting zones" do
+    expect_raises(ArgumentError, /unknown time zone/) { Saci::Recurring.cron("0 3 * * *", "x", time_zone: "Mars/Olympus") { } }
+    expect_raises(ArgumentError, /unknown time zone/) { Saci::Recurring.cron("0 3 * * * Nowhere/City", "y") { } }
+    expect_raises(ArgumentError, /names America\/Sao_Paulo/) { Saci::Recurring.cron("0 3 * * * America/Sao_Paulo", "z", time_zone: "UTC") { } }
+    expect_raises(ArgumentError) { Saci::Recurring.time_zone = "Mars/Olympus" }
+  end
+
+  it "shifts times skipped by a DST change forward and runs repeated times once" do
+    ny = "America/New_York"
+    # 2026-03-08: 02:00 EST jumps to 03:00 EDT.
+    Saci::Recurring.next_after("30 2 * * *", Time.utc(2026, 3, 8, 0, 0), ny).should eq(Time.utc(2026, 3, 8, 7, 30))
+    Saci::Recurring.next_after("30 2 * * *", Time.utc(2026, 3, 8, 7, 30), ny).should eq(Time.utc(2026, 3, 9, 6, 30))
+    Saci::Recurring.next_after("0 * * * *", Time.utc(2026, 3, 8, 6, 0), ny).should eq(Time.utc(2026, 3, 8, 7, 0))
+    Saci::Recurring.next_after("0 * * * *", Time.utc(2026, 3, 8, 7, 0), ny).should eq(Time.utc(2026, 3, 8, 8, 0))
+    # 2026-11-01: 02:00 EDT falls back to 01:00 EST, so 01:30 happens twice.
+    Saci::Recurring.next_after("30 1 * * *", Time.utc(2026, 11, 1, 0, 0), ny).should eq(Time.utc(2026, 11, 1, 5, 30))
+    Saci::Recurring.next_after("30 1 * * *", Time.utc(2026, 11, 1, 5, 30), ny).should eq(Time.utc(2026, 11, 2, 6, 30))
+    Saci::Recurring.next_after("30 * * * *", Time.utc(2026, 11, 1, 5, 30), ny).should eq(Time.utc(2026, 11, 1, 6, 30))
+    # Sao Paulo used DST until 2019 (midnight transitions).
+    Saci::Recurring.next_after("30 0 * * *", Time.utc(2018, 11, 4, 0, 0), "America/Sao_Paulo").should eq(Time.utc(2018, 11, 4, 3, 30))
+    Saci::Recurring.next_after("30 23 * * *", Time.utc(2019, 2, 16, 12, 0), "America/Sao_Paulo").should eq(Time.utc(2019, 2, 17, 1, 30))
+  end
+
+  it "keeps a bounded in-memory run log with status and error" do
+    ok = Saci::Recurring.every(1.minute, "log-ok") { }
+    bad = Saci::Recurring.every(1.minute, "log-bad") { raise "kaput" }
+    ok.next_due = bad.next_due = Time.utc - 1.second
+    Saci::Recurring.run_due.should eq(2)
+    Saci::Recurring.last_run("log-ok").not_nil!.status.should eq("succeeded")
+    failed = Saci::Recurring.last_run("log-bad").not_nil!
+    failed.status.should eq("failed")
+    failed.error.not_nil!.should contain("kaput")
+    failed.finished_at.should_not be_nil
+    bad.last_status.should eq("failed")
+    Saci::Recurring.runs.size.should eq(2)
+    statuses = Saci::Recurring.tasks.map { |t| {t.name, t.last_status} }
+    statuses.should eq([{"log-bad", "failed"}, {"log-ok", "succeeded"}])
+
+    Saci::Recurring.memory_run_limit = 3
+    4.times do
+      ok.next_due = Time.utc - 1.second
+      Saci::Recurring.run_due
+    end
+    Saci::Recurring.runs.size.should eq(3)
+    Saci::Recurring.prune_runs.should eq(0)
+  end
+
+  it "rejects unknown stores" do
+    expect_raises(ArgumentError, /unknown store/) { Saci::Recurring.store = :redis }
+  end
 end
