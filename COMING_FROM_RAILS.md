@@ -173,6 +173,8 @@ type behind `Saci::`.
 | jwt, rotp | `JWT`, `TOTP`, `has_two_factor` |
 | FactoryBot, fixtures | `Testing::Factory`, `Testing::Fixtures` |
 | Capybara, Selenium | `Saci::SystemTest` (headless Chrome via the DevTools protocol) |
+| acts_as_tenant | `acts_as_tenant :column`, `Saci::Tenant.with_tenant` / `without_tenant`, `set_current_tenant_by` (raw SQL is not scoped) |
+| Faraday + faraday-retry, Down | `Saci::Fetch` (retries, conditional GET, resumable downloads, SHA-256) |
 | Searchkick (basic search) | SQLite FTS5 through `Record::FTS` |
 | ActiveAdmin, Administrate | `saci g admin` scaffold |
 | Sentry hooks | `Saci.error_reporter = ->(ex : Exception) { ... }` |
