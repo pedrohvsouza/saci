@@ -1565,6 +1565,56 @@ send_csv rows, filename: "users.csv"
 XLSX is written as a ZIP package using the stdlib DEFLATE implementation.
 PDFs use the standard Helvetica fonts. CSV follows RFC 4180.
 
+## Fetching remote data
+
+`Saci::Fetch` is a small HTTP client for ingesting public data. Every
+result carries the status, headers, body (or file path), SHA-256 of the
+body, size and fetch time.
+
+```crystal
+result = Saci::Fetch.get("https://example.org/data.json")
+result.body     # => "{...}"
+result.sha256   # => "9f86d0..."
+result.bytes    # => 1834
+result.fetched_at
+
+cache = Saci::Fetch::FileCache.new("tmp/fetch")       # or MemoryCache.new
+census = Saci::Fetch.download("https://example.org/census.zip",
+  to: "data/raw/census.zip", cache: cache, max_bytes: 2_000_000_000)
+census.path           # => "data/raw/census.zip"
+census.not_modified?  # => true when the server answered 304 (the file is kept)
+
+# Conditional GET with validators kept elsewhere (e.g. a raw-data table):
+Saci::Fetch.get(url, etag: row.etag, last_modified: row.last_modified).not_modified?
+```
+
+- **Retries**: network errors, timeouts, truncated bodies, 5xx and 429 are
+  retried (`retries: 3`) with exponential backoff and jitter (`base_delay:`,
+  `max_delay:`). A `Retry-After` header (seconds or date, capped by
+  `max_retry_after:`) replaces the computed delay. Other statuses, and a 5xx
+  that survives the retries, raise `Saci::Fetch::HTTPError` (its `result`
+  holds the response). Pass `raise_on_error: false` to get the result
+  instead. A network error on every attempt raises `Saci::Fetch::NetworkError`.
+- **Timeouts**: `connect_timeout:` (10 s) and `read_timeout:` (60 s).
+- **Redirects**: followed up to `max_redirects:` (5), then
+  `Saci::Fetch::TooManyRedirects`. `Authorization` and `Cookie` are not
+  sent to another origin, and non-HTTP locations are refused.
+- **Conditional GET**: with a cache (or explicit `etag:` /
+  `last_modified:`) the request sends `If-None-Match` /
+  `If-Modified-Since`. A 304 returns the cached body or file, with
+  `not_modified?` set.
+- **Downloads**: `to:` streams the body into `<to>.part` and hashes it
+  while writing. The file is renamed into place when it is complete. After
+  a dropped connection, in the same call or a later one, the download
+  resumes with `Range` and `If-Range` (strong `ETag` or `Last-Modified`).
+  If the file changed on the server, it starts over.
+- **Size limit**: `max_bytes:` checks `Content-Length` and the streamed
+  size and raises `Saci::Fetch::TooLarge`, deleting the partial file.
+
+`Saci::Fetch::Client.new(**options)` keeps the options for several calls.
+`client.sleeper` replaces the wait between retries, which is useful in
+specs.
+
 ## Localization and time zones
 
 ```crystal
