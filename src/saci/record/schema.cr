@@ -78,6 +78,10 @@ module Saci
       # loader instead of two plain columns. `checks` are re-emitted inside
       # CREATE TABLE so SQLite reloads them too. `strict` marks a SQLite
       # `STRICT` table (ignored when loading into PostgreSQL/MySQL).
+      #
+      # `partition_by` is the `PARTITION BY` clause of a PostgreSQL
+      # partitioned table (`"RANGE (measured_at)"`) and `partitions` its
+      # partitions, recreated right after it.
       struct TableInfo
         getter name : String
         getter columns : Array(ColumnDef)
@@ -85,8 +89,25 @@ module Saci
         getter timestamps : Bool
         getter checks : Array(CheckInfo)
         getter strict : Bool
+        getter partition_by : String?
+        getter partitions : Array(PartitionInfo)
 
-        def initialize(@name : String, @columns : Array(ColumnDef), @indexes : Array(IndexInfo) = [] of IndexInfo, @timestamps : Bool = false, @checks : Array(CheckInfo) = [] of CheckInfo, *, @strict : Bool = false)
+        def initialize(@name : String, @columns : Array(ColumnDef), @indexes : Array(IndexInfo) = [] of IndexInfo, @timestamps : Bool = false, @checks : Array(CheckInfo) = [] of CheckInfo, *, @strict : Bool = false,
+                       @partition_by : String? = nil, @partitions : Array(PartitionInfo) = [] of PartitionInfo)
+        end
+      end
+
+      # A partition snapshot: its parent, bound clause (`FOR VALUES ...`
+      # or `DEFAULT`), sub-partition key and the indexes created on the
+      # partition itself (indexes of the parent cascade on their own).
+      struct PartitionInfo
+        getter name : String
+        getter parent : String
+        getter bound : String
+        getter partition_by : String?
+        getter indexes : Array(IndexInfo)
+
+        def initialize(@name : String, @parent : String, @bound : String, *, @partition_by : String? = nil, @indexes : Array(IndexInfo) = [] of IndexInfo)
         end
       end
 
@@ -142,6 +163,10 @@ module Saci
       # created when missing.
       def self.load(db : DB::Database | DB::Connection, tables : Array(TableInfo)) : Nil
         ad = Record.adapter_of(db)
+        partitioned = tables.select(&.partition_by)
+        unless partitioned.empty? || ad == :postgres
+          raise ArgumentError.new("Partitioned tables (#{partitioned.map(&.name).join(", ")}) can only be loaded into PostgreSQL (adapter: #{ad})")
+        end
         qualified = tables.compact_map { |t| Record.split_qualified(t.name)[0] }.uniq
         unless qualified.empty?
           unless ad == :postgres
@@ -155,21 +180,25 @@ module Saci
         drop_views(db, views(db))
         tables.each do |t|
           strict = t.strict && ad == :sqlite
-          cols = t.columns.map(&.to_sql(ad, strict: strict))
+          pk = t.columns.select(&.primary_key).map(&.name)
+          cols = t.columns.map(&.to_sql(ad, strict: strict, inline_primary_key: pk.size <= 1))
           if t.timestamps
             cols << ColumnDef.new("created_at", :datetime, false, nil, false).to_sql(ad, strict: strict)
             cols << ColumnDef.new("updated_at", :datetime, false, nil, false).to_sql(ad, strict: strict)
           end
+          cols << Migration.primary_key_clause(ad, pk) if pk.size > 1
           t.checks.each do |c|
             prefix = c.name ? "CONSTRAINT #{Record.quote(c.name.not_nil!, ad)} " : ""
             cols << "#{prefix}CHECK (#{c.expression})"
           end
+          partition_sql = t.partition_by.try { |key| " PARTITION BY #{key}" } || ""
           Record.exec_compat(db, "DROP TABLE IF EXISTS #{Record.quote(t.name, ad)}")
-          Record.exec_compat(db, "CREATE TABLE #{Record.quote(t.name, ad)} (#{cols.join(", ")})#{strict ? " STRICT" : ""}")
+          Record.exec_compat(db, "CREATE TABLE #{Record.quote(t.name, ad)} (#{cols.join(", ")})#{strict ? " STRICT" : ""}#{partition_sql}")
           t.indexes.each do |ix|
             Record.exec_compat(db, Migration.create_index_sql(ad, t.name, ix.columns, ix.name, unique: ix.unique, where: ix.where,
               using: ix.using, opclass: ix.opclass, include: ix.include, with: ix.with))
           end
+          load_partitions(db, t.partitions)
         end
       end
 
@@ -492,18 +521,9 @@ module Saci
         io << "    ] of Saci::Record::ColumnDef,\n"
         io << "    [\n"
         t.indexes.each do |ix|
-          cols = ix.columns.map(&.inspect).join(", ")
-          io << "      Saci::Record::Schema::IndexInfo.new(" << ix.name.inspect << ", [" << cols << "] of String, " << ix.unique.to_s
-          io << ", using: " << ix.using.inspect if ix.using
-          if oc = ix.opclass
-            io << ", opclass: {" << oc.map { |k, v| "#{k.inspect} => #{v.inspect}" }.join(", ") << "}"
-          end
-          if inc = ix.include
-            io << ", include: [" << inc.map(&.inspect).join(", ") << "]"
-          end
-          io << ", where: " << ix.where.inspect if ix.where
-          io << ", with: " << ix.with.inspect if ix.with
-          io << "),\n"
+          io << "      "
+          emit_index(io, ix)
+          io << ",\n"
         end
         io << "    ] of Saci::Record::Schema::IndexInfo,\n"
         io << "    " << t.timestamps.to_s << ", # t.timestamps (created_at/updated_at, NOT NULL)\n" if t.timestamps
@@ -516,7 +536,41 @@ module Saci
           io << "    ] of Saci::Record::Schema::CheckInfo,\n"
         end
         io << "    strict: true, # SQLite STRICT table\n" if t.strict
+        if key = t.partition_by
+          io << "    partition_by: " << key.inspect << ",\n"
+          io << "    partitions: [\n"
+          t.partitions.each do |p|
+            io << "      Saci::Record::Schema::PartitionInfo.new(" << p.name.inspect << ", " << p.parent.inspect << ", " << p.bound.inspect
+            io << ", partition_by: " << p.partition_by.inspect if p.partition_by
+            unless p.indexes.empty?
+              io << ", indexes: [\n"
+              p.indexes.each do |ix|
+                io << "        "
+                emit_index(io, ix)
+                io << ",\n"
+              end
+              io << "      ] of Saci::Record::Schema::IndexInfo"
+            end
+            io << "),\n"
+          end
+          io << "    ] of Saci::Record::Schema::PartitionInfo,\n"
+        end
         io << "  ),\n"
+      end
+
+      private def self.emit_index(io : IO, ix : IndexInfo) : Nil
+        cols = ix.columns.map(&.inspect).join(", ")
+        io << "Saci::Record::Schema::IndexInfo.new(" << ix.name.inspect << ", [" << cols << "] of String, " << ix.unique.to_s
+        io << ", using: " << ix.using.inspect if ix.using
+        if oc = ix.opclass
+          io << ", opclass: {" << oc.map { |k, v| "#{k.inspect} => #{v.inspect}" }.join(", ") << "}"
+        end
+        if inc = ix.include
+          io << ", include: [" << inc.map(&.inspect).join(", ") << "]"
+        end
+        io << ", where: " << ix.where.inspect if ix.where
+        io << ", with: " << ix.with.inspect if ix.with
+        io << ")"
       end
 
       # PostgreSQL extensions, schemas and enum/domain types the tables need,
@@ -788,6 +842,9 @@ module Saci
         end
         columns, timestamps = extract_timestamps(cols)
         checks = Introspection.check_constraints(db, table).map { |c| CheckInfo.new(c.name, c.expression) }
+        if key = Introspection.partition_key(db, table)
+          return TableInfo.new(table, columns, idxs, timestamps, checks, partition_by: key, partitions: partitions(db, table))
+        end
         TableInfo.new(table, columns, idxs, timestamps, checks)
       end
 

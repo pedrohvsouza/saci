@@ -8,6 +8,7 @@ module Saci
     #   r.get "/saci/jobs/dead", Saci::Job::DashboardController, :dead
     #   r.post "/saci/jobs/dead/:id/retry", Saci::Job::DashboardController, :retry_dead
     #   r.post "/saci/jobs/dead/:id/drop", Saci::Job::DashboardController, :drop_dead
+    #   r.get "/saci/jobs/recurring", Saci::Job::DashboardController, :recurring
     # end
     # ```
     #
@@ -20,7 +21,9 @@ module Saci
     # `retry_dead`/`drop_dead` of `Job::Db` or `Job::Redis`, plus a
     # class/queue breakdown — no new tables). Works with the `:db` and
     # `:redis` adapters; any other adapter renders an empty state (never a
-    # 500).
+    # 500). Every page also lists the `Saci::Recurring` tasks (schedule,
+    # last run and its status, next due time); `recurring` shows their run
+    # log, filtered by `?name=`. Those work with any queue adapter.
     module Dashboard
       @@mutex = Mutex.new
       @@enabled_override : Bool? = nil
@@ -165,7 +168,7 @@ module Saci
         "<p>The job dashboard needs the <code>:db</code> or <code>:redis</code> queue adapter " \
         "(current: <code>#{HTML.escape(Job.queue_adapter.to_s)}</code>). " \
         "Nothing to show — set <code>Saci::Job.queue_adapter = :db</code> " \
-        "to persist jobs in <code>saci_jobs</code>.</p></body></html>"
+        "to persist jobs in <code>saci_jobs</code>.</p>" + recurring_section + "</body></html>"
       end
 
       def self.index_page(s : Stats) : String
@@ -181,6 +184,7 @@ module Saci
           io << breakdown_table(s[:by_queue])
           io << "<h2>Pending by class</h2>"
           io << breakdown_table(s[:by_class])
+          io << recurring_section
           io << "</body></html>"
         end
       end
@@ -209,6 +213,67 @@ module Saci
           end
           io << "</body></html>"
         end
+      end
+
+      def self.recurring_tasks : Array(Recurring::TaskStatus)
+        Recurring.tasks
+      rescue
+        [] of Recurring::TaskStatus
+      end
+
+      def self.recurring_runs(name : String?) : Array(Recurring::Run)
+        Recurring.runs(name, 100)
+      rescue
+        [] of Recurring::Run
+      end
+
+      # "Recurring tasks" table (empty when nothing is registered).
+      def self.recurring_section(tasks : Array(Recurring::TaskStatus) = recurring_tasks) : String
+        return "" if tasks.empty?
+        String.build do |io|
+          io << "<h2>Recurring tasks</h2>"
+          io << "<p><a href=\"/saci/jobs/recurring\">Run log</a></p>"
+          io << "<table><thead><tr><th>name</th><th>schedule</th><th>last run</th><th>status</th><th>next due</th></tr></thead><tbody>"
+          tasks.each do |t|
+            status = t.running ? "running" : (t.last_status || "—")
+            io << "<tr><td><a href=\"/saci/jobs/recurring?name=" << URI.encode_www_form(t.name) << "\">" << HTML.escape(t.name) << "</a></td>"
+            io << "<td>" << HTML.escape(t.schedule) << "</td>"
+            io << "<td>" << format_time(t.last_run) << "</td>"
+            io << "<td title=\"" << HTML.escape(t.last_error || "") << "\">" << HTML.escape(status) << "</td>"
+            io << "<td>" << format_time(t.next_due) << "</td></tr>"
+          end
+          io << "</tbody></table>"
+        end
+      end
+
+      def self.recurring_page(runs : Array(Recurring::Run), name : String? = nil) : String
+        String.build do |io|
+          io << "<!doctype html><html><head><meta charset=\"utf-8\">" \
+                "<title>Recurring runs</title></head><body>"
+          io << "<h1>Recurring runs" << (name ? " of #{HTML.escape(name)}" : "") << "</h1>"
+          io << "<p><a href=\"/saci/jobs\">Back to dashboard</a></p>"
+          if runs.empty?
+            io << "<p>No runs recorded.</p>"
+          else
+            io << "<table><thead><tr><th>name</th><th>scheduled</th><th>started</th><th>finished</th><th>duration</th><th>status</th><th>error</th><th>host</th></tr></thead><tbody>"
+            runs.each do |r|
+              io << "<tr><td>" << HTML.escape(r.name) << "</td>"
+              io << "<td>" << format_time(r.scheduled_at) << "</td>"
+              io << "<td>" << format_time(r.started_at) << "</td>"
+              io << "<td>" << format_time(r.finished_at) << "</td>"
+              io << "<td>" << (r.duration.try { |d| "#{d.total_milliseconds.round(1)}ms" } || "—") << "</td>"
+              io << "<td>" << HTML.escape(r.status) << "</td>"
+              io << "<td>" << HTML.escape(r.error || "") << "</td>"
+              io << "<td>" << HTML.escape(r.host || "") << "</td></tr>"
+            end
+            io << "</tbody></table>"
+          end
+          io << "</body></html>"
+        end
+      end
+
+      def self.format_time(t : Time?) : String
+        t ? t.to_utc.to_s("%Y-%m-%d %H:%M:%S UTC") : "—"
       end
 
       private def self.breakdown_table(counts : Hash(String, Int64)) : String
@@ -248,6 +313,15 @@ module Saci
         end
         rows = Dashboard.dead_jobs rescue [] of Dashboard::DeadRow
         render html: Dashboard.dead_page(rows)
+      end
+
+      def recurring
+        unless Dashboard.enabled
+          render text: "Not found", status: :not_found
+          return
+        end
+        name = params["name"]?.presence
+        render html: Dashboard.recurring_page(Dashboard.recurring_runs(name), name)
       end
 
       def retry_dead

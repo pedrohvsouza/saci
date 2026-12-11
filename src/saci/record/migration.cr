@@ -53,12 +53,14 @@ module Saci
 
       # `strict: true` renders the column for a SQLite `STRICT` table
       # (`Migration.sqlite_strict_type`); ignored on other adapters.
-      def to_sql(adapter : Adapter = :sqlite, table : String? = nil, strict : Bool = false) : String
+      # `inline_primary_key: false` leaves `PRIMARY KEY` out, for tables
+      # whose key spans several columns (`Migration.primary_key_clause`).
+      def to_sql(adapter : Adapter = :sqlite, table : String? = nil, strict : Bool = false, inline_primary_key : Bool = true) : String
         String.build do |s|
           type_sql = type_sql(adapter, table)
           type_sql = Migration.sqlite_strict_type(type_sql) if strict && adapter == :sqlite
           s << "#{Record.quote(@name, adapter)} #{type_sql}"
-          if @primary_key
+          if @primary_key && inline_primary_key
             # Only integer `:serial` primary keys auto-increment. UUID
             # primary keys are plain `PRIMARY KEY` everywhere (PostgreSQL
             # additionally gets a `gen_random_uuid()` default below).
@@ -884,9 +886,19 @@ module Saci
       # the wrong storage class; columns map through
       # `Migration.sqlite_strict_type`). PostgreSQL and MySQL already
       # enforce column types, so the option is ignored there.
-      def create_table(name : String | Symbol, id : Bool | Symbol = true, if_not_exists : Bool = false, strict : Bool = false, & : TableDefinition ->) : Nil
+      #
+      # `partition_by:` (PostgreSQL only) creates a partitioned table:
+      # `{range: :measured_at}`, `{list: :kind}`, `{hash: :id}`, several
+      # columns (`{range: [:sensor_id, :measured_at]}`) or the raw clause
+      # (`"RANGE (date_trunc('day', measured_at))"`). The primary key must
+      # contain the partition columns, so `id: true` / `id: :uuid` become
+      # `PRIMARY KEY (id, measured_at)`. Add partitions with
+      # `create_partition`.
+      def create_table(name : String | Symbol, id : Bool | Symbol = true, if_not_exists : Bool = false, strict : Bool = false, partition_by = nil, & : TableDefinition ->) : Nil
         ad = Record.adapter_of(@db)
         tbl = name.to_s
+        partition = Migration.partition_key(partition_by)
+        Record.ensure_partitioning!(ad, "create_table #{tbl}, partition_by:") if partition
         if if_not_exists && Introspection.table_exists?(@db, tbl)
           # Still yield so callers can build definitions in tests, but do
           # not emit anything for an existing table.
@@ -934,11 +946,18 @@ module Saci
           end
         end
         strict = strict && ad == :sqlite
-        cols_sql = t.columns.map(&.to_sql(ad, tbl, strict)).join(", ")
+        pk_cols = t.columns.select(&.primary_key).map(&.name)
+        if partition && !pk_cols.empty?
+          pk_cols = Migration.partitioned_primary_key(tbl, pk_cols, partition)
+        end
+        inline_pk = pk_cols.size <= 1
+        cols_sql = t.columns.map(&.to_sql(ad, tbl, strict, inline_pk)).join(", ")
+        pk_sql = inline_pk ? [] of String : [Migration.primary_key_clause(ad, pk_cols)]
         fk_sql = t.foreign_keys.map { |fk| Migration.create_table_fk_sql(ad, tbl, fk) }
         check_sql = t.checks.map { |c| Migration.check_clause_sql(ad, c) }
-        all_sql = ([cols_sql] + fk_sql + check_sql).reject(&.empty?).join(", ")
+        all_sql = ([cols_sql] + pk_sql + fk_sql + check_sql).reject(&.empty?).join(", ")
         create = "CREATE TABLE#{if_not_exists ? " IF NOT EXISTS" : ""} #{Record.quote(tbl, ad)} (#{all_sql})#{strict ? " STRICT" : ""}"
+        create += " PARTITION BY #{partition.to_sql(ad)}" if partition
         Record.exec_compat(@db, create)
         t.pending_indexes.each do |col|
           index_name = Migration.index_name(tbl, [col])

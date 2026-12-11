@@ -27,7 +27,8 @@ module Saci
     #   `AUTOINCREMENT` counters (`sqlite_sequence`) are kept.
     # * PostgreSQL — one `TRUNCATE ... CASCADE` over every application
     #   table of every non-system schema (extension-owned tables such as
-    #   PostGIS `spatial_ref_sys` are kept).
+    #   PostGIS `spatial_ref_sys` are kept). Partitions are emptied through
+    #   their partitioned parent; detached partitions are plain tables.
     #   Identity/serial sequences are not restarted (like the previous
     #   `DELETE`), so ids keep growing across examples.
     # * MySQL — `DELETE` per base table with `FOREIGN_KEY_CHECKS` off for

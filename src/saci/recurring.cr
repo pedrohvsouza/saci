@@ -12,32 +12,44 @@ module Saci
   # Saci::Recurring.cron("*/5 * * * *", "refresh-stats") do
   #   RefreshStatsJob.perform_later({})
   # end
+  # Saci::Recurring.daily("03:00 America/Sao_Paulo", "etl:census") do
+  #   CensusImportJob.perform_later({})
+  # end
   #
-  # # In your server entrypoint (ONE replica — see dedup note below):
+  # Saci::Recurring.configure(store: :db) # optional: shared state + run log
   # Saci::Recurring.start
   # ```
   #
   # Semantics:
-  # - Timezone: UTC everywhere. Cron fields are evaluated against `Time.utc`.
+  # - Time zones: cron entries are evaluated in their own zone
+  #   (`time_zone:`, a sixth cron field, or `Recurring.time_zone`, UTC by
+  #   default). DST: a time skipped when clocks go forward runs shifted by
+  #   the gap; a time repeated when clocks go back runs once, unless the
+  #   hour field is `*` (then it runs in both passes, keeping the cadence).
   # - Missed ticks collapse to a single catch-up run: after firing, the next
   #   due time is computed from *now*, never replayed as a burst. Jobs MUST
   #   still be idempotent (at-least-once, like every other queue).
   # - Single-flight per key: a fire is skipped while its key is already
   #   running (extra ticks skip, never overlap, never queue).
-  # - Blocks must be fast (a single `perform_later`): `run_due` executes
+  # - Blocks should be fast (a single `perform_later`): `run_due` executes
   #   blocks inline, so a slow block delays the scheduler tick. Long work
   #   belongs in the job, which can additionally declare
   #   `limits_concurrency to: 1` for its own overlap guard.
-  # - Multi-replica: run `start` on ONE replica. If every replica must run
-  #   the loop, set `cache_dedup = true` with a shared (`RedisStore`) Cache
-  #   backend so duplicate fires for the same due-minute collapse to one.
-  #   The claim is `exist?`+`write` (no atomic SET NX in the Cache API), so
-  #   it is best-effort under exact-tie races — idempotent jobs stay
-  #   required. Cache failures fail OPEN (the job still runs; the in-process
-  #   single-flight guard always applies). Default is in-memory only.
+  # - Stores: `:memory` (default) keeps state and a bounded run log in the
+  #   process; run `start` on ONE replica. `:db` (`Recurring::Db`) keeps
+  #   the next due time, the running mark and the run log in the database:
+  #   every replica may run `start`, each slot fires once, and a restart
+  #   neither re-runs a finished slot nor skips one that came due while
+  #   the process was down (it fires once on the next tick).
+  # - `cache_dedup = true` (with a shared `RedisStore` Cache) is the older
+  #   best-effort multi-replica guard for the memory store: duplicate
+  #   fires for the same due-minute collapse to one. The claim is
+  #   `exist?`+`write`, so exact-tie races can still double-fire; cache
+  #   failures fail OPEN.
   module Recurring
-    DEFAULT_TICK      = 30.seconds
-    DEFAULT_DEDUP_TTL = 1.hour
+    DEFAULT_TICK        = 30.seconds
+    DEFAULT_DEDUP_TTL   = 1.hour
+    DEFAULT_MEMORY_RUNS = 200
 
     # Five-field cron (minute hour dom month dow), parsed stdlib-only.
     # Each field: `*`, `*/n`, `n`, `a-b`, `a-b/n`, lists (`1,15,30`).
@@ -89,29 +101,67 @@ module Saci
         true
       end
 
-      # Strictly after `after`, at minute resolution.
-      def next_after(after : Time) : Time
-        from = Time.utc(after.year, after.month, after.day, after.hour, after.minute) + 1.minute
-        day0 = Time.utc(from.year, from.month, from.day)
+      # Next matching wall-clock minute strictly after `after`, evaluated
+      # in `location` and returned in UTC. A time that falls in a DST gap
+      # runs shifted forward by the gap (02:30 becomes 03:30); a time that
+      # repeats when clocks go back runs once, at its first occurrence,
+      # unless the hour field is `*`, which runs in both passes.
+      def next_after(after : Time, location : Time::Location = Time::Location::UTC) : Time
+        after = after.to_utc
+        local = after.in(location)
+        day0 = Time.utc(local.year, local.month, local.day)
+        hours = @hours.try(&.to_a.sort!) || (0..23).to_a
+        minutes = @minutes.try(&.to_a.sort!) || (0..59).to_a
+        best = nil.as(Time?)
         SCAN_DAYS.times do |offset|
           day = day0 + offset.days
+          if (b = best) && day - 1.day > b
+            return b
+          end
           next unless date_matches?(day)
-          if offset == 0
-            finish = day + 1.day
-            t = from
-            while t < finish
-              return t if matches?(t)
-              t += 1.minute
+          hours.each do |hour|
+            minutes.each do |minute|
+              wall = Time.utc(day.year, day.month, day.day, hour, minute)
+              lower = wall_instants(wall, location) do |instant|
+                best = instant if instant > after && ((b = best).nil? || instant < b)
+              end
+              if (b = best) && lower > b + 3.hours
+                return b
+              end
             end
-          else
-            hours = @hours
-            minutes = @minutes
-            hour = hours ? hours.min : 0
-            minute = minutes ? minutes.min : 0
-            return Time.utc(day.year, day.month, day.day, hour, minute)
           end
         end
+        if b = best
+          return b
+        end
         raise ArgumentError.new("recurring: cron expression has no match within #{SCAN_DAYS} days")
+      end
+
+      # Yields the instants a wall-clock time maps to in `location` and
+      # returns the earliest instant any later wall time could map to.
+      private def wall_instants(wall : Time, location : Time::Location, & : Time ->) : Time
+        before = location.lookup(wall - 1.day).offset
+        after = location.lookup(wall + 1.day).offset
+        first = wall - before.seconds
+        first_ok = location.lookup(first).offset == before
+        if before == after
+          yield first
+        else
+          second = wall - after.seconds
+          second_ok = location.lookup(second).offset == after
+          if first_ok && second_ok
+            early, late = first < second ? {first, second} : {second, first}
+            yield early
+            yield late if @hours.nil?
+          elsif first_ok
+            yield first
+          elsif second_ok
+            yield second
+          else
+            yield first
+          end
+        end
+        wall - Math.max(before, after).seconds
       end
 
       private def date_matches?(time : Time) : Bool
@@ -191,6 +241,15 @@ module Saci
 
     abstract class Schedule
       abstract def next_after(after : Time) : Time
+
+      # Due time of a freshly registered (or rescheduled) entry.
+      abstract def first_due(now : Time) : Time
+
+      # Identifies the schedule in the database store: a changed key
+      # reschedules the entry instead of reusing the stored due time.
+      abstract def key : String
+
+      abstract def description : String
     end
 
     # Fixed cadence. First fire is one interval after registration
@@ -205,20 +264,58 @@ module Saci
       def next_after(after : Time) : Time
         after + @span
       end
+
+      def first_due(now : Time) : Time
+        now + @span
+      end
+
+      def key : String
+        "every:#{@span.total_milliseconds.to_i64}ms"
+      end
+
+      def description : String
+        "every #{@span}"
+      end
     end
 
-    # Wall-clock cron schedule (UTC). Registration is due for the current
-    # minute when it matches, so a matching minute fires on the first tick.
+    # Wall-clock cron schedule evaluated in `location` (UTC unless the
+    # entry names a zone). Registration is due for the current minute
+    # when it matches, so a matching minute fires on the first tick.
     class Cron < Schedule
       getter expr : CronExpr
       getter source : String
+      getter location : Time::Location
 
-      def initialize(@source : String)
+      # `source` may end with an IANA zone (`"0 3 * * * America/Sao_Paulo"`);
+      # it must agree with `location` when both are given.
+      def initialize(source : String, location : Time::Location? = nil)
+        parts = source.split
+        if parts.size == 6
+          zone = Recurring.location(parts.pop)
+          if location && location.name != zone.name
+            raise ArgumentError.new("recurring: cron #{source.inspect} names #{zone.name} but time_zone: is #{location.name}")
+          end
+          location = zone
+        end
+        @source = parts.join(" ")
+        @location = location || Time::Location::UTC
         @expr = CronExpr.parse(@source)
       end
 
       def next_after(after : Time) : Time
-        @expr.next_after(after)
+        @expr.next_after(after, @location)
+      end
+
+      def first_due(now : Time) : Time
+        next_after(now - 1.minute)
+      end
+
+      def key : String
+        "cron:#{@source}@#{@location.name}"
+      end
+
+      def description : String
+        @location.name == "UTC" ? @source : "#{@source} (#{@location.name})"
       end
     end
 
@@ -228,10 +325,65 @@ module Saci
       getter block : Proc(Nil)
       property last_run : Time?
       property next_due : Time
+      property last_status : String?
+      property last_error : String?
+      property last_finished : Time?
+      property? synced : Bool = false
 
       def initialize(@name : String, @schedule : Schedule, @block : Proc(Nil), @next_due : Time)
       end
+
+      def time_zone : Time::Location
+        s = @schedule
+        s.is_a?(Cron) ? s.location : Time::Location::UTC
+      end
     end
+
+    # One execution of an entry, from the run log. `status` is
+    # `"running"`, `"succeeded"`, `"failed"` or `"abandoned"` (the process
+    # died mid-run and a later fire took over).
+    struct Run
+      getter id : String
+      getter name : String
+      getter scheduled_at : Time?
+      getter started_at : Time
+      getter finished_at : Time?
+      getter status : String
+      getter error : String?
+      getter host : String?
+
+      def initialize(@id : String, @name : String, @scheduled_at : Time?, @started_at : Time,
+                     @finished_at : Time? = nil, @status : String = "running",
+                     @error : String? = nil, @host : String? = nil)
+      end
+
+      def duration : Time::Span?
+        @finished_at.try { |f| f - @started_at }
+      end
+
+      def finish(at : Time, error : String?) : Run
+        Run.new(@id, @name, @scheduled_at, @started_at, at, error ? "failed" : "succeeded", error, @host)
+      end
+    end
+
+    # Current state of one recurring task, as the dashboard shows it.
+    # In the database store this reflects every replica.
+    struct TaskStatus
+      getter name : String
+      getter schedule : String
+      getter next_due : Time?
+      getter last_run : Time?
+      getter last_status : String?
+      getter last_error : String?
+      getter last_finished : Time?
+      getter running : Bool
+
+      def initialize(@name : String, @schedule : String, @next_due : Time?, @last_run : Time?,
+                     @last_status : String?, @last_error : String?, @last_finished : Time?, @running : Bool)
+      end
+    end
+
+    STORES = {:memory, :db}
 
     @@entries = {} of String => Entry
     @@inflight = Set(String).new
@@ -239,22 +391,131 @@ module Saci
     @@running = false
     @@cache_dedup = false
     @@dedup_ttl : Time::Span = DEFAULT_DEDUP_TTL
+    @@time_zone : Time::Location = Time::Location::UTC
+    @@store : Symbol = :memory
+    @@memory_runs = [] of Run
+    @@memory_run_limit = DEFAULT_MEMORY_RUNS
 
     # Fixed-cadence entry. `name` must be unique (else `ArgumentError`).
     def self.every(span : Time::Span, name : String, &block : ->) : Entry
-      register(name, Interval.new(span), Time.utc + span, &block)
+      register(name, Interval.new(span), &block)
     end
 
-    # Cron entry (`"*/5 * * * *"`). Raises `ArgumentError` on bad syntax
-    # or an expression with no match in ~4 years (e.g. Feb 30).
-    def self.cron(expr : String, name : String, &block : ->) : Entry
-      schedule = Cron.new(expr)
-      register(name, schedule, schedule.next_after(Time.utc - 1.minute), &block)
+    # Cron entry (`"*/5 * * * *"`). The expression is evaluated in
+    # `time_zone:` (an IANA name or a `Time::Location`), in a zone named
+    # as a sixth field (`"0 3 * * * America/Sao_Paulo"`), or else in
+    # `Recurring.time_zone` (UTC by default). Raises `ArgumentError` on
+    # bad syntax, an unknown zone, or an expression with no match in ~4
+    # years (e.g. Feb 30).
+    def self.cron(expr : String, name : String, time_zone : String | Time::Location | Nil = nil, &block : ->) : Entry
+      register(name, Cron.new(expr, schedule_location(expr, time_zone)), &block)
     end
 
-    # Next wall-clock time strictly after `after` matching `expr` (UTC).
-    def self.next_after(expr : String, after : Time) : Time
-      CronExpr.parse(expr).next_after(after)
+    # Daily entry at a wall-clock time: `daily("03:00", "etl")` or
+    # `daily("03:00 America/Sao_Paulo", "etl")`. Same as the matching
+    # `cron("0 3 * * *", ...)`.
+    def self.daily(at : String, name : String, time_zone : String | Time::Location | Nil = nil, &block : ->) : Entry
+      cron(daily_expr(at), name, time_zone, &block)
+    end
+
+    # Keeps the time partitions of `table` (made with `create_table ...,
+    # partition_by: {range: :column}`) created ahead of time: registers a
+    # cron entry, `"partitions:<table>"` by default, that runs
+    # `Record.create_time_partitions(table, every:, ahead:)`. Periods and
+    # the cron schedule use `time_zone` (UTC by default). Create the first
+    # partitions in the migration as well, since the entry only fires on
+    # its schedule:
+    #
+    # ```
+    # Saci::Recurring.maintain_partitions(:readings, every: :month, ahead: 3)
+    # ```
+    def self.maintain_partitions(table : String | Symbol, *, every period : Symbol = :month, ahead : Int32 = 3,
+                                 cron expr : String = "0 0 * * *", time_zone : String | Time::Location | Nil = nil,
+                                 name : String? = nil, db : DB::Database? = nil) : Entry
+      unless Record::TIME_PARTITION_PERIODS.includes?(period)
+        raise ArgumentError.new("recurring: partition period must be one of #{Record::TIME_PARTITION_PERIODS.join(", ")} (got #{period.inspect})")
+      end
+      zone = time_zone.try { |tz| location(tz) }
+      boundaries = zone || Time::Location::UTC
+      cron(expr, name || "partitions:#{table}", zone) do
+        target = db || Record.connection
+        Record.create_time_partitions(table, every: period, ahead: ahead, time_zone: boundaries, db: target)
+        nil
+      end
+    end
+
+    # `"03:00 America/Sao_Paulo"` → `"0 3 * * * America/Sao_Paulo"`.
+    def self.daily_expr(at : String) : String
+      parts = at.split
+      unless (parts.size == 1 || parts.size == 2) && (m = parts[0].match(/\A(\d{1,2}):(\d{2})\z/))
+        raise ArgumentError.new("recurring: daily time must look like \"03:00\" or \"03:00 America/Sao_Paulo\" (got #{at.inspect})")
+      end
+      hour, minute = m[1].to_i, m[2].to_i
+      unless hour < 24 && minute < 60
+        raise ArgumentError.new("recurring: daily time out of range #{at.inspect}")
+      end
+      (["#{minute} #{hour} * * *"] + parts[1..]).join(" ")
+    end
+
+    # Next time strictly after `after` matching `expr`, in `time_zone`
+    # (or a zone named in `expr`); UTC by default.
+    def self.next_after(expr : String, after : Time, time_zone : String | Time::Location | Nil = nil) : Time
+      Cron.new(expr, time_zone.try { |tz| location(tz) }).next_after(after)
+    end
+
+    # Loads an IANA zone (`"America/Sao_Paulo"`, `"UTC"`). Raises
+    # `ArgumentError` for unknown names.
+    def self.location(zone : String | Time::Location) : Time::Location
+      return zone if zone.is_a?(Time::Location)
+      return Time::Location::UTC if zone == "UTC" || zone == "Etc/UTC"
+      Time::Location.load(zone)
+    rescue ex : Time::Location::InvalidLocationNameError | Time::Location::InvalidTZDataError | File::NotFoundError
+      raise ArgumentError.new("recurring: unknown time zone #{zone.inspect}")
+    end
+
+    # Default zone for cron entries registered without one.
+    def self.time_zone : Time::Location
+      @@mutex.synchronize { @@time_zone }
+    end
+
+    def self.time_zone=(zone : String | Time::Location) : Nil
+      loc = location(zone)
+      @@mutex.synchronize { @@time_zone = loc }
+    end
+
+    # Where schedule state and the run log live: `:memory` (default, one
+    # process) or `:db` (see `Recurring::Db`).
+    def self.store : Symbol
+      @@mutex.synchronize { @@store }
+    end
+
+    def self.store=(value : Symbol) : Nil
+      unless STORES.includes?(value)
+        raise ArgumentError.new("recurring: unknown store #{value.inspect} (expected :memory or :db)")
+      end
+      @@mutex.synchronize do
+        @@store = value
+        @@entries.each_value { |e| e.synced = false }
+      end
+    end
+
+    # One-call setup for the database store:
+    #
+    # ```
+    # Saci::Recurring.configure(store: :db, run_retention: 90.days)
+    # ```
+    #
+    # `db:` defaults to the primary database; `lock_timeout:` and
+    # `run_retention:` are described on `Recurring::Db`. Options left out
+    # keep their current value.
+    def self.configure(store : Symbol? = nil, db : DB::Database? = nil,
+                       lock_timeout : Time::Span? = nil, run_retention : Time::Span? = nil,
+                       time_zone : String | Time::Location | Nil = nil) : Nil
+      Db.db = db if db
+      Db.lock_timeout = lock_timeout if lock_timeout
+      Db.run_retention = run_retention if run_retention
+      self.time_zone = time_zone if time_zone
+      self.store = store if store
     end
 
     def self.entries : Array(Entry)
@@ -286,7 +547,8 @@ module Saci
       end
     end
 
-    # Spec isolation: stops the loop, clears entries, resets dedup options.
+    # Spec isolation: stops the loop, clears entries and the in-memory run
+    # log, and resets dedup, time zone and store options.
     def self.reset! : Nil
       @@mutex.synchronize do
         @@running = false
@@ -294,7 +556,12 @@ module Saci
         @@inflight.clear
         @@cache_dedup = false
         @@dedup_ttl = DEFAULT_DEDUP_TTL
+        @@time_zone = Time::Location::UTC
+        @@store = :memory
+        @@memory_runs.clear
+        @@memory_run_limit = DEFAULT_MEMORY_RUNS
       end
+      Db.reset!
     end
 
     def self.cache_dedup : Bool
@@ -313,6 +580,18 @@ module Saci
       @@mutex.synchronize { @@dedup_ttl = ttl }
     end
 
+    # Runs kept by the in-memory store (oldest dropped first).
+    def self.memory_run_limit : Int32
+      @@mutex.synchronize { @@memory_run_limit }
+    end
+
+    def self.memory_run_limit=(limit : Int32) : Nil
+      @@mutex.synchronize do
+        @@memory_run_limit = limit
+        trim_memory_runs
+      end
+    end
+
     def self.running? : Bool
       @@mutex.synchronize { @@running }
     end
@@ -322,8 +601,25 @@ module Saci
     # now first (missed ticks collapse to ONE catch-up run), skips while
     # its key is already running (single-flight), and reports block
     # errors through `Saci::Job.report_error` without failing the tick.
+    # Every fire is recorded in the run log.
+    #
+    # With the `:db` store the due slot is claimed in the database first
+    # (see `Recurring::Db`), so across any number of replicas each slot
+    # runs once; a replica that loses the claim picks up the new due time
+    # and skips.
     def self.run_due(now : Time = Time.utc) : Int32
-      due = @@mutex.synchronize { @@entries.values.select { |e| e.next_due <= now } }
+      db_store = store == :db
+      if db_store
+        Db.prune_if_due(now)
+        @@mutex.synchronize { @@entries.values.reject(&.synced?) }.each do |entry|
+          begin
+            Db.sync(entry, now)
+          rescue ex
+            Job.report_error("recurring:#{entry.name}", ex)
+          end
+        end
+      end
+      due = @@mutex.synchronize { @@entries.values.select { |e| (!db_store || e.synced?) && e.next_due <= now } }
       fired = 0
       due.each do |entry|
         claimed = @@mutex.synchronize do
@@ -341,19 +637,60 @@ module Saci
               next
             end
           end
+          slot = entry.next_due
+          next_due = entry.schedule.next_after(now)
+          if db_store
+            begin
+              next unless Db.claim(entry, slot, next_due, now)
+            rescue ex
+              Job.report_error("recurring:#{entry.name}", ex)
+              next
+            end
+          end
           entry.last_run = now
-          entry.next_due = entry.schedule.next_after(now)
+          entry.next_due = next_due
+          entry.last_status = "running"
+          run = start_run(entry, slot, now, db_store)
+          error = nil.as(String?)
           begin
             entry.block.call
           rescue ex
+            error = "#{ex.class}: #{ex.message}"
             Job.report_error("recurring:#{entry.name}", ex)
           end
+          finish_run(entry, run, error, db_store)
           fired += 1
         ensure
           @@mutex.synchronize { @@inflight.delete(entry.name) }
         end
       end
       fired
+    end
+
+    # Recent runs, newest first (optionally for one entry). Reads the
+    # database run log with the `:db` store, otherwise the in-memory log.
+    def self.runs(name : String? = nil, limit : Int32 = 50) : Array(Run)
+      return Db.runs(name, limit) if store == :db
+      @@mutex.synchronize do
+        list = @@memory_runs.reverse
+        list = list.select { |r| r.name == name } if name
+        list.first(limit)
+      end
+    end
+
+    # The newest run of `name`, if any.
+    def self.last_run(name : String) : Run?
+      runs(name, 1).first?
+    end
+
+    # Status of every task: registered entries, plus (with the `:db`
+    # store) tasks other replicas registered.
+    def self.tasks : Array(TaskStatus)
+      return Db.tasks if store == :db
+      entries.sort_by(&.name).map do |e|
+        running = @@mutex.synchronize { @@inflight.includes?(e.name) }
+        TaskStatus.new(e.name, e.schedule.description, e.next_due, e.last_run, e.last_status, e.last_error, e.last_finished, running)
+      end
     end
 
     # Supervised scheduler loop: `run_due` every `tick` (default 30s).
@@ -387,13 +724,61 @@ module Saci
       "recurring:#{name}:#{Time.utc(slot.year, slot.month, slot.day, slot.hour, slot.minute).to_unix}"
     end
 
-    private def self.register(name : String, schedule : Schedule, first_due : Time, &block : ->) : Entry
+    private def self.schedule_location(expr : String, time_zone : String | Time::Location | Nil) : Time::Location?
+      return location(time_zone) if time_zone
+      return nil if expr.split.size == 6
+      self.time_zone
+    end
+
+    private def self.register(name : String, schedule : Schedule, &block : ->) : Entry
       @@mutex.synchronize do
         raise ArgumentError.new("recurring: duplicate entry #{name.inspect}") if @@entries.has_key?(name)
-        entry = Entry.new(name, schedule, block, first_due)
+        entry = Entry.new(name, schedule, block, schedule.first_due(Time.utc))
         @@entries[name] = entry
         entry
       end
+    end
+
+    private def self.start_run(entry : Entry, slot : Time, now : Time, db_store : Bool) : Run
+      run = Run.new(Random::Secure.hex(16), entry.name, slot, now, host: System.hostname)
+      if db_store
+        begin
+          Db.record_start(run)
+        rescue ex
+          Job.report_error("recurring:#{entry.name}", ex)
+        end
+      else
+        @@mutex.synchronize do
+          @@memory_runs << run
+          trim_memory_runs
+        end
+      end
+      run
+    end
+
+    private def self.finish_run(entry : Entry, run : Run, error : String?, db_store : Bool) : Nil
+      finished = run.finish(Time.utc, error)
+      entry.last_status = finished.status
+      entry.last_error = error
+      entry.last_finished = finished.finished_at
+      if db_store
+        begin
+          Db.record_finish(entry, finished)
+        rescue ex
+          Job.report_error("recurring:#{entry.name}", ex)
+        end
+      else
+        @@mutex.synchronize do
+          if idx = @@memory_runs.index { |r| r.id == run.id }
+            @@memory_runs[idx] = finished
+          end
+        end
+      end
+    end
+
+    private def self.trim_memory_runs : Nil
+      excess = @@memory_runs.size - @@memory_run_limit
+      @@memory_runs.shift(excess) if excess > 0
     end
 
     # Best-effort cross-replica claim via Cache (see module docs).
