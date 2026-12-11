@@ -1084,7 +1084,7 @@ end
 
 describe "saci runners in a --geo app" do
   it "load saci/geo next to the driver" do
-    dir = File.join("/tmp/opencode", "saci-cli-geo-#{Random.rand(1_000_000)}")
+    dir = File.join(SPEC_TMP, "saci-cli-geo-#{Random.rand(1_000_000)}")
     begin
       Saci::CLI::New.create("geoapp", dir: dir, skip_shards: true, skip_git: true, db: "postgres", geo: true)
       Dir.cd(dir) do

@@ -88,9 +88,9 @@ describe "saci new scaffold" do
       Saci::CLI::New.parse_opts(["blog", "--db=postgres", "--geo"])[:geo].should be_true
       Saci::CLI::New.parse_opts(["blog"])[:geo].should be_false
       expect_raises(Saci::CLI::Error, /--geo needs --db=postgres/) do
-        Saci::CLI::New.create("nogeo", dir: File.join("/tmp/opencode", "saci-new-nogeo-#{Random.rand(1_000_000)}"), skip_shards: true, skip_git: true, geo: true)
+        Saci::CLI::New.create("nogeo", dir: File.join(SPEC_TMP, "saci-new-nogeo-#{Random.rand(1_000_000)}"), skip_shards: true, skip_git: true, geo: true)
       end
-      dir = File.join("/tmp/opencode", "saci-new-geoapp-#{Random.rand(1_000_000)}")
+      dir = File.join(SPEC_TMP, "saci-new-geoapp-#{Random.rand(1_000_000)}")
       begin
         Saci::CLI::New.create("geoapp", dir: dir, skip_shards: true, skip_git: true, db: "postgres", geo: true)
         {"src/geoapp.cr", "db/migrate.cr", "spec/spec_helper.cr"}.each do |file|
