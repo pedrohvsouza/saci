@@ -104,7 +104,7 @@ module Saci
         {% is_action = options[:action] ? true : false %}
         {% layout = options[:layout].nil? ? false : options[:layout] %}
         {% if tmpl.is_a?(SymbolLiteral) || tmpl.is_a?(StringLiteral) %}
-          {% views_root = system("pwd").strip + "/src/views" %}
+          {% views_root = "src/views" %}
           {% ctrl_path = @type.name.stringify.split("::").map { |p| p.gsub(/Controller$/, "").underscore }.join("/") %}
           {% if tmpl.is_a?(SymbolLiteral) %}
             {% template = ctrl_path + "/" + tmpl.id.stringify %}
@@ -115,14 +115,14 @@ module Saci
           {% end %}
           {% if layout.is_a?(StringLiteral) %}
             @__content = __saci_buffered do |__saci_rts_view_io|
-              ECR.embed("{{views_root + "/" + template + ".ecr"}}", "__saci_rts_view_io")
+              __saci_embed({{views_root + "/" + template + ".ecr"}}, "__saci_rts_view_io")
             end
             __saci_buffered do |__saci_rts_layout_io|
-              ECR.embed("{{views_root + "/layouts/" + layout.id.stringify + ".ecr"}}", "__saci_rts_layout_io")
+              __saci_embed({{views_root + "/layouts/" + layout.id.stringify + ".ecr"}}, "__saci_rts_layout_io")
             end
           {% else %}
             __saci_buffered do |__saci_rts_view_io|
-              ECR.embed("{{views_root + "/" + template + ".ecr"}}", "__saci_rts_view_io")
+              __saci_embed({{views_root + "/" + template + ".ecr"}}, "__saci_rts_view_io")
             end
           {% end %}
         {% else %}

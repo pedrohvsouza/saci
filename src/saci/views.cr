@@ -450,6 +450,25 @@ module Saci
   end
 
   class Controller
+    # Compiled templates, keyed by "path|io": `ecr/process` forks a child
+    # process, and the render macros expand once per call site and per
+    # controller that types them, so without this the same template is
+    # processed dozens of times per build. The macro interpreter mutates
+    # this literal in place, so it caches across expansions.
+    # :nodoc:
+    ECR_CACHE = {} of Nil => Nil
+
+    # `ECR.embed` that runs `ecr/process` once per template and build; the
+    # expansion is the same code (locals and blocks work as before).
+    # :nodoc:
+    macro __saci_embed(path, io_name)
+      {% key = path + "|" + io_name %}
+      {% unless ::Saci::Controller::ECR_CACHE[key] %}
+        {% ::Saci::Controller::ECR_CACHE[key] = run("ecr/process", path, io_name) %}
+      {% end %}
+      {{ ::Saci::Controller::ECR_CACHE[key] }}
+    end
+
     # Declares view-facing instance variables with a typed default, so
     # Crystal does not make them nilable just because an action assigns
     # them:
@@ -507,11 +526,11 @@ module Saci
     # (`layout: false` skips the layout). `status:` sets the response code
     # (e.g. `render_template :new, status: 422`). Templates see controller
     # instance variables (`@post`) and helpers — escape output with `h()`.
-    # Views resolve from `<project>/src/views` (the compile-time working
-    # directory — shard resolution already requires building from the
+    # Views resolve from `src/views`, relative to the compile-time working
+    # directory (shard resolution already requires building from the
     # project root, so this holds for apps and specs alike).
     macro render_template(name, layout = "application", status = 200)
-      {% views_root = system("pwd").strip + "/src/views" %}
+      {% views_root = "src/views" %}
       {% ctrl_path = @type.name.stringify.split("::").map { |p| p.gsub(/Controller$/, "").underscore }.join("/") %}
       {% if name.is_a?(SymbolLiteral) && !name.id.stringify.includes?("/") %}
         {% template = ctrl_path + "/" + name.id.stringify %}
@@ -520,15 +539,15 @@ module Saci
       {% end %}
       {% if layout.is_a?(StringLiteral) %}
         @__content = __saci_buffered do |__saci_view_io|
-          ECR.embed("{{views_root + "/" + template + ".ecr"}}", "__saci_view_io")
+          __saci_embed({{views_root + "/" + template + ".ecr"}}, "__saci_view_io")
         end
         __saci_layout_html = __saci_buffered do |__saci_layout_io|
-          ECR.embed("{{views_root + "/layouts/" + layout.id.stringify + ".ecr"}}", "__saci_layout_io")
+          __saci_embed({{views_root + "/layouts/" + layout.id.stringify + ".ecr"}}, "__saci_layout_io")
         end
         render html: __saci_layout_html, status: {{status}}
       {% else %}
         __saci_view_html = __saci_buffered do |__saci_view_io|
-          ECR.embed("{{views_root + "/" + template + ".ecr"}}", "__saci_view_io")
+          __saci_embed({{views_root + "/" + template + ".ecr"}}, "__saci_view_io")
         end
         render html: __saci_view_html, status: {{status}}
       {% end %}
@@ -545,7 +564,7 @@ module Saci
     # Buffers are block-scoped (`__saci_buffered`) so a partial that renders
     # another partial can never rebind/clobber the caller's buffer.
     macro render_partial(path, **locals)
-      {% views_root = system("pwd").strip + "/src/views" %}
+      {% views_root = "src/views" %}
       {% if locals.keys.map(&.id.stringify).includes?("collection") %}
         {% parts = path.id.stringify.split("/") %}
         {% base = parts.last %}
@@ -556,7 +575,7 @@ module Saci
           ({{locals["collection".id]}}).each do |__saci_item|
             {{local_name.id}} = __saci_item
             __saci_collection_out << __saci_buffered do |__saci_collection_io|
-              ECR.embed("{{views_root + "/" + path.id.stringify + ".ecr"}}", "__saci_collection_io")
+              __saci_embed({{views_root + "/" + path.id.stringify + ".ecr"}}, "__saci_collection_io")
             end
           end
         end
@@ -567,7 +586,7 @@ module Saci
           {% end %}
         {% end %}
         __saci_buffered do |__saci_partial_io|
-          ECR.embed("{{views_root + "/" + path.id.stringify + ".ecr"}}", "__saci_partial_io")
+          __saci_embed({{views_root + "/" + path.id.stringify + ".ecr"}}, "__saci_partial_io")
         end
       {% end %}
     end
