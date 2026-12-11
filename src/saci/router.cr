@@ -1383,7 +1383,27 @@ module Saci
         context.response.content_type = "application/json"
         context.response.print({error: "Not Found"}.to_json)
       else
-        render_server_error(context, request, path, ex)
+        if status = Controller.rescue_response_status(ex)
+          render_rescue_response(context, status, ex)
+        else
+          render_server_error(context, request, path, ex)
+        end
+      end
+    end
+
+    # Status from `rescue_responses`. Server errors (5xx) keep the
+    # exception message out of the body, like `render_server_error`.
+    private def render_rescue_response(context : HTTP::Server::Context, status : Int32, ex : Exception) : Nil
+      Saci.logger.error(exception: ex) { "#{ex.class} rendered as #{status}" } if status >= 500
+      response = context.response
+      response.status_code = status
+      if Middleware.accepts_html?(context.request)
+        response.content_type = "text/html; charset=utf-8"
+        response.print(Exceptions.html_for(status, context.request))
+      else
+        response.content_type = "application/json"
+        message = status >= 500 ? HTTP::Status.new(status).description : ex.message
+        response.print({error: message || HTTP::Status.new(status).description}.to_json)
       end
     end
 

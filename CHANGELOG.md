@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **`rescue_responses` sets the response status.** An exception that no
+  `rescue_from` handles is answered with the status registered for its
+  class name instead of 500 (`Saci::Record::StatementTimeout` gives 503).
+  4xx bodies carry the exception message; 5xx bodies only the status
+  text, and the exception is logged.
+- **Fixed: the GC tuner stopped for good when one sample raised.** The
+  error is logged and the next sample runs.
+
 ## 0.11.0 — 2026-12-11
 
 Saci grows into PostgreSQL-heavy, data-heavy apps. Models get UUID,

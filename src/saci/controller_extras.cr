@@ -657,10 +657,9 @@ module Saci
       params.wrap!(root, opts.included_keys, opts.excluded_keys)
     end
 
-    # Registers the HTTP status used for an exception class name. This is a
-    # registry/helper: the built-in router renders `ParameterMissing`/
-    # `RoutingError`/`UnknownFormat` itself; custom middleware or a future
-    # exceptions app can consult `rescue_response_status`.
+    # Registers the HTTP status used for an exception class name (exact
+    # name). The router answers an exception no `rescue_from` handled with
+    # that status instead of 500.
     def self.register_rescue_response(name : String, status : Int32 | Symbol) : Nil
       @@rescue_responses[name] = status.is_a?(Int32) ? status : status_code_for(status.as(Symbol))
     end

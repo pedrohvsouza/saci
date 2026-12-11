@@ -8,6 +8,12 @@ require "./support/spec_tmp"
 class SpecExtrasBoomError < Exception
 end
 
+class SpecExtrasBadGatewayError < Exception
+end
+
+class SpecExtrasGoneError < Exception
+end
+
 module SpecExtrasEvents
   private def extras_event(name : String) : Nil
     response.headers["X-Events"] = (response.headers["X-Events"]? || "") + name + ";"
@@ -527,10 +533,19 @@ class SpecExtrasRescueWithController < Saci::Controller
 end
 
 class SpecExtrasResponsesController < Saci::Controller
-  rescue_responses({"SpecExtrasBoomError" => :bad_gateway})
+  rescue_responses({"SpecExtrasBadGatewayError" => :bad_gateway})
+  rescue_responses({"SpecExtrasGoneError" => :gone})
 
   def index
     render json: {ok: true}
+  end
+
+  def boom
+    raise SpecExtrasBadGatewayError.new("secret detail")
+  end
+
+  def gone
+    raise SpecExtrasGoneError.new("record archived")
   end
 end
 
@@ -607,6 +622,8 @@ def spec_extras_router : Saci::Router
 
     r.get "/rescue-with/boom", SpecExtrasRescueWithController, :boom
     r.get "/responses", SpecExtrasResponsesController, :index
+    r.get "/responses/boom", SpecExtrasResponsesController, :boom
+    r.get "/responses/gone", SpecExtrasResponsesController, :gone
   end
 end
 
@@ -1035,8 +1052,17 @@ describe "controller extras (integration)" do
   end
 
   it "records rescue_responses mappings" do
-    Saci::Controller.rescue_response_status_for("SpecExtrasBoomError").should eq(502)
+    Saci::Controller.rescue_response_status_for("SpecExtrasBadGatewayError").should eq(502)
     session.not_nil!.get("/responses").status_code.should eq(200)
+  end
+
+  it "answers unhandled exceptions with their rescue_responses status" do
+    resp = session.not_nil!.get("/responses/boom")
+    resp.status_code.should eq(502)
+    resp.body.should_not contain("secret detail")
+    resp = session.not_nil!.get("/responses/gone")
+    resp.status_code.should eq(410)
+    JSON.parse(resp.body)["error"].should eq("record archived")
   end
 end
 
