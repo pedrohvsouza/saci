@@ -2,6 +2,45 @@
 
 ## Unreleased
 
+- **Recurring jobs with time zones and a database store.** Entries take a
+  time zone (`time_zone:`, a sixth cron field or `Recurring.daily("03:00
+  America/Sao_Paulo", ...)`) with DST handling. `Recurring.configure(store:
+  :db)` keeps schedule state and a pruned run log in the database, claims
+  each slot with one conditional `UPDATE` so any number of replicas run it
+  once, and survives restarts without re-running or skipping. The job
+  dashboard lists recurring tasks and their runs.
+- **Table partitioning (PostgreSQL).** `create_table ..., partition_by:
+  {range: :measured_at}` (also list and hash), `create_partition`,
+  `attach_partition`, `detach_partition`, introspection, schema dump
+  support, `Record.create_time_partitions(every:, ahead:)` and
+  `Recurring.maintain_partitions`. `create_hypertable` when TimescaleDB is
+  installed. Composite primary keys now load correctly from schema dumps.
+- **Full-text search on both databases.** `search_scope :search, against:
+  {title: "A", body: "B"}, config:, unaccent:, prefix:` uses a `tsvector`
+  on PostgreSQL and FTS5 on SQLite, with ranking and highlighting.
+  `add_search_index` and `t.tsvector` (generated, stored) set up the
+  index; schema dumps keep generated columns and text search
+  configurations.
+- **pgvector.** `t.vector :embedding, dimensions:`, the `Saci::Vector`
+  column type, `nearest_neighbors(:embedding, vec, k:, distance:)` with
+  `neighbor_distance`, and `hnsw` / `ivfflat` indexes with distance
+  opclasses.
+- **Optional geo module.** `require "saci/geo"` adds
+  `Saci::Geo::Geometry` (EWKB and GeoJSON), `t.geometry` / `t.geography`,
+  `within`, `intersects`, `in_bbox`, `dwithin`, `nearest`, `ST_AsMVT`
+  vector tiles, and the `render_mvt` / `render_geojson` controller
+  helpers. `saci new --db=postgres --geo` sets it up. Not loaded by
+  `require "saci"`.
+- **Tenant scoping.** `acts_as_tenant :column` scopes every query of a
+  model to the fiber-local `Saci::Tenant.current`, fills and protects the
+  column, raises `NoTenantSet` without a tenant (`without_tenant` opts
+  out), and carries the tenant into jobs. Controllers use
+  `set_current_tenant_by`. Raw SQL is not scoped.
+- **`Saci::Fetch`.** An HTTP client for ingestion: retries with backoff and
+  `Retry-After`, timeouts, redirects, conditional GET, resumable streaming
+  downloads, SHA-256 of the body and a size limit.
+- Custom column types work on a model class hierarchy, and SQLite raises a
+  clear error for SQL types it cannot parse.
 - **More model column types, and custom ones.** Models can declare
   `UUID`, `Int16`, `Float32`, `Array(Int32)`, `Array(Int64)`,
   `Array(Float64)` and `Hash(String, String)` columns (native `uuid`,
