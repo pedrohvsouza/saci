@@ -1,5 +1,6 @@
 require "./route_helpers"
 require "./routes_macro"
+require "./tenant"
 
 module Saci
   # Rails-like router (ActionDispatch equivalent).
@@ -977,6 +978,10 @@ module Saci
     end
 
     private def dispatch(controller : Controller.class, action : Symbol, ctx : HTTP::Server::Context, params : Params) : Nil
+      Saci::Tenant.isolate { dispatch_action(controller, action, ctx, params) }
+    end
+
+    private def dispatch_action(controller : Controller.class, action : Symbol, ctx : HTTP::Server::Context, params : Params) : Nil
       ctrl = controller.new(ctx, params, action)
       # Secure defaults first so filters/actions can still override them.
       SecureHeaders.apply!(ctx.response)

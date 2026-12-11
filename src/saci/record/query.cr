@@ -1182,7 +1182,11 @@ module Saci
         ad = adapter
         sets = [] of String
         vals = [] of Value
+        tenant_col = @klass.__saci_tenant_column
         attrs.each do |k, v|
+          if k.to_s == tenant_col && !Saci::Tenant.unscoped?
+            raise Saci::Tenant::TenantImmutable.new("update_all cannot change #{@klass.name}##{tenant_col} (use Saci::Tenant.without_tenant to move rows between tenants)")
+          end
           sets << "#{Record.quote(k, ad)} = ?"
           vals << Record.to_db(v, ad)
         end
@@ -1505,11 +1509,15 @@ module Saci
       end
 
       private def where_sql : String
-        @conditions.empty? ? "" : " WHERE #{@conditions.join(" AND ")}"
+        conditions = @conditions
+        if tenant = @klass.__saci_tenant_condition(adapter)
+          conditions = [tenant] + conditions
+        end
+        conditions.empty? ? "" : " WHERE #{conditions.join(" AND ")}"
       end
 
       private def joins_sql : String
-        @joins.empty? ? "" : " " + @joins.join(" ")
+        @joins.empty? ? "" : " " + Saci::Tenant.resolve_joins(@joins.join(" "), adapter)
       end
 
       private def group_sql : String

@@ -4,6 +4,7 @@ require "set"
 require "./job_middleware"
 require "./job_gid"
 require "./job_batch"
+require "./tenant"
 
 module Saci
   # ActiveJob-style background jobs (in-process adapters plus a durable DB
@@ -185,9 +186,11 @@ module Saci
 
     # Recorded enqueues while the `:test` adapter is active. `queue` and
     # `priority` reflect `queue_as`/prefix/`set(...)` selectors; `wait_until`
-    # is the resolved run time (nil means immediately).
+    # is the resolved run time (nil means immediately); `tenant` is the
+    # `Saci::Tenant` the job will run in.
     alias Enqueued = NamedTuple(
-      job: String, payload: String, queue: String, priority: Int32, wait_until: Time?)
+      job: String, payload: String, queue: String, priority: Int32, wait_until: Time?,
+      tenant: String?)
 
     @@enqueued = [] of Enqueued
     @@enqueued_mutex = Mutex.new
@@ -204,9 +207,10 @@ module Saci
 
     private def self.record_enqueued(job : String, payload : String, queue : String,
                                      priority : Int32, run_at : Time) : Nil
+      body, tenant = Saci::Tenant.unwrap_job_payload(payload)
       @@enqueued_mutex.synchronize do
-        @@enqueued << {job: job, payload: payload, queue: queue,
-                       priority: priority, wait_until: run_at}
+        @@enqueued << {job: job, payload: body, queue: queue,
+                       priority: priority, wait_until: run_at, tenant: tenant.try(&.to_s)}
       end
     end
 
@@ -234,9 +238,10 @@ module Saci
       instance.__saci_set_payload(payload)
 
       accepted = false
+      wire_json = Saci::Tenant.wrap_job_payload(payload_json)
       middleware.run(instance, -> {
         accepted = instance.__saci_run_enqueue(-> {
-          dispatch_enqueue(job_class, payload_json, queue_name, priority_value,
+          dispatch_enqueue(job_class, wire_json, queue_name, priority_value,
             run_at, wait, batch_id, mode, key)
         })
       })
@@ -348,6 +353,15 @@ module Saci
                      checkpoint : Array(String)? = nil,
                      checkpoint_sink : Proc(Array(String), Nil)? = nil,
                      enforce_in_memory_unique : Bool = true) : Nil
+      Saci::Tenant.around_job(payload_json) do |body|
+        execute_in_tenant(job_class, body, attempt, checkpoint, checkpoint_sink, enforce_in_memory_unique)
+      end
+    end
+
+    private def self.execute_in_tenant(job_class : Base.class, payload_json : String, attempt : Int32,
+                                       checkpoint : Array(String)?,
+                                       checkpoint_sink : Proc(Array(String), Nil)?,
+                                       enforce_in_memory_unique : Bool) : Nil
       notify_perform_observers(job_class, payload_json, attempt)
       if enforce_in_memory_unique && (mode = job_class.__saci_unique_mode)
         key = job_class.__saci_unique_key(payload_json)
@@ -410,8 +424,10 @@ module Saci
     # uniqueness reservation, matching the existing contract) but still
     # applies callbacks, middleware, rescue handlers and retry rules.
     def self.perform_now(job_class : Base.class, payload_json : String) : Nil
-      notify_perform_observers(job_class, payload_json, 1)
-      execute_guarded(job_class, payload_json, 1, nil, nil)
+      Saci::Tenant.around_job(payload_json) do |body|
+        notify_perform_observers(job_class, body, 1)
+        execute_guarded(job_class, body, 1, nil, nil)
+      end
     end
 
     # In-process concurrency slots, keyed by each job's `limits_concurrency`

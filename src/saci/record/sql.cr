@@ -22,6 +22,9 @@ module Saci
     # Bind values may be given as an array or as trailing arguments
     # (`select_value(sql, 1, "a")`). An array argument is always the bind
     # list: to bind a single `Array(String)` value, wrap it (`[["a", "b"]]`).
+    #
+    # Raw SQL is never tenant-scoped (`acts_as_tenant`): filter by
+    # `Saci::Tenant.current` yourself.
     def self.select_all(sql : String, args : Array = [] of Value, *, db : DB::Database | DB::Connection = connection) : Array(Hash(String, Value))
       rows = [] of Hash(String, Value)
       query_compat(db, sql, bind_values(args, db)) do |rs|
@@ -159,7 +162,9 @@ module Saci
       # `find_by_sql`). Columns the model declares are read with their
       # declared types; any other selected column is kept as an extra
       # (`record["distance"]`). STI rows are instantiated as the class named
-      # by their type column. No default scope is applied.
+      # by their type column. No default scope is applied, and neither is
+      # the `acts_as_tenant` condition: filter by `Saci::Tenant.current`
+      # yourself.
       #
       # ```
       # Sector.find_by_sql("SELECT s.*, ST_Area(s.geom) AS area FROM sectors s WHERE s.city_id = ?", [city.id])

@@ -175,6 +175,8 @@ type behind `Saci::`.
 | Capybara, Selenium | `Saci::SystemTest` (headless Chrome via the DevTools protocol) |
 | pg_search, Searchkick (basic search) | `search_scope` + `add_search_index` (PostgreSQL `tsvector`, SQLite FTS5) |
 | neighbor (pgvector) | `t.vector`, `Saci::Vector`, `nearest_neighbors` |
+| acts_as_tenant | `acts_as_tenant :column`, `Saci::Tenant.with_tenant` / `without_tenant`, `set_current_tenant_by` (raw SQL is not scoped) |
+| Faraday + faraday-retry, Down | `Saci::Fetch` (retries, conditional GET, resumable downloads, SHA-256) |
 | ActiveAdmin, Administrate | `saci g admin` scaffold |
 | Sentry hooks | `Saci.error_reporter = ->(ex : Exception) { ... }` |
 

@@ -66,6 +66,7 @@ require "./saci/db_tasks"
 require "./saci/support/all"
 require "./saci/graphql"
 require "./saci/office"
+require "./saci/fetch"
 
 module Saci
 end

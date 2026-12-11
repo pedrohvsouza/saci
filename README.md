@@ -904,6 +904,70 @@ column holding `[1,2,3]`, so models still round-trip vectors there, but
 `nearest_neighbors` needs PostgreSQL. `add_column :reports, :embedding,
 :vector, size: 1024` adds a column to an existing table.
 
+### Tenant scoping
+
+`acts_as_tenant` scopes a model to `Saci::Tenant.current` (Rails
+`acts_as_tenant`). The column can hold any key type: integer, string or
+UUID.
+
+```crystal
+class School < ApplicationRecord
+  column id : Int64, primary: true
+  column municipality_code : String
+  belongs_to :municipality, foreign_key: :municipality_code
+  acts_as_tenant :municipality_code
+end
+
+Saci::Tenant.with_tenant("3556206") do
+  School.count                     # WHERE "schools"."municipality_code" = '3556206'
+  School.create!(name: "Centro")   # municipality_code filled in
+  Network.joins(:schools).count    # the JOIN is scoped too
+end
+
+School.count                                  # raises Saci::Tenant::NoTenantSet
+Saci::Tenant.without_tenant { School.count }  # every tenant (ETL, admin, seeds)
+Saci::Tenant.with_tenant(municipality) { }    # a record stands for its primary key
+```
+
+- Every query on the model gets the tenant condition when it runs: `all`,
+  `where`, `find`, aggregates, `update_all`, `delete_all`, association
+  readers, `includes` and symbol `joins` / `left_joins`. `unscoped`,
+  `unscope(:where)`, `or` and `invert_where` keep it. Only
+  `without_tenant` removes it.
+- New records take the column from the current tenant. A value for another
+  tenant fails validation. A `belongs_to` whose foreign key is the tenant
+  column must point to an existing row.
+- Changing the column of a saved record (`save`, `update_columns`,
+  `update_all`) raises `Saci::Tenant::TenantImmutable`; `update_all` may
+  move rows inside `without_tenant`.
+- `insert_all` / `upsert_all` fill the column, raise
+  `Saci::Tenant::TenantMismatch` for rows of another tenant, and an upsert
+  never updates a conflicting row that belongs to another tenant.
+- Uniqueness validations are checked within the tenant.
+- Raw SQL is never scoped: `find_by_sql`, `select_all` and friends,
+  `joins("...")` strings and `copy_from`. Add the condition yourself.
+
+The tenant lives on the current fiber. Concurrent requests and jobs cannot
+see each other's tenant, and a fiber started with `spawn` starts without
+one. Controllers set it per request, and the router clears it when the
+request ends:
+
+```crystal
+class ApplicationController < Saci::Controller
+  set_current_tenant_by { request.headers["X-Municipality"]? }  # runs before other filters
+end
+
+class ReportsController < ApplicationController
+  def show
+    set_current_tenant(params["city"])   # or set it in an action
+    render json: {tenant: current_tenant}
+  end
+end
+```
+
+Jobs enqueued inside a tenant run inside the same tenant on every adapter.
+The `:test` adapter records it in `Saci::Job.enqueued_jobs[i][:tenant]`.
+
 ## Databases
 
 ```crystal
@@ -1663,6 +1727,56 @@ send_csv rows, filename: "users.csv"
 
 XLSX is written as a ZIP package using the stdlib DEFLATE implementation.
 PDFs use the standard Helvetica fonts. CSV follows RFC 4180.
+
+## Fetching remote data
+
+`Saci::Fetch` is a small HTTP client for ingesting public data. Every
+result carries the status, headers, body (or file path), SHA-256 of the
+body, size and fetch time.
+
+```crystal
+result = Saci::Fetch.get("https://example.org/data.json")
+result.body     # => "{...}"
+result.sha256   # => "9f86d0..."
+result.bytes    # => 1834
+result.fetched_at
+
+cache = Saci::Fetch::FileCache.new("tmp/fetch")       # or MemoryCache.new
+census = Saci::Fetch.download("https://example.org/census.zip",
+  to: "data/raw/census.zip", cache: cache, max_bytes: 2_000_000_000)
+census.path           # => "data/raw/census.zip"
+census.not_modified?  # => true when the server answered 304 (the file is kept)
+
+# Conditional GET with validators kept elsewhere (e.g. a raw-data table):
+Saci::Fetch.get(url, etag: row.etag, last_modified: row.last_modified).not_modified?
+```
+
+- **Retries**: network errors, timeouts, truncated bodies, 5xx and 429 are
+  retried (`retries: 3`) with exponential backoff and jitter (`base_delay:`,
+  `max_delay:`). A `Retry-After` header (seconds or date, capped by
+  `max_retry_after:`) replaces the computed delay. Other statuses, and a 5xx
+  that survives the retries, raise `Saci::Fetch::HTTPError` (its `result`
+  holds the response). Pass `raise_on_error: false` to get the result
+  instead. A network error on every attempt raises `Saci::Fetch::NetworkError`.
+- **Timeouts**: `connect_timeout:` (10 s) and `read_timeout:` (60 s).
+- **Redirects**: followed up to `max_redirects:` (5), then
+  `Saci::Fetch::TooManyRedirects`. `Authorization` and `Cookie` are not
+  sent to another origin, and non-HTTP locations are refused.
+- **Conditional GET**: with a cache (or explicit `etag:` /
+  `last_modified:`) the request sends `If-None-Match` /
+  `If-Modified-Since`. A 304 returns the cached body or file, with
+  `not_modified?` set.
+- **Downloads**: `to:` streams the body into `<to>.part` and hashes it
+  while writing. The file is renamed into place when it is complete. After
+  a dropped connection, in the same call or a later one, the download
+  resumes with `Range` and `If-Range` (strong `ETag` or `Last-Modified`).
+  If the file changed on the server, it starts over.
+- **Size limit**: `max_bytes:` checks `Content-Length` and the streamed
+  size and raises `Saci::Fetch::TooLarge`, deleting the partial file.
+
+`Saci::Fetch::Client.new(**options)` keeps the options for several calls.
+`client.sleeper` replaces the wait between retries, which is useful in
+specs.
 
 ## Localization and time zones
 
