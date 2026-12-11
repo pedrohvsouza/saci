@@ -1,6 +1,40 @@
 # Changelog
 
-## Unreleased
+## 0.11.0 — 2026-12-11
+
+Saci grows into PostgreSQL-heavy, data-heavy apps. Models get UUID,
+`smallint`, `real`, typed arrays, `hstore` and custom column types;
+schema dumps keep PostGIS and other extension types, index methods and
+operator classes, schemas, partitions and materialized views; raw SQL
+helpers, `COPY` bulk loads, advisory locks and statement timeouts cover
+ETL work. Full-text search works on PostgreSQL (`tsvector`) and SQLite
+(FTS5) through one `search_scope`, with pgvector similarity search and an
+opt-in PostGIS module (`require "saci/geo"`). Auth gains non-integer ids
+and named scopes, plus phone one-time codes, a database-backed throttle
+and blind indexes. Recurring jobs take time zones and run once across
+replicas, models can be tenant-scoped, `Saci::Fetch` downloads remote
+data, and static files and `send_file` answer HTTP ranges. Turbo and
+Stimulus are served as cached files that run under the default CSP, and
+the `:db` job adapter has a built-in worker.
+
+**Behavior changes:**
+- `send_file` infers the content type from the file extension (it was
+  always `application/octet-stream`) and sets a strong `ETag`; static
+  files also get a strong `ETag`, so existing ETags change once.
+- The auth session stores the user id as a string (old integer sessions
+  still resolve). `Saci::Auth.session_key`, `redirect_key` and
+  `token_key` return `Symbol | String`. `login` keeps the return-to
+  target, and the generated `SessionsController` redirects to
+  `after_authentication_url` instead of `/`.
+- `clean_database!` on PostgreSQL empties tables in every schema, not
+  only `public`.
+- `Query#readonly` now marks the loaded records read-only (it was a
+  no-op).
+- `saci task`, `runner`, `console` and `db:seed` load every folder under
+  `src/` by default (`load_paths` in `config/application.yml` changes
+  it), so code outside the old fixed folders is now compiled into them.
+- The compression middleware no longer compresses `206` responses and
+  only buffers responses it may compress.
 
 - **Recurring jobs with time zones and a database store.** Entries take a
   time zone (`time_zone:`, a sixth cron field or `Recurring.daily("03:00
