@@ -427,8 +427,9 @@ module Saci
       #
       # `UUID`, `Int16`, `Float32`, `Array(Int32)`, `Array(Int64)`,
       # `Array(Float64)` and `Hash(String, String)` (`hstore` on
-      # PostgreSQL) are built in as well. Any other type must have a
-      # converter registered with `Saci::Record.register_type`.
+      # PostgreSQL) are built in as well. Any other type needs a
+      # `Saci::Record::Type(T)` converter (checked at compile time) that is
+      # registered with `Saci::Record.register_type` at boot.
       macro column(decl, primary = false, default = nil)
         {% ctype = decl.type.stringify %}
         {% if ctype.ends_with?("?") %}
@@ -453,6 +454,14 @@ module Saci
         {% custom = !["Int16", "Int32", "Int64", "Float32", "Float64", "String", "Bool", "Time", "Bytes", "UUID",
                       "Array(String)", "Array(Int32)", "Array(Int64)", "Array(Float64)", "Hash(String, String)",
                       "BigDecimal"].includes?(ptype) %}
+        {% if custom %}
+          macro finished
+            \{% t = {{decl.type}}.resolve %}
+            \{% unless Saci::Record::TypeBase.all_subclasses.any? { |s| s.superclass.type_vars.size == 1 && t <= s.superclass.type_vars.first.resolve } %}
+              \{% raise "Saci::Record.column {{decl.var}} in #{@type}: #{t} is not a built-in column type and no Saci::Record::Type(#{t}) converter is defined. Built-in: Int16, Int32, Int64, Float32, Float64, String, Bool, Time, Date, Bytes, UUID, Decimal, JSON, Array(String), Array(Int32), Array(Int64), Array(Float64), Hash(String, String). For another type, subclass Saci::Record::Type(#{t}) and call Saci::Record.register_type." %}
+            \{% end %}
+          end
+        {% end %}
         @{{decl.var.id}} : {{ptype.id}}?
 
         def {{decl.var.id}} : {{ptype.id}}?

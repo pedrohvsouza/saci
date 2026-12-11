@@ -36,6 +36,20 @@ Saci::Record.register_type(TypesMoney, TypesMoneyType.new, migration_type: :mone
 
 record TypesUnregistered, x : Int32
 
+class TypesUnregisteredType < Saci::Record::Type(TypesUnregistered)
+  def db_type(adapter : Saci::Record::Adapter) : String
+    "INTEGER"
+  end
+
+  def to_db(value : TypesUnregistered, adapter : Saci::Record::Adapter) : Saci::Record::Value
+    value.x.to_i64
+  end
+
+  def from_db(raw : Saci::Record::Value) : TypesUnregistered?
+    Saci::Record.to_i64(raw).try { |x| TypesUnregistered.new(x.to_i32) }
+  end
+end
+
 abstract class TypesShape
   abstract def sides : Int32
 
@@ -352,7 +366,32 @@ describe "model column types" do
     drawing.square.should be_a(TypesSquare)
   end
 
-  it "raises a clear error for a column type nobody registered" do
+  it "fails to compile a column whose type has no converter" do
+    root = File.expand_path("..", __DIR__)
+    dir = File.join(root, "tmp", "types_compile_#{Random::Secure.hex(4)}")
+    Dir.mkdir_p(dir)
+    begin
+      source = File.join(dir, "bad.cr")
+      File.write(source, <<-CR)
+        require "../../src/saci"
+
+        record Widget, size : Int32
+
+        class Gadget < Saci::Record::Base
+          column id : Int64, primary: true
+          column widget : Widget
+        end
+        CR
+      output = IO::Memory.new
+      status = Process.run("crystal", ["build", "--no-codegen", source], output: output, error: output, chdir: root)
+      status.success?.should be_false
+      output.to_s.should contain("Saci::Record.column widget in Gadget: Widget is not a built-in column type")
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+
+  it "raises a clear error for a converter that was never registered" do
     expect_raises(ArgumentError, /No column type registered for TypesUnregistered/) do
       TypesBroken.new
     end

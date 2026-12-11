@@ -794,8 +794,10 @@ Product.where(price: Money.new(1999))
 
 `from_db` receives stored values and user input alike (form strings,
 fixture values) and returns nil when it cannot convert. Override
-`read(rs, adapter)` to decode a driver-specific object. A model whose
-column type was never registered raises `ArgumentError` on first use.
+`read(rs, adapter)` to decode a driver-specific object. A column whose
+type is neither built in nor has a `Saci::Record::Type(T)` converter
+(for `T` or one of its ancestors) fails to compile; a converter that is
+defined but never registered raises `ArgumentError` on first use.
 Serializer `attributes` that expose a custom value directly need the type
 to define `to_json(JSON::Builder)`; `record.as_json`/`to_json` use the
 converter.

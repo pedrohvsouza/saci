@@ -48,8 +48,9 @@
   JSON elsewhere). `column id : UUID, primary: true` works through
   create, find, where, associations, fixtures, JSON, dirty tracking and
   bulk insert. Apps and shards register their own types with
-  `Saci::Record.register_type(T, converter)`; an unregistered type now
-  raises `ArgumentError` on first use instead of failing to compile. New
+  `Saci::Record.register_type(T, converter)`. A column type that is
+  neither built in nor has a `Saci::Record::Type(T)` converter still
+  fails to compile. New
   migration helpers: `t.smallint`, `t.real`, `t.timestamptz`,
   `t.integer_array`, `t.bigint_array`, `t.float_array`.
 - **PostgreSQL schema fidelity.** Schema dumps keep types Saci does not
