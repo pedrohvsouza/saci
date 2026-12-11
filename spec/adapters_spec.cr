@@ -1,5 +1,6 @@
 require "spec"
 require "../src/saci"
+require "./support/spec_tmp"
 
 {% if env("PG_URL") %}
   require "pg"
@@ -29,7 +30,7 @@ describe "database adapters" do
   end
 
   it "records the adapter on connect" do
-    path = "/tmp/opencode/saci_adapter_probe.db"
+    path = "#{SPEC_TMP}/saci_adapter_probe.db"
     File.delete(path) if File.exists?(path)
     Saci::Record.connect("sqlite3://#{path}")
     begin
@@ -115,7 +116,7 @@ describe "database adapters" do
   end
 
   it "rolls back in reverse manifest order without rowid" do
-    path = "/tmp/opencode/saci_rollback_probe.db"
+    path = "#{SPEC_TMP}/saci_rollback_probe.db"
     File.delete(path) if File.exists?(path)
     db = DB.open("sqlite3://#{path}")
     begin
@@ -234,7 +235,7 @@ describe "database adapters" do
   end
 
   it "raises IrreversibleMigration when rolling back change_column/remove_foreign_key" do
-    path = "/tmp/opencode/saci_irreversible_probe.db"
+    path = "#{SPEC_TMP}/saci_irreversible_probe.db"
     File.delete(path) if File.exists?(path)
     db = DB.open("sqlite3://#{path}")
     begin
@@ -253,7 +254,7 @@ describe "database adapters" do
   end
 
   it "SQLite round-trips create_table FKs, renames and rollback inverts" do
-    path = "/tmp/opencode/saci_fk_probe.db"
+    path = "#{SPEC_TMP}/saci_fk_probe.db"
     File.delete(path) if File.exists?(path)
     db = DB.open("sqlite3://#{path}")
     begin
@@ -313,7 +314,7 @@ describe "database adapters" do
   end
 
   it "SQLite round-trips rename_table with rollback inverting" do
-    path = "/tmp/opencode/saci_rename_probe.db"
+    path = "#{SPEC_TMP}/saci_rename_probe.db"
     File.delete(path) if File.exists?(path)
     db = DB.open("sqlite3://#{path}")
     begin
@@ -444,7 +445,7 @@ describe "database adapters" do
   end
 
   it "SQLite round-trips enum, string arrays and precision timestamps with rollback" do
-    path = "/tmp/opencode/saci_p2_probe.db"
+    path = "#{SPEC_TMP}/saci_p2_probe.db"
     File.delete(path) if File.exists?(path)
     db = DB.open("sqlite3://#{path}")
     begin

@@ -1,12 +1,13 @@
 require "spec"
 require "../src/saci"
+require "./support/spec_tmp"
 
 # Enables real threads for this process when compiled with
 # multithreading (`crystal spec -Dexecution_context`); without the flag
 # it is a no-op and everything below still passes single-threaded.
 Saci.enable_multithreading!
 
-CONC_DB_PATH = "/tmp/opencode/saci_concurrency_test.db"
+CONC_DB_PATH = "#{SPEC_TMP}/saci_concurrency_test.db"
 
 class ConcWidget < Saci::Record::Base
   column id : Int64, primary: true

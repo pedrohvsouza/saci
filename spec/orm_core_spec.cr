@@ -1,6 +1,7 @@
 require "spec"
 require "file"
 require "../src/saci"
+require "./support/spec_tmp"
 
 class CreateCoreProducts < Saci::Record::Migration
   def change
@@ -65,7 +66,7 @@ class CoreProductKind < Saci::Record::Base
   validates :name, uniqueness: true
 end
 
-ORM_CORE_DB_PATH = "/tmp/opencode/saci_orm_core_test.db"
+ORM_CORE_DB_PATH = "#{SPEC_TMP}/saci_orm_core_test.db"
 
 def core_db : DB::Database
   Saci::Record::Base.connection.as(DB::Database)
@@ -288,7 +289,7 @@ describe "Saci::Record ORM core gaps" do
       dump.should contain(":decimal")
       dump.should contain("BigDecimal.new(\"1.25\")")
 
-      fresh_path = "/tmp/opencode/saci_orm_core_schema.db"
+      fresh_path = "#{SPEC_TMP}/saci_orm_core_schema.db"
       File.delete(fresh_path) if File.exists?(fresh_path)
       fresh = DB.open("sqlite3://#{fresh_path}")
       begin

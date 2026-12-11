@@ -1,8 +1,9 @@
 require "spec"
 require "file_utils"
 require "../src/saci"
+require "./support/spec_tmp"
 
-JOB_EXTRAS_DB_PATH = "/tmp/opencode/saci_job_extras_test.db"
+JOB_EXTRAS_DB_PATH = "#{SPEC_TMP}/saci_job_extras_test.db"
 
 class JobExtrasUser < Saci::Record::Base
   column id : Int64, primary: true

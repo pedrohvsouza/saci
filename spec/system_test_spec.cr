@@ -1,5 +1,6 @@
 require "spec"
 require "../src/saci"
+require "./support/spec_tmp"
 
 class SystemTestPageController < Saci::Controller
   def index
@@ -87,7 +88,7 @@ describe Saci::SystemTest do
       page.execute_script("document.body.dataset.probe = 'ok'")
       page.execute_script("document.body.dataset.probe").as_s.should eq("ok")
 
-      screenshot = File.join("/tmp/opencode", "saci-system-#{Random.rand(1_000_000)}.png")
+      screenshot = File.join(SPEC_TMP, "saci-system-#{Random.rand(1_000_000)}.png")
       begin
         page.screenshot(screenshot)
         File.size(screenshot).should be > 0
@@ -109,7 +110,7 @@ describe Saci::SystemTest do
   it "attaches a file to a file input" do
     pending! "Chrome/Chromium not found (set CHROME_BIN)" unless Saci::SystemTest.available?
 
-    path = File.join("/tmp/opencode", "saci-upload-#{Process.pid}-#{Random.rand(1_000_000)}.txt")
+    path = File.join(SPEC_TMP, "saci-upload-#{Process.pid}-#{Random.rand(1_000_000)}.txt")
     File.write(path, "avatar-bytes")
     begin
       Saci::SystemTest.serve(system_test_router, timeout: 10.seconds) do |page|

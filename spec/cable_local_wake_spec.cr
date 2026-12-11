@@ -2,8 +2,9 @@ require "spec"
 require "file_utils"
 require "../src/saci"
 require "../src/saci/cable_testing"
+require "./support/spec_tmp"
 
-CABLE_WAKE_DB_PATH = "/tmp/opencode/saci_cable_wake_test.db"
+CABLE_WAKE_DB_PATH = "#{SPEC_TMP}/saci_cable_wake_test.db"
 
 # A fresh SQLite file per run, so ids (and therefore `last_seen`) start at 0.
 File.delete(CABLE_WAKE_DB_PATH) if File.exists?(CABLE_WAKE_DB_PATH)

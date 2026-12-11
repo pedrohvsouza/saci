@@ -7,6 +7,7 @@ require "../src/saci/policy"
 require "../src/saci/policy_controller"
 require "../src/saci/search"
 require "../src/saci/openapi"
+require "./support/spec_tmp"
 
 class CreateExtrasSchema < Saci::Record::Migration
   def change
@@ -132,7 +133,7 @@ class ExtrasPostsController < Saci::Controller
   end
 end
 
-EXTRAS_DB_PATH = "/tmp/opencode/saci_extras_test.db"
+EXTRAS_DB_PATH = "#{SPEC_TMP}/saci_extras_test.db"
 
 def extras_controller : ExtrasPostsController
   request = HTTP::Request.new("GET", "/extras/posts")

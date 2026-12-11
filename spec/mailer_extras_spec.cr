@@ -3,6 +3,7 @@ require "file_utils"
 require "http/server"
 require "socket"
 require "../src/saci"
+require "./support/spec_tmp"
 
 # Exercise the helper module through a small includer instead of polluting
 # every spec's top-level namespace (other test helpers may define similar
@@ -328,7 +329,7 @@ describe "mailer attachments (G77)" do
   end
 
   it "reads attachment content from a path" do
-    dir = "/tmp/opencode/saci-attach-#{Random.rand(1_000_000)}"
+    dir = "#{SPEC_TMP}/saci-attach-#{Random.rand(1_000_000)}"
     Dir.mkdir_p(dir)
     path = File.join(dir, "blob.bin")
     File.write(path, Bytes[0_u8, 1_u8, 2_u8, 255_u8])
@@ -688,7 +689,7 @@ end
 describe "DKIM signing (G79)" do
   it "adds a verifiable DKIM-Signature header" do
     key = extras_dkim_key
-    dir = "/tmp/opencode/saci-dkim-#{Random.rand(1_000_000)}"
+    dir = "#{SPEC_TMP}/saci-dkim-#{Random.rand(1_000_000)}"
     Dir.mkdir_p(dir)
     begin
       priv_path = File.join(dir, "priv.pem")
@@ -779,7 +780,7 @@ end
 
 describe "file-based mailer layouts (G222)" do
   it "wraps parts with registered layout files" do
-    dir = "/tmp/opencode/saci-layout-#{Random.rand(1_000_000)}"
+    dir = "#{SPEC_TMP}/saci-layout-#{Random.rand(1_000_000)}"
     Dir.mkdir_p(dir)
     text_path = File.join(dir, "extras-file-layout.text")
     html_path = File.join(dir, "extras-file-layout.html")

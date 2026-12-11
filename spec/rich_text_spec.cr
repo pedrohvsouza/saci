@@ -1,6 +1,7 @@
 require "spec"
 require "file"
 require "../src/saci"
+require "./support/spec_tmp"
 
 class CreateRichTextPosts < Saci::Record::Migration
   def change
@@ -23,7 +24,7 @@ class RichTextPost < Saci::Record::Base
   has_rich_text :body
 end
 
-RICH_TEXT_DB_PATH = "/tmp/opencode/saci_rich_text_test.db"
+RICH_TEXT_DB_PATH = "#{SPEC_TMP}/saci_rich_text_test.db"
 
 describe "Saci::RichText.sanitize" do
   it "keeps the allowlisted tags and drops their attributes" do

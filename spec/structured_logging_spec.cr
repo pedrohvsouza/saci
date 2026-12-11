@@ -2,6 +2,7 @@ require "spec"
 require "json"
 require "file_utils"
 require "../src/saci"
+require "./support/spec_tmp"
 
 private def log_entry(source : String, message : String, data = Log::Metadata.empty,
                       severity = Log::Severity::Info, exception : Exception? = nil) : Log::Entry
@@ -129,7 +130,7 @@ end
 
 describe "Saci.setup_spec_logging" do
   it "appends test-environment logs to log/test.log" do
-    root = File.join("/tmp/opencode", "saci-spec-log-#{Random.rand(1_000_000)}")
+    root = File.join(SPEC_TMP, "saci-spec-log-#{Random.rand(1_000_000)}")
     old_env = ENV["APP_ENV"]?
     old_root = ENV["SACI_ROOT"]?
     old_level = ENV["LOG_LEVEL"]?

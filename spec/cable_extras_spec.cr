@@ -2,8 +2,9 @@ require "spec"
 require "file_utils"
 require "../src/saci"
 require "../src/saci/cable_testing"
+require "./support/spec_tmp"
 
-CABLE_EXTRAS_DB_PATH = "/tmp/opencode/saci_cable_extras_test.db"
+CABLE_EXTRAS_DB_PATH = "#{SPEC_TMP}/saci_cable_extras_test.db"
 
 class CableExtrasPost < Saci::Record::Base
   column id : Int64, primary: true

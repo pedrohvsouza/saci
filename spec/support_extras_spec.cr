@@ -9,8 +9,9 @@ require "../src/saci/support/notifications"
 require "../src/saci/support/current_attributes"
 require "../src/saci/support/instrumentation"
 require "../src/saci/support/record_extensions"
+require "./support/spec_tmp"
 
-SUPPORT_LOCALE_TMP = "/tmp/opencode/saci-support-i18n"
+SUPPORT_LOCALE_TMP = "#{SPEC_TMP}/saci-support-i18n"
 
 def support_with_i18n(files : Hash(String, String), &block : -> Nil) : Nil
   old_path = Saci::I18n.load_path.dup

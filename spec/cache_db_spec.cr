@@ -1,7 +1,8 @@
 require "spec"
 require "../src/saci"
+require "./support/spec_tmp"
 
-CACHE_DB_TMP = "/tmp/opencode"
+CACHE_DB_TMP = SPEC_TMP
 
 private def cache_db_new(*, namespace : String = "", max_entries : Int32? = nil, max_bytes : Int64? = nil) : Tuple(Saci::Cache::DbStore, String)
   Dir.mkdir_p(CACHE_DB_TMP)

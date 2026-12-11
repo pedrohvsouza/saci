@@ -14,9 +14,10 @@ require "../src/saci/cli/credentials_command"
 require "../src/saci/cli/inspect_command"
 require "../src/saci/cli"
 require "./support/framework_lib"
+require "./support/spec_tmp"
 
 def with_tmp_app(name : String = "cli_test_app", & : String ->) : Nil
-  dir = File.join("/tmp/opencode", "saci-cli-#{name}-#{Random.rand(1_000_000)}")
+  dir = File.join(SPEC_TMP, "saci-cli-#{name}-#{Random.rand(1_000_000)}")
   begin
     Saci::CLI::New.create(name, dir: dir, skip_shards: true, skip_git: true)
     yield dir
@@ -80,7 +81,7 @@ describe "saci new" do
   end
 
   it "refuses non-empty directories" do
-    dir = File.join("/tmp/opencode", "saci-cli-nonempty-#{Random.rand(1_000_000)}")
+    dir = File.join(SPEC_TMP, "saci-cli-nonempty-#{Random.rand(1_000_000)}")
     begin
       Dir.mkdir_p(dir)
       File.write(File.join(dir, "x.txt"), "x")
@@ -239,8 +240,8 @@ describe "saci generate" do
   end
 
   it "clean_all! truncates every connected database" do
-    primary_path = "/tmp/opencode/saci_clean_all_primary_#{Random.rand(1_000_000)}.db"
-    extra_path = "/tmp/opencode/saci_clean_all_extra_#{Random.rand(1_000_000)}.db"
+    primary_path = "#{SPEC_TMP}/saci_clean_all_primary_#{Random.rand(1_000_000)}.db"
+    extra_path = "#{SPEC_TMP}/saci_clean_all_extra_#{Random.rand(1_000_000)}.db"
     begin
       Saci::Record.connect("sqlite3://#{primary_path}")
       # Reuse the conventional "analytics" name so later multidb specs
@@ -303,7 +304,7 @@ describe "saci generate" do
   end
 
   it "creates apps with the picked database" do
-    dir = File.join("/tmp/opencode", "saci-cli-db-pick-#{Random.rand(1_000_000)}")
+    dir = File.join(SPEC_TMP, "saci-cli-db-pick-#{Random.rand(1_000_000)}")
     begin
       Saci::CLI::New.create("dbpickapp", dir: dir, skip_shards: true, skip_git: true, db: "postgres")
       File.read(File.join(dir, "shard.yml")).should contain("will/crystal-pg")
@@ -447,7 +448,7 @@ describe "saci generate" do
   end
 
   it "rejects bad input outside an app" do
-    dir = File.join("/tmp/opencode", "saci-cli-plain-#{Random.rand(1_000_000)}")
+    dir = File.join(SPEC_TMP, "saci-cli-plain-#{Random.rand(1_000_000)}")
     begin
       Dir.mkdir_p(dir)
       Dir.cd(dir) do
@@ -536,7 +537,7 @@ describe "Saci::CLI dispatch" do
   end
 
   it "refuses to test outside an app" do
-    dir = File.join("/tmp/opencode", "saci-cli-notapp-#{Random.rand(1_000_000)}")
+    dir = File.join(SPEC_TMP, "saci-cli-notapp-#{Random.rand(1_000_000)}")
     begin
       Dir.mkdir_p(dir)
       Dir.cd(dir) do
@@ -679,7 +680,7 @@ describe "saci routes" do
   end
 
   it "errors clearly outside an app" do
-    dir = File.join("/tmp/opencode", "saci-cli-noroutes-#{Random.rand(1_000_000)}")
+    dir = File.join(SPEC_TMP, "saci-cli-noroutes-#{Random.rand(1_000_000)}")
     begin
       Dir.mkdir_p(dir)
       File.write(File.join(dir, "shard.yml"), "name: plainapp\n")

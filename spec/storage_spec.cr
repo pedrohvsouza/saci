@@ -1,8 +1,9 @@
 require "spec"
 require "file_utils"
 require "../src/saci"
+require "./support/spec_tmp"
 
-STORAGE_TMP = "/tmp/opencode/saci-storage"
+STORAGE_TMP = "#{SPEC_TMP}/saci-storage"
 
 def with_storage(& : Saci::Storage::DiskService ->) : Nil
   FileUtils.rm_rf(STORAGE_TMP)
@@ -136,7 +137,7 @@ end
 describe "storage public-file mode" do
   it "serves public uploads unsigned, rejects traversal, keeps private signed" do
     ENV["SECRET_KEY_BASE"] = "public-spec-secret"
-    dir = "/tmp/opencode/saci-storage-public"
+    dir = "#{SPEC_TMP}/saci-storage-public"
     begin
       FileUtils.rm_rf(dir)
       Dir.mkdir_p(dir)
@@ -191,7 +192,7 @@ describe "storage public-file mode" do
   end
 
   it "pins per-upload public override over the service default" do
-    dir = "/tmp/opencode/saci-storage-mixed"
+    dir = "#{SPEC_TMP}/saci-storage-mixed"
     begin
       FileUtils.rm_rf(dir)
       Dir.mkdir_p(dir)

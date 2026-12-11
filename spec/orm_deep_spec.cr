@@ -1,6 +1,7 @@
 require "spec"
 require "file"
 require "../src/saci"
+require "./support/spec_tmp"
 
 class CreateDeepOrmTables < Saci::Record::Migration
   def change
@@ -184,7 +185,7 @@ class DeepArticle < Saci::Record::Base
     foreign_key: "deep_article_id", association_foreign_key: "deep_tag_id"
 end
 
-DEEP_DB_PATH = "/tmp/opencode/saci_orm_deep_test.db"
+DEEP_DB_PATH = "#{SPEC_TMP}/saci_orm_deep_test.db"
 
 def deep_db : DB::Database
   Saci::Record::Base.connection.as(DB::Database)

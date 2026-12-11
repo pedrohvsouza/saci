@@ -6,9 +6,10 @@ require "../src/saci"
 require "../src/saci/cli/util"
 require "../src/saci/cli/generate_command"
 require "../src/saci/cli/new_command"
+require "./support/spec_tmp"
 
 private def with_deploy_app(name : String, db : String = "sqlite", devcontainer : Bool = false, & : String ->) : Nil
-  dir = File.join("/tmp/opencode", "saci-deploy-#{name}-#{Random.rand(1_000_000)}")
+  dir = File.join(SPEC_TMP, "saci-deploy-#{name}-#{Random.rand(1_000_000)}")
   begin
     Saci::CLI::New.create(name, dir: dir, skip_shards: true, skip_git: true, db: db, devcontainer: devcontainer)
     yield dir
@@ -76,7 +77,7 @@ describe "deployment/config scaffold" do
     end
 
     it "reads symbol and string keys for an environment section" do
-      path = File.join("/tmp/opencode", "saci-config-#{Random.rand(1_000_000)}.yml")
+      path = File.join(SPEC_TMP, "saci-config-#{Random.rand(1_000_000)}.yml")
       begin
         ENV["SACI_DEPLOY_URL"] = "postgres://user:secret@db.example.com/app"
         File.write(path, <<-YAML)
@@ -106,7 +107,7 @@ describe "deployment/config scaffold" do
     end
 
     it "is reachable through Saci.config_for and Configuration#config_for" do
-      path = File.join("/tmp/opencode", "saci-config-module-#{Random.rand(1_000_000)}.yml")
+      path = File.join(SPEC_TMP, "saci-config-module-#{Random.rand(1_000_000)}.yml")
       begin
         File.write(path, "production:\n  store: memory\n")
         Saci.config_for(:cache, env: "production", path: path)[:store].as_s.should eq("memory")
@@ -141,8 +142,8 @@ describe "deployment/config scaffold" do
     end
 
     it "keeps framework defaults when the files are absent" do
-      Saci::ConfigFile.config_for(:cache, env: "production", path: "/tmp/opencode/definitely-missing.yml").empty?.should be_true
-      Saci::ConfigFile.database_url("production", path: "/tmp/opencode/definitely-missing.yml").should be_nil
+      Saci::ConfigFile.config_for(:cache, env: "production", path: "#{SPEC_TMP}/definitely-missing.yml").empty?.should be_true
+      Saci::ConfigFile.database_url("production", path: "#{SPEC_TMP}/definitely-missing.yml").should be_nil
     end
   end
 
@@ -244,7 +245,7 @@ describe "deployment/config scaffold" do
     end
 
     it "fails doctor for missing runtime directories and redacts passwords" do
-      root = File.join("/tmp/opencode", "saci-doctor-missing-#{Random.rand(1_000_000)}")
+      root = File.join(SPEC_TMP, "saci-doctor-missing-#{Random.rand(1_000_000)}")
       Dir.mkdir_p(root)
       begin
         checks = Saci::Deploy.environment_checks(db_url: "postgres://user:secret@db.example.com/app", root: root)

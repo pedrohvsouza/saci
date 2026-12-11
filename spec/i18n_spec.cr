@@ -1,8 +1,9 @@
 require "spec"
 require "file_utils"
 require "../src/saci"
+require "./support/spec_tmp"
 
-LOCALE_TMP = "/tmp/opencode/saci-i18n"
+LOCALE_TMP = "#{SPEC_TMP}/saci-i18n"
 
 def write_locale_file(name : String, content : String) : String
   Dir.mkdir_p(LOCALE_TMP)

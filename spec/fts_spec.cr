@@ -1,5 +1,6 @@
 require "spec"
 require "../src/saci"
+require "./support/spec_tmp"
 
 class CreateFtsArticles < Saci::Record::Migration
   def change
@@ -65,7 +66,7 @@ class FtsUnindexed < Saci::Record::Base
   column title : String
 end
 
-FTS_DB_PATH = "/tmp/opencode/saci_fts_test.db"
+FTS_DB_PATH = "#{SPEC_TMP}/saci_fts_test.db"
 
 describe "Saci::Record::FTS" do
   before_all do

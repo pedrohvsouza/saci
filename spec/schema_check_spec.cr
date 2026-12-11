@@ -2,6 +2,7 @@ require "spec"
 require "db"
 require "sqlite3"
 require "../src/saci"
+require "./support/spec_tmp"
 
 class SchemaCheckWidget < Saci::Record::Base
   table "sc_widgets"
@@ -66,7 +67,7 @@ def sc_models(*klasses : Saci::Record::Base.class) : Array(Saci::Record::Base.cl
 end
 
 def with_sc_db(statements : Array(String), & : DB::Database -> T) : T forall T
-  path = "/tmp/opencode/saci_schema_check_#{Random.rand(1_000_000_000)}.db"
+  path = "#{SPEC_TMP}/saci_schema_check_#{Random.rand(1_000_000_000)}.db"
   File.delete(path) if File.exists?(path)
   db = DB.open("sqlite3://#{path}")
   begin
@@ -231,7 +232,7 @@ describe "Saci::Record.check_schema!" do
       "CREATE TABLE \"sc_posts\" (\"id\" INTEGER PRIMARY KEY AUTOINCREMENT)",
       "CREATE TABLE \"sc_posts_sc_tags\" (\"sc_post_id\" INTEGER, \"sc_tag_id\" INTEGER)",
     ]) do |primary|
-      path = "/tmp/opencode/saci_schema_check_platform_#{Random.rand(1_000_000_000)}.db"
+      path = "#{SPEC_TMP}/saci_schema_check_platform_#{Random.rand(1_000_000_000)}.db"
       platform = Saci::Record.establish_connection("sc_platform", "sqlite3://#{path}")
       begin
         platform.exec("CREATE TABLE \"sc_accounts\" (\"id\" INTEGER PRIMARY KEY AUTOINCREMENT)")
@@ -258,7 +259,7 @@ describe "Saci::Record.check_schema!" do
 
         # Framework-only named databases (the jobs/cache split) never see
         # the app's models.
-        jobs_path = "/tmp/opencode/saci_schema_check_jobs_#{Random.rand(1_000_000_000)}.db"
+        jobs_path = "#{SPEC_TMP}/saci_schema_check_jobs_#{Random.rand(1_000_000_000)}.db"
         jobs = Saci::Record.establish_connection("sc_jobs", "sqlite3://#{jobs_path}")
         begin
           Saci::Job::Db.ensure_schema!(jobs)

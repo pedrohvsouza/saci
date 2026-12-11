@@ -3,8 +3,9 @@ require "digest/crc32"
 require "compress/deflate"
 require "../src/saci"
 require "../src/saci/office"
+require "./support/spec_tmp"
 
-OFFICE_SPEC_TMP = "/tmp/opencode"
+OFFICE_SPEC_TMP = SPEC_TMP
 Dir.mkdir_p(OFFICE_SPEC_TMP)
 
 def office_tool?(name : String) : Bool

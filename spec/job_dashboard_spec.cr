@@ -2,8 +2,9 @@ require "spec"
 require "file_utils"
 require "../src/saci"
 require "../src/saci/job_dashboard"
+require "./support/spec_tmp"
 
-JOB_DASHBOARD_DB_PATH = "/tmp/opencode/saci_job_dashboard_test.db"
+JOB_DASHBOARD_DB_PATH = "#{SPEC_TMP}/saci_job_dashboard_test.db"
 
 class DashboardProbeJob < Saci::Job::Base
   queue_as :probes

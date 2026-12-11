@@ -1,6 +1,7 @@
 require "spec"
 require "file_utils"
 require "../src/saci"
+require "./support/spec_tmp"
 
 class PreviewSpecMailer < Saci::Mailer::Base
   default_from "noreply@example.com"
@@ -132,7 +133,7 @@ describe "mailer subject encoding" do
   end
 
   it "writes RFC 2047 subjects to .eml files via the file adapter" do
-    dir = "/tmp/opencode/saci-mails-preview-#{Random.rand(1_000_000)}"
+    dir = "#{SPEC_TMP}/saci-mails-preview-#{Random.rand(1_000_000)}"
     old_adapter = Saci::Mailer.delivery_adapter
     old_path = Saci::Mailer.file_path
     begin

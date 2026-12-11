@@ -1,6 +1,7 @@
 require "spec"
 require "file_utils"
 require "../src/saci"
+require "./support/spec_tmp"
 
 # SQLite `STRICT` tables (`create_table :x, strict: true`). Raw DB
 # handles for DDL; model round-trips go through the primary database
@@ -86,8 +87,8 @@ end
 STRICT_MIGRATIONS = [StrictCreateAuthors, StrictCreateEverything, StrictCreateUuids, StrictCreateLoose] of Saci::Record::Migration.class
 
 def with_strict_db(& : DB::Database, String -> Nil) : Nil
-  Dir.mkdir_p("/tmp/opencode")
-  path = File.join("/tmp/opencode", "saci_strict_#{Random.rand(1_000_000_000)}.db")
+  Dir.mkdir_p(SPEC_TMP)
+  path = File.join(SPEC_TMP, "saci_strict_#{Random.rand(1_000_000_000)}.db")
   File.delete(path) if File.exists?(path)
   db = DB.open("sqlite3://#{path}")
   begin

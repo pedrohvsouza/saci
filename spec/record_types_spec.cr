@@ -2,6 +2,7 @@ require "spec"
 require "file_utils"
 require "../src/saci"
 require "../src/saci/testing"
+require "./support/spec_tmp"
 
 {% if env("PG_URL") %}
   require "pg"
@@ -95,7 +96,7 @@ class TypesBroken < Saci::Record::Base
   column thing : TypesUnregistered
 end
 
-TYPES_DB_PATH = "/tmp/opencode/saci_record_types_test.db"
+TYPES_DB_PATH = "#{SPEC_TMP}/saci_record_types_test.db"
 
 def types_db : DB::Database
   Saci::Record::Base.connection.as(DB::Database)

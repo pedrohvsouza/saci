@@ -1,8 +1,9 @@
 require "spec"
 require "file_utils"
 require "../src/saci"
+require "./support/spec_tmp"
 
-APP_CONN_DIR = "/tmp/opencode/saci_app_connection"
+APP_CONN_DIR = "#{SPEC_TMP}/saci_app_connection"
 
 def with_app_connection_sandbox(&)
   FileUtils.rm_rf(APP_CONN_DIR)

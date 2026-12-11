@@ -1,8 +1,9 @@
 require "spec"
 require "file_utils"
 require "../src/saci"
+require "./support/spec_tmp"
 
-PAGE_CACHE_TEST_ROOT = "/tmp/opencode/saci_page_cache_test"
+PAGE_CACHE_TEST_ROOT = "#{SPEC_TMP}/saci_page_cache_test"
 
 describe Saci::PageCache do
   before_each do

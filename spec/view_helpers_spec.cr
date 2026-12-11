@@ -1,6 +1,7 @@
 require "spec"
 require "file_utils"
 require "../src/saci"
+require "./support/spec_tmp"
 
 class ViewHelperAuthor < Saci::Record::Base
   table "view_helper_authors"
@@ -145,7 +146,7 @@ describe "asset pipeline" do
   manifest = {} of String => String
 
   before_each do
-    assets_root = File.join("/tmp/opencode", "saci_assets_#{Process.pid}_#{Time.utc.to_unix_ns}")
+    assets_root = File.join(SPEC_TMP, "saci_assets_#{Process.pid}_#{Time.utc.to_unix_ns}")
     source = File.join(assets_root, "src_assets")
     output = File.join(assets_root, "public", "assets")
     Dir.mkdir_p(File.join(source, "images"))
@@ -241,7 +242,7 @@ describe "asset pipeline" do
       resp.body.should contain(%(src="/assets/#{manifest["app.js"]}"))
       resp.body.should contain(%(title="Feed &amp; Co"))
     end
-    Saci::Assets.configure(root: assets_root, manifest_path: "/tmp/opencode/no-such-manifest.json")
+    Saci::Assets.configure(root: assets_root, manifest_path: "#{SPEC_TMP}/no-such-manifest.json")
     Saci::Views.image_tag("missing.png", alt: "M").should contain(%(src="/assets/missing.png"))
   end
 end

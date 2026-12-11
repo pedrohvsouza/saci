@@ -1,8 +1,9 @@
 require "spec"
 require "http/client"
 require "../src/saci"
+require "./support/spec_tmp"
 
-AUTH_EXTRAS_DB_PATH = "/tmp/opencode/saci_auth_extras_test.db"
+AUTH_EXTRAS_DB_PATH = "#{SPEC_TMP}/saci_auth_extras_test.db"
 
 class AuthExtrasUser < Saci::Record::Base
   column id : Int64, primary: true

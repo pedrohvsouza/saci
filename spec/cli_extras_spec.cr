@@ -6,9 +6,10 @@ require "../src/saci/ci"
 require "../src/saci/db_tasks"
 require "../src/saci/cli"
 require "./support/framework_lib"
+require "./support/spec_tmp"
 
 def with_extras_app(name : String = "cli_extras_app", & : String ->) : Nil
-  dir = File.join("/tmp/opencode", "saci-cli-extras-#{name}-#{Random.rand(1_000_000)}")
+  dir = File.join(SPEC_TMP, "saci-cli-extras-#{name}-#{Random.rand(1_000_000)}")
   begin
     Saci::CLI::New.create(name, dir: dir, skip_shards: true, skip_git: true)
     yield dir
@@ -550,7 +551,7 @@ end
 describe "saci task" do
   it "registers and runs tasks through the DSL" do
     Saci::Task.reset!
-    marker = File.join("/tmp/opencode", "saci-task-dsl-#{Random.rand(1_000_000)}.txt")
+    marker = File.join(SPEC_TMP, "saci-task-dsl-#{Random.rand(1_000_000)}.txt")
     begin
       Saci::Task.define("spec:demo") { File.write(marker, "ran") }
       Saci::Task.names.should contain("spec:demo")
@@ -935,7 +936,7 @@ end
 describe "saci ci" do
   it "runs steps with timing, fails loudly and reports a summary" do
     Saci::CI.reset!
-    marker = File.join("/tmp/opencode", "saci-ci-dsl-#{Random.rand(1_000_000)}.txt")
+    marker = File.join(SPEC_TMP, "saci-ci-dsl-#{Random.rand(1_000_000)}.txt")
     begin
       Saci::CI.step("write") { File.write(marker, "ok") }
       Saci::CI.run("true-command", "true")
