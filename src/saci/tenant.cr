@@ -23,8 +23,8 @@ module Saci
   #   acts_as_tenant :municipality_code
   # end
   #
-  # Saci::Tenant.with_tenant("3556206") do
-  #   School.count                        # WHERE "schools"."municipality_code" = '3556206'
+  # Saci::Tenant.with_tenant("1234567") do
+  #   School.count                        # WHERE "schools"."municipality_code" = '1234567'
   #   School.create!(name: "EMEF Centro") # municipality_code filled in
   # end
   #

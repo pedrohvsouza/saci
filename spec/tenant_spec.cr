@@ -115,13 +115,13 @@ end
 
 def tn_seed : Nil
   Saci::Tenant.without_tenant do
-    TnMunicipality.create!(code: "3556206", name: "Valley")
+    TnMunicipality.create!(code: "1234567", name: "Valley")
     TnMunicipality.create!(code: "3509502", name: "Hill")
     net = TnNetwork.create!(name: "municipal")
-    a = TnSchool.create!(municipality_code: "3556206", tn_network_id: net.id, name: "A1")
-    TnSchool.create!(municipality_code: "3556206", tn_network_id: net.id, name: "A2")
+    a = TnSchool.create!(municipality_code: "1234567", tn_network_id: net.id, name: "A1")
+    TnSchool.create!(municipality_code: "1234567", tn_network_id: net.id, name: "A2")
     b = TnSchool.create!(municipality_code: "3509502", tn_network_id: net.id, name: "B1")
-    TnRoom.create!(municipality_code: "3556206", tn_school_id: a.id, label: "a-room")
+    TnRoom.create!(municipality_code: "1234567", tn_school_id: a.id, label: "a-room")
     TnRoom.create!(municipality_code: "3509502", tn_school_id: b.id, label: "b-room")
   end
 end
@@ -177,7 +177,7 @@ describe Saci::Tenant do
   end
 
   it "builds SQL literals for each key type" do
-    Saci::Tenant.literal("3556206", "String", :postgres).should eq("'3556206'")
+    Saci::Tenant.literal("1234567", "String", :postgres).should eq("'1234567'")
     Saci::Tenant.literal("o'k", "String", :postgres).should eq("'o''k'")
     Saci::Tenant.literal("a\\b", "String", :mysql).should eq("'a\\\\b'")
     Saci::Tenant.literal("42", "Int64", :sqlite).should eq("42")
@@ -190,7 +190,7 @@ describe Saci::Tenant do
   it "wraps and unwraps job payloads" do
     Saci::Tenant.wrap_job_payload(%({"n":1})).should eq(%({"n":1}))
     uuid = UUID.random
-    {"3556206", 12_i64, 5, uuid}.each do |id|
+    {"1234567", 12_i64, 5, uuid}.each do |id|
       wrapped = Saci::Tenant.with_tenant(id) { Saci::Tenant.wrap_job_payload(%([1,2])) }
       body, tenant = Saci::Tenant.unwrap_job_payload(wrapped)
       body.should eq("[1,2]")
@@ -237,25 +237,25 @@ describe "acts_as_tenant" do
   end
 
   it "scopes reads to the current tenant" do
-    Saci::Tenant.with_tenant("3556206") do
+    Saci::Tenant.with_tenant("1234567") do
       TnSchool.count.should eq(2)
       TnSchool.all.map(&.name.to_s).sort.should eq(["A1", "A2"])
       TnSchool.find_by(name: "B1").should be_nil
       TnSchool.pluck(:name).map(&.to_s).sort.should eq(["A1", "A2"])
       TnSchool.exists?(name: "B1").should be_false
       TnSchool.sum(:seats).should eq(0.0)
-      TnSchool.group(:municipality_code).count.keys.should eq(["3556206"] of Saci::Record::Value)
-      TnSchool.all.to_sql.should contain(%("tn_schools"."municipality_code" = '3556206'))
+      TnSchool.group(:municipality_code).count.keys.should eq(["1234567"] of Saci::Record::Value)
+      TnSchool.all.to_sql.should contain(%("tn_schools"."municipality_code" = '1234567'))
     end
     b1 = Saci::Tenant.without_tenant { TnSchool.find_by!(name: "B1") }
-    Saci::Tenant.with_tenant("3556206") do
+    Saci::Tenant.with_tenant("1234567") do
       expect_raises(Saci::Record::RecordNotFound) { TnSchool.find(b1.id) }
     end
     Saci::Tenant.without_tenant { TnSchool.count.should eq(3) }
   end
 
   it "keeps the tenant condition through unscoped, unscope, or and invert_where" do
-    Saci::Tenant.with_tenant("3556206") do
+    Saci::Tenant.with_tenant("1234567") do
       TnSchool.unscoped.count.should eq(2)
       TnSchool.unscoped { TnSchool.count }.should eq(2)
       TnSchool.where(name: "A1").unscope(:where).count.should eq(2)
@@ -278,16 +278,16 @@ describe "acts_as_tenant" do
 
   it "sets the tenant on create and rejects another tenant" do
     net = TnNetwork.all.first!
-    Saci::Tenant.with_tenant("3556206") do
+    Saci::Tenant.with_tenant("1234567") do
       school = TnSchool.create!(tn_network_id: net.id, name: "A3")
-      school.municipality_code.should eq("3556206")
+      school.municipality_code.should eq("1234567")
       built = TnSchool.new
       built.name = "B9"
       built.tn_network_id = net.id
       built.municipality_code = "3509502"
       built.save.should be_false
       built.errors.full_messages.join.should contain("does not match the current tenant")
-      net.tn_schools.create(name: "A4").municipality_code.should eq("3556206")
+      net.tn_schools.create(name: "A4").municipality_code.should eq("1234567")
     end
     school = TnSchool.new
     school.name = "nowhere"
@@ -311,7 +311,7 @@ describe "acts_as_tenant" do
   end
 
   it "rejects changing the tenant of a saved record" do
-    Saci::Tenant.with_tenant("3556206") do
+    Saci::Tenant.with_tenant("1234567") do
       school = TnSchool.find_by!(name: "A1")
       school.municipality_code = "3509502"
       expect_raises(Saci::Tenant::TenantImmutable) { school.save }
@@ -335,10 +335,10 @@ describe "acts_as_tenant" do
 
   it "scopes symbol joins, left joins, includes and association readers" do
     net = TnNetwork.all.first!
-    Saci::Tenant.with_tenant("3556206") do
+    Saci::Tenant.with_tenant("1234567") do
       TnNetwork.joins(:tn_schools).count.should eq(2)
       TnNetwork.left_joins(:tn_schools).count.should eq(2)
-      TnNetwork.joins(:tn_schools).to_sql.should contain(%(AND "tn_schools"."municipality_code" = '3556206'))
+      TnNetwork.joins(:tn_schools).to_sql.should contain(%(AND "tn_schools"."municipality_code" = '1234567'))
       TnRoom.joins(:tn_school).count.should eq(1)
       loaded = TnNetwork.includes(:tn_schools).to_a.first
       loaded.tn_schools.to_a.map(&.name.to_s).sort.should eq(["A1", "A2"])
@@ -359,7 +359,7 @@ describe "acts_as_tenant" do
       TnSchool.insert_all([{name: "B2", tn_network_id: net.id}, {name: "B3", tn_network_id: net.id}]).should eq(2)
       TnSchool.where(name: ["B2", "B3"]).pluck(:municipality_code).uniq.should eq(["3509502"] of Saci::Record::Value)
       expect_raises(Saci::Tenant::TenantMismatch) do
-        TnSchool.insert_all([{name: "A9", tn_network_id: net.id, municipality_code: "3556206"}])
+        TnSchool.insert_all([{name: "A9", tn_network_id: net.id, municipality_code: "1234567"}])
       end
     end
     expect_raises(Saci::Tenant::NoTenantSet) { TnSchool.insert_all([{name: "Z", tn_network_id: net.id}]) }
@@ -370,7 +370,7 @@ describe "acts_as_tenant" do
     Saci::Tenant.with_tenant("3509502") do
       TnSchool.upsert_all([{id: a1.id, name: "hijacked", tn_network_id: a1.tn_network_id}])
     end
-    Saci::Tenant.with_tenant("3556206") do
+    Saci::Tenant.with_tenant("1234567") do
       TnSchool.find(a1.id).name.should eq("A1")
       TnSchool.upsert_all([{id: a1.id, name: "renamed", tn_network_id: a1.tn_network_id}])
       TnSchool.find(a1.id).name.should eq("renamed")
@@ -383,7 +383,7 @@ describe "acts_as_tenant" do
   end
 
   it "leaves raw SQL unscoped" do
-    Saci::Tenant.with_tenant("3556206") do
+    Saci::Tenant.with_tenant("1234567") do
       TnSchool.find_by_sql("SELECT * FROM tn_schools").size.should eq(3)
       Saci::Record.select_all("SELECT name FROM tn_schools").size.should eq(3)
     end
@@ -422,11 +422,11 @@ describe "acts_as_tenant" do
     TnTenantJob.seen.clear
     Saci::Job.with_adapter(:test) do
       Saci::Job.clear_enqueued!
-      Saci::Tenant.with_tenant("3556206") { TnTenantJob.perform_later({n: 1}) }
+      Saci::Tenant.with_tenant("1234567") { TnTenantJob.perform_later({n: 1}) }
       TnTenantJob.perform_later({n: 2})
       jobs = Saci::Job.enqueued_jobs
       jobs[0][:payload].should eq(%({"n":1}))
-      jobs[0][:tenant].should eq("3556206")
+      jobs[0][:tenant].should eq("1234567")
       jobs[1][:tenant].should be_nil
       Saci::Job.clear_enqueued!
     end
@@ -441,10 +441,10 @@ describe "acts_as_tenant" do
     TnTenantJob.seen.should eq([%(3:"3509502":1)])
 
     TnTenantJob.seen.clear
-    wrapped = Saci::Tenant.with_tenant("3556206") { Saci::Tenant.wrap_job_payload(%({"n":4})) }
+    wrapped = Saci::Tenant.with_tenant("1234567") { Saci::Tenant.wrap_job_payload(%({"n":4})) }
     Saci::Job.execute(TnTenantJob, wrapped)
     Saci::Job.perform_now(TnTenantJob, wrapped)
-    TnTenantJob.seen.should eq([%(4:"3556206":2), %(4:"3556206":2)])
+    TnTenantJob.seen.should eq([%(4:"1234567":2), %(4:"1234567":2)])
     Saci::Tenant.current?.should be_nil
   end
 
@@ -456,9 +456,9 @@ describe "acts_as_tenant" do
       r.get "/leak", TnBareController, :leak
     end
     Saci::TestSession.serve(router) do |session|
-      resp = session.get("/schools", HTTP::Headers{"X-City" => "3556206"})
+      resp = session.get("/schools", HTTP::Headers{"X-City" => "1234567"})
       resp.status_code.should eq(200)
-      resp.body.should eq(%("3556206"|A1,A2))
+      resp.body.should eq(%("1234567"|A1,A2))
       session.get("/peek").body.should eq("nil")
       session.get("/schools").status_code.should eq(500)
       session.get("/bare?city=3509502").body.should eq("1")
