@@ -26,8 +26,9 @@ module Saci
     # further `where`/`limit`/`order` chaining works).
     #
     # SQLite-only: FTS5 is a SQLite extension. `setup` and `search_fts` raise
-    # a clear `ArgumentError` on PostgreSQL/MySQL (use `tsvector` /
-    # `FULLTEXT` there instead). The query string is passed through as a bind
+    # a clear `ArgumentError` on PostgreSQL/MySQL. `search_scope` (see
+    # `TextSearch`) is the portable API: FTS5 on SQLite, `tsvector` on
+    # PostgreSQL. The query string is passed through as a bind
     # parameter (no SQL interpolation), but it IS FTS5 MATCH syntax — callers
     # should treat it as user search syntax, not a plain substring.
     module FTS
@@ -40,7 +41,7 @@ module Saci
         unless adapter == :sqlite
           raise ArgumentError.new(
             "Saci::Record::FTS is SQLite-only (FTS5); got #{adapter}. " \
-            "Use PostgreSQL tsvector (to_tsvector / plainto_tsquery) or MySQL FULLTEXT indexes instead."
+            "Use search_scope (tsvector on PostgreSQL, FTS5 on SQLite) with add_search_index instead."
           )
         end
       end

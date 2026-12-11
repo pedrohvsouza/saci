@@ -147,6 +147,7 @@ module Saci
       getter pending_indexes : Array(String)
       getter checks : Array(TableCheck)
       getter defined_indexes : Array(TableIndex)
+      getter unaccent_configs = [] of String
 
       def initialize
         @columns = [] of ColumnDef
@@ -578,6 +579,12 @@ module Saci
       # `ivfflat` come from pgvector). Other names raise, to catch typos.
       INDEX_METHODS = {"btree", "hash", "gist", "spgist", "gin", "brin", "hnsw", "ivfflat"}
 
+      # Distance names accepted as `opclass:` of `hnsw`/`ivfflat` indexes.
+      VECTOR_OPCLASSES = {
+        "cosine" => "vector_cosine_ops", "l2" => "vector_l2_ops", "euclidean" => "vector_l2_ops",
+        "inner_product" => "vector_ip_ops", "l1" => "vector_l1_ops", "taxicab" => "vector_l1_ops",
+      }
+
       # True when an index entry is an expression (`"lower(name)"`) rather
       # than a plain column name. Expressions are rendered in parentheses.
       def self.index_expression?(entry : String) : Bool
@@ -624,7 +631,9 @@ module Saci
       # PostgreSQL-only options: `using:` (access method, see
       # `INDEX_METHODS`), `opclass:` (`{entry => operator class}`),
       # `include:` (covering columns) and `with:` (storage parameters such
-      # as `"lists = 100"`). They raise on SQLite/MySQL.
+      # as `"lists = 100"`). They raise on SQLite/MySQL. For `hnsw` and
+      # `ivfflat` (pgvector) indexes, `opclass:` also takes a distance name
+      # (`:cosine`, `:l2`, `:inner_product`, `:l1`).
       def self.create_index_sql(adapter : Adapter, table : String | Symbol, cols : Array(String), name : String, unique : Bool = false, if_not_exists : Bool = false, algorithm : Symbol? = nil, where : String? = nil, *, using : Symbol | String | Nil = nil, opclass : Hash(String, String)? = nil, include include_cols : Array(String)? = nil, with with_params : String? = nil) : String
         if algorithm && algorithm != :concurrently
           raise ArgumentError.new("Unknown index algorithm #{algorithm.inspect} (expected :concurrently or nil)")
@@ -647,6 +656,9 @@ module Saci
         method = using.try(&.to_s.downcase)
         if method && !INDEX_METHODS.includes?(method)
           raise ArgumentError.new("Unknown index method #{using.inspect} (expected one of #{INDEX_METHODS.join(", ")})")
+        end
+        if method.in?("hnsw", "ivfflat") && (oc = opclass)
+          opclass = oc.transform_values { |v| VECTOR_OPCLASSES[v]? || v }
         end
         if oc = opclass
           unknown = oc.keys - cols
@@ -936,6 +948,7 @@ module Saci
           }
           return
         end
+        t.unaccent_configs.uniq.each { |config| TextSearch.ensure_unaccent_config(@db, config) } if ad == :postgres
         enum_cols.each do |c|
           vals = c.enum_values
           if vals.nil? || vals.empty?

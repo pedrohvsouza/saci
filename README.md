@@ -65,7 +65,7 @@ Application.new(router).listen(3000)
 | Area | What you get |
 |---|---|
 | HTTP | Router with resources, namespaces, constraints and optional segments; named route helpers; controllers with filters, `rescue_from`, `respond_to`; a configurable middleware stack (CORS, host authorization, trusted proxies, static files, gzip, `/up`, body limits) |
-| Data | `Saci::Record` ORM for SQLite, PostgreSQL and MySQL: associations, validations, callbacks, dirty tracking, exact decimals, enums, nested attributes, locking, bulk writes, migrations, introspection, schema snapshots, SQLite FTS5 |
+| Data | `Saci::Record` ORM for SQLite, PostgreSQL and MySQL: associations, validations, callbacks, dirty tracking, exact decimals, enums, nested attributes, locking, bulk writes, migrations, introspection, schema snapshots, full-text search (PostgreSQL `tsvector`, SQLite FTS5), pgvector |
 | Views | ECR templates, layouts, partials, form builders, asset pipeline with fingerprinting, fragment caching, Turbo Frames/Streams, Turbo Drive, Stimulus, importmap, PWA assets |
 | Background | Jobs (`:async`, `:inline`, `:test`, durable `:db`) with retries, priorities, uniqueness, batches and continuations; recurring jobs (cron); dashboard |
 | Messaging | Mailers (SMTP, sendmail, SendGrid, Mailgun, Postmark, SES, DKIM, attachments, previews); inbound email (mailboxes, routing, ingress) |
@@ -598,7 +598,7 @@ Post.transaction(isolation: :serializable) { post.lock!; ... }
   of storing a copy. `fts_search [:title, :body]` in the model only
   registers the columns (no DDL, no rebuild), and
   `Post.search_fts("crystal")` returns a ranked, chainable query (SQLite
-  only). `Record::FTS.setup(Post, [...])` is deprecated in favor of
+  only; `search_scope`, below, also covers PostgreSQL). `Record::FTS.setup(Post, [...])` is deprecated in favor of
   `create_fts_table` + `fts_search`; it still does it all at runtime, but
   only creates and rebuilds what is missing, changed or out of sync
   (`force: true` always rebuilds).
@@ -799,6 +799,110 @@ column type was never registered raises `ArgumentError` on first use.
 Serializer `attributes` that expose a custom value directly need the type
 to define `to_json(JSON::Builder)`; `record.as_json`/`to_json` use the
 converter.
+
+### Full-text search
+
+`search_scope` is one API for both databases: PostgreSQL `tsvector` on
+PostgreSQL, an FTS5 index on SQLite.
+
+```crystal
+class AddBillSearch < Record::Migration
+  def change
+    # PostgreSQL: stored generated tsvector column `search_vector` + GIN index.
+    # SQLite: FTS5 index `bills_fts` over title and body, kept in sync by triggers.
+    add_search_index :bills, {title: "A", body: "B"}, config: "portuguese", unaccent: true
+  end
+end
+
+class Bill < ApplicationRecord
+  search_scope :search, against: {title: "A", body: "B"}, config: "portuguese",
+    unaccent: true, prefix: true, column: :search_vector
+end
+
+Bill.search("creche municipal")              # best match first
+Bill.where(status: "open").search("cre").limit(20)
+bill.search_rank                             # Float64 (higher is better)
+
+hit = Bill.search("educacao", highlight: :body).first
+hit.search_highlight(:body)                  # "Vagas na <mark>Educação</mark> infantil"
+```
+
+- The query is user input. It is split into words, every word is quoted
+  (no operator syntax reaches the database) and the words are combined
+  with AND (`any_word: true` uses OR). `prefix: true` matches word
+  prefixes. A blank query matches nothing.
+- `against:` lists the searched columns, with weights `"A"` to `"D"`
+  (a Hash or NamedTuple) or without (an Array). `config:` is the
+  PostgreSQL text search configuration (default `"simple"`).
+- `column:` points PostgreSQL at a stored `tsvector` column, which can
+  use a GIN index. Without it the vector is computed from `against:` on
+  every query.
+- `unaccent: true` makes accents irrelevant. On PostgreSQL it uses the
+  `<config>_unaccent` configuration (a copy of `config` whose word
+  mappings run the `unaccent` dictionary first), which `add_search_index`,
+  `t.tsvector ..., unaccent: true` and `create_unaccent_search_config
+  :portuguese` create, with the `unaccent` extension, when missing.
+  Stored vectors, queries and highlights all use it. On SQLite the index
+  tokenizer folds accents (`unicode61 remove_diacritics 2`).
+- Ranking: `ts_rank` (default) or `ts_rank_cd` (`ranked_by: :rank_cd`),
+  with `normalization:`; SQLite uses `bm25` with the same weights.
+- `highlight:` (a column or a list) selects an excerpt per column:
+  `ts_headline` on PostgreSQL, `snippet` on SQLite. Tune it with
+  `highlight: {max_words: 20, min_words: 5, max_fragments: 2}` on the
+  scope. `search_highlight(:body, start: "<b>", stop: "</b>")` returns
+  HTML-escaped text with the matches wrapped (`<mark>` by default).
+- MySQL is not supported (the scope raises).
+
+The PostgreSQL column can also be declared directly:
+
+```crystal
+create_table :bills do |t|
+  t.string :title
+  t.text :body
+  t.tsvector :search_vector, against: {title: "A", body: "B"}, config: "portuguese", unaccent: true
+  t.index :search_vector, using: :gin
+end
+```
+
+`t.tsvector` without `against:` is a plain `tsvector` column. Generated
+columns do not need a model declaration (`schema:check` does not report
+them), and schema dumps keep the generation expression and recreate the
+text search configurations it depends on.
+
+### Vector search (pgvector)
+
+```crystal
+class CreateReports < Record::Migration
+  def change
+    enable_extension :vector
+    create_table :reports do |t|
+      t.text :description
+      t.vector :embedding, dimensions: 1024
+      t.index :embedding, using: :hnsw, opclass: :cosine, with: "m = 16, ef_construction = 64"
+    end
+  end
+end
+
+class Report < ApplicationRecord
+  column embedding : Saci::Vector
+end
+
+report.embedding = Saci::Vector.new(floats)  # any numbers; stored as float4
+similar = Report.where(status: "open").nearest_neighbors(:embedding, query, k: 10, distance: :cosine)
+similar.first.try(&.neighbor_distance)        # Float64
+```
+
+`distance:` is `:cosine` (`<=>`), `:l2` (`<->`, the default),
+`:inner_product` (`<#>`; `neighbor_distance` is the inner product itself)
+or `:l1` (`<+>`). Rows with a NULL vector are skipped and `k:` limits
+the result. For `hnsw` and `ivfflat` indexes, `opclass:` takes the same
+distance names (`:cosine` renders `vector_cosine_ops`; also
+`vector_*_ops` verbatim), and `with:` the index parameters (`"lists =
+100"` for IVFFlat). `Saci::Vector` is registered with
+`Saci::Record.register_type`; on SQLite and MySQL `t.vector` is a `TEXT`
+column holding `[1,2,3]`, so models still round-trip vectors there, but
+`nearest_neighbors` needs PostgreSQL. `add_column :reports, :embedding,
+:vector, size: 1024` adds a column to an existing table.
 
 ## Databases
 

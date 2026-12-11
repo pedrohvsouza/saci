@@ -29,6 +29,8 @@ module Saci
     # | `:integer_array` | `INTEGER[]`    | `TEXT`       | `TEXT`         |
     # | `:bigint_array`  | `BIGINT[]`     | `TEXT`       | `TEXT`         |
     # | `:float_array`   | `DOUBLE PRECISION[]` | `TEXT` | `TEXT`         |
+    # | `:tsvector`    | `TSVECTOR`       | (raises)     | (raises)       |
+    # | `:vector`      | `VECTOR(n)`      | `TEXT`       | `TEXT`         |
     # | `:array`       | `<element>[]`    | `TEXT`       | `TEXT`         |
     # | `:custom`      | `sql_type`       | `sql_type`   | `sql_type`     |
     #
@@ -38,8 +40,13 @@ module Saci
     # text.
     # `:custom` columns carry their SQL type verbatim (`sql_type:`), for
     # types Saci does not model (`geometry(MultiPolygon,4674)`, `citext`,
-    # `vector(1536)`, enum and domain types, …). `:timestamptz` accepts
+    # enum and domain types, …). `:timestamptz` accepts
     # `precision:` like `:datetime`.
+    #
+    # `:tsvector` is PostgreSQL-only (SQLite full-text search goes through
+    # an FTS5 table, see `Migration#add_search_index`). `:vector` is a
+    # pgvector column; `size` carries its dimensions. SQLite and MySQL
+    # store the vector's text form (`[1,2,3]`), so models round-trip it.
     #
     # `:range` takes `subtype:` (`:int4`, `:int8`, `:num`, `:ts`, `:tstz`,
     # `:date`); the PG range type follows. On SQLite/MySQL the range is
@@ -63,7 +70,7 @@ module Saci
         :uuid, :binary, :bytea, :hstore, :inet, :cidr, :macaddr, :interval,
         :money, :bit, :bit_varying, :point, :range, :xml, :oid,
         :smallint, :real, :timestamptz, :array, :custom,
-        :integer_array, :bigint_array, :float_array,
+        :integer_array, :bigint_array, :float_array, :tsvector, :vector,
       }
 
       # Element type of the dedicated numeric array types.
@@ -145,6 +152,16 @@ module Saci
             raise ArgumentError.new("array element type #{element.inspect} is not supported (use sql_type: for nested or custom arrays)")
           end
           adapter == :postgres ? "#{Record.native_db_type(element, adapter)}[]" : "TEXT"
+        when :tsvector
+          unless adapter == :postgres
+            raise ArgumentError.new("tsvector columns are PostgreSQL-only (adapter: #{adapter}); use add_search_index for a portable full-text index (FTS5 on SQLite)")
+          end
+          "TSVECTOR"
+        when :vector
+          if (dims = size) && !(1 <= dims <= 16_000)
+            raise ArgumentError.new("vector dimensions #{dims} are out of range (expected 1..16000)")
+          end
+          adapter == :postgres ? (size ? "VECTOR(#{size})" : "VECTOR") : "TEXT"
         when :custom
           raise ArgumentError.new("custom column type requires sql_type: (e.g. sql_type: \"geometry(Point,4326)\")")
         else
@@ -287,6 +304,8 @@ module Saci
         when "point"                                         then {:point, nil}
         when "xml"                                           then {:xml, nil}
         when "oid"                                           then {:oid, nil}
+        when "tsvector"                                      then {:tsvector, nil}
+        when "vector"                                        then {:vector, nil}
         else
           if sub = NativeTypes.range_subtype(data_type) || NativeTypes.range_subtype(udt_name)
             {:range, sub}

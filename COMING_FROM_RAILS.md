@@ -173,7 +173,8 @@ type behind `Saci::`.
 | jwt, rotp | `JWT`, `TOTP`, `has_two_factor` |
 | FactoryBot, fixtures | `Testing::Factory`, `Testing::Fixtures` |
 | Capybara, Selenium | `Saci::SystemTest` (headless Chrome via the DevTools protocol) |
-| Searchkick (basic search) | SQLite FTS5 through `Record::FTS` |
+| pg_search, Searchkick (basic search) | `search_scope` + `add_search_index` (PostgreSQL `tsvector`, SQLite FTS5) |
+| neighbor (pgvector) | `t.vector`, `Saci::Vector`, `nearest_neighbors` |
 | ActiveAdmin, Administrate | `saci g admin` scaffold |
 | Sentry hooks | `Saci.error_reporter = ->(ex : Exception) { ... }` |
 
