@@ -145,7 +145,11 @@ module Saci::GCTuner
       spawn(name: "saci-gc-tuner") do
         while @@started.get
           sleep interval
-          adjust if @@started.get
+          begin
+            adjust if @@started.get
+          rescue ex
+            STDERR.puts "saci: gc tuner: #{ex.class}: #{ex.message}"
+          end
         end
       end
     {% end %}
