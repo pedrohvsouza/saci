@@ -41,6 +41,9 @@ module Saci
       # the logical type through `NativeTypes`/`Record.db_type`.
       def type_sql(adapter : Adapter, table : String? = nil) : String
         if st = @sql_type
+          if adapter == :sqlite && (args = st.match(/\((.*)\)/).try(&.[1])) && !args.split(',').all?(&.strip.to_f?)
+            raise ArgumentError.new("column #{@name}: SQL type #{st} needs PostgreSQL (SQLite type arguments must be numbers)")
+          end
           return st
         end
         if NativeTypes.extended?(@logical_type)

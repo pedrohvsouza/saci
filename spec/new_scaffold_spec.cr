@@ -84,6 +84,40 @@ describe "saci new scaffold" do
       Saci::CLI::New.dockerfile("blog").should_not contain("--saci-path")
     end
 
+    it "requires saci/geo and enables PostGIS with --geo" do
+      Saci::CLI::New.parse_opts(["blog", "--db=postgres", "--geo"])[:geo].should be_true
+      Saci::CLI::New.parse_opts(["blog"])[:geo].should be_false
+      expect_raises(Saci::CLI::Error, /--geo needs --db=postgres/) do
+        Saci::CLI::New.create("nogeo", dir: File.join("/tmp/opencode", "saci-new-nogeo-#{Random.rand(1_000_000)}"), skip_shards: true, skip_git: true, geo: true)
+      end
+      dir = File.join("/tmp/opencode", "saci-new-geoapp-#{Random.rand(1_000_000)}")
+      begin
+        Saci::CLI::New.create("geoapp", dir: dir, skip_shards: true, skip_git: true, db: "postgres", geo: true)
+        {"src/geoapp.cr", "db/migrate.cr", "spec/spec_helper.cr"}.each do |file|
+          read_file(dir, file).should contain(%(require "saci"\nrequire "saci/geo"\n))
+        end
+        migration = Dir.glob(File.join(dir, "db", "migrate", "*_enable_postgis.cr")).first
+        File.read(migration).should contain("enable_extension :postgis")
+        manifest = read_file(dir, "db", "migrations.cr")
+        manifest.should contain(%(require "./migrate/#{File.basename(migration, ".cr")}"))
+        manifest.should contain("SACI_MIGRATIONS = [EnablePostgis] of Saci::Record::Migration.class")
+        read_file(dir, "README.md").should contain("## Maps and PostGIS")
+        read_file(dir, "config", "deploy.yml").should contain("image: postgis/postgis:16-3.4")
+        if ENV["SACI_SCAFFOLD_COMPILE"]? == "1"
+          link_dependencies!(dir)
+          File.symlink(File.join(Saci::CLI::New::SACI_ROOT, "lib", "pg"), File.join(dir, "lib", "pg"))
+          output = IO::Memory.new
+          status = Process.run("crystal", args: ["build", "--no-codegen", "db/migrate.cr"], chdir: dir, output: output, error: output)
+          raise "generated geo app failed to compile:\n#{output}" unless status.success?
+        end
+      ensure
+        FileUtils.rm_rf(dir)
+      end
+      plain = Saci::CLI::New.entrypoint("blog", "postgres")
+      plain.should_not contain("saci/geo")
+      Saci::CLI::New.deploy_yml("blog", "postgres").should contain("image: postgres:16")
+    end
+
     it "accepts the postgresql alias for --db" do
       Saci::CLI::New.parse_opts(["blog", "--db=postgresql"])[:db].should eq("postgres")
       Saci::CLI::New.shard_yml("blog", "/tmp/saci", "postgresql").should contain("will/crystal-pg")

@@ -1081,3 +1081,22 @@ describe "saci CLI help surface" do
     Saci::CLI.run(["db"]).should eq(0)
   end
 end
+
+describe "saci runners in a --geo app" do
+  it "load saci/geo next to the driver" do
+    dir = File.join("/tmp/opencode", "saci-cli-geo-#{Random.rand(1_000_000)}")
+    begin
+      Saci::CLI::New.create("geoapp", dir: dir, skip_shards: true, skip_git: true, db: "postgres", geo: true)
+      Dir.cd(dir) do
+        line = Saci::CLI::Inspect::Runner.driver_require_line("geoapp")
+        line.should start_with(%(require "pg"\n))
+        line.should match(/require "[^"]*saci\/geo"\n\z/)
+      end
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+    with_extras_app("nogeo") do |app_dir|
+      Dir.cd(app_dir) { Saci::CLI::Inspect::Runner.driver_require_line("nogeo").should eq("") }
+    end
+  end
+end

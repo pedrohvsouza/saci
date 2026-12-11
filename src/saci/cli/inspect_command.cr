@@ -383,8 +383,17 @@ module Saci
           "Saci::Record.connect_app(env_name, \"#{default_url}\")\n"
         end
 
+        # Driver require, plus `saci/geo` when the app's entrypoint loads it
+        # (models may declare geometry columns).
         def self.driver_require_line(name : String) : String
-          New.db_driver_require(db_kind(name))
+          line = New.db_driver_require(db_kind(name))
+          line += Util.internal_require("geo") + "\n" if geo?(name)
+          line
+        end
+
+        def self.geo?(name : String) : Bool
+          entry = File.join("src", "#{name}.cr")
+          File.exists?(entry) && File.read(entry).includes?("require \"saci/geo\"")
         end
 
         # File-relative require from tmp/ to the user file (Crystal has no

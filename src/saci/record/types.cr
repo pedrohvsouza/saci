@@ -151,7 +151,9 @@ module Saci
       type.as(Type(T))
     end
 
-    def self.wrap_custom(value : T?, type : Type(T)) : Value forall T
+    # `T` comes from the converter alone: for a type registered on an
+    # abstract base class the value is a subclass instance (a virtual type).
+    def self.wrap_custom(value, type : Type(T)) : Value forall T
       value.nil? ? nil : TypedValue(T).new(value, type)
     end
 
