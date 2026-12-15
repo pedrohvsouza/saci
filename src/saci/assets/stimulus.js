@@ -15,6 +15,12 @@
  *     `data-hello-url-value` attributes (JSON parsed, strings accepted)
  *   - calls connect()/disconnect() and dispatches nothing implicitly
  *   - re-scans after `turbo:load` and watches for added/removed DOM nodes
+ *   - ships an `island` controller: `window.SaciIslands.register(loaders)`
+ *     (e.g. Vite's `import.meta.glob("./islands/*.tsx")`) maps island names
+ *     to modules exporting `mount(element, props) => dispose`; elements
+ *     with `data-controller="island" data-island-name-value="x"` mount
+ *     once their loader is registered and are restored to their
+ *     server-rendered fallback on disconnect and before Turbo caches.
  *
  * Controllers may extend `window.SaciStimulus.Controller` and export a
  * default class, or be registered explicitly:
@@ -358,6 +364,88 @@
     stop: stop,
     modules: modules
   };
+
+  var islandLoaders = new Map();
+  var islandWaiters = new Map();
+
+  function islandName(key) {
+    return String(key).replace(/^.*\//, "").replace(/\.[^.]+$/, "");
+  }
+
+  function whenIsland(name) {
+    if (islandLoaders.has(name)) return Promise.resolve(islandLoaders.get(name));
+    return new Promise(function (resolve) {
+      var waiting = islandWaiters.get(name) || [];
+      waiting.push(resolve);
+      islandWaiters.set(name, waiting);
+    });
+  }
+
+  class IslandController extends Controller {
+    connect() {
+      var self = this;
+      var name = this.values.get("name", "");
+      this.alive = true;
+      this.fallback = this.element.innerHTML;
+      whenIsland(name)
+        .then(function (load) {
+          return load();
+        })
+        .then(function (module) {
+          var mount = module && (module.mount || module.default);
+          if (!self.alive || !self.element.isConnected) return;
+          if (typeof mount !== "function") {
+            console.warn('Saci islands: "' + name + '" exports no mount function');
+            return;
+          }
+          self.element.replaceChildren();
+          self.dispose = mount(self.element, self.values.get("props", {}));
+          self.element.setAttribute("data-island-mounted", "");
+        })
+        .catch(function (error) {
+          console.error('Saci islands: could not mount "' + name + '"', error);
+        });
+    }
+
+    disconnect() {
+      this.alive = false;
+      this.teardown();
+    }
+
+    teardown() {
+      if (typeof this.dispose === "function") this.dispose();
+      this.dispose = undefined;
+      if (this.element.hasAttribute("data-island-mounted")) {
+        this.element.removeAttribute("data-island-mounted");
+        this.element.innerHTML = this.fallback;
+      }
+    }
+  }
+
+  registry.set("island", IslandController);
+
+  window.SaciIslands = {
+    register: function (loaders) {
+      Object.keys(loaders || {}).forEach(function (key) {
+        var entry = loaders[key];
+        var load = typeof entry === "function" ? entry : function () { return Promise.resolve(entry); };
+        var name = islandName(key);
+        islandLoaders.set(name, load);
+        (islandWaiters.get(name) || []).forEach(function (resolve) { resolve(load); });
+        islandWaiters.delete(name);
+      });
+    },
+    registered: function () {
+      return Array.from(islandLoaders.keys());
+    }
+  };
+
+  document.addEventListener("turbo:before-cache", function () {
+    document.querySelectorAll("[data-island-mounted]").forEach(function (element) {
+      var controller = api.getControllerForElementAndIdentifier(element, "island");
+      if (controller) controller.teardown();
+    });
+  });
 
   window.SaciStimulus = api;
 

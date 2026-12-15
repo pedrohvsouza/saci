@@ -11,6 +11,10 @@ class ViewsDemoController < Saci::Controller
     render_template("demo/plain", layout: false)
   end
 
+  def case_when
+    render_template("demo/case_when", layout: false)
+  end
+
   def form_demo
     render html: form_with("/submit") { |f| f.text_field("name", params["name"]?) + f.submit("Go") }
   end
@@ -30,6 +34,7 @@ def views_router : Saci::Router
   Saci::Router.new.draw do |r|
     r.get "/show", ViewsDemoController, :show
     r.get "/plain", ViewsDemoController, :plain
+    r.get "/case", ViewsDemoController, :case_when
     r.get "/form", ViewsDemoController, :form_demo
     r.get "/links", ViewsDemoController, :link_demo
     r.get "/cached", ViewsDemoController, :cached
@@ -54,6 +59,15 @@ describe "views" do
       resp = app.get("/plain")
       resp.body.should contain("<p>plain</p>")
       resp.body.should_not contain("<html>")
+    end
+  end
+
+  it "compiles case/when with whitespace before the first when" do
+    Saci::TestSession.serve(views_router) do |app|
+      body = app.get("/case").body
+      body.should contain("<li>first</li>")
+      body.should contain("<li>second</li>")
+      body.should contain("<li>other</li>")
     end
   end
 

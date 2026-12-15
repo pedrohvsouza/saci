@@ -9,7 +9,7 @@ module Saci
     module AssetsCommand
       def self.help : String
         <<-HELP
-        Usage: saci assets:precompile [--source DIR] [--output DIR]
+        Usage: saci assets:precompile [--source DIR] [--output DIR] [--skip-frontend]
                saci assets:clobber [--source DIR] [--output DIR]
 
         precompile copies every file under the source (default src/assets) into
@@ -18,6 +18,10 @@ module Saci
         is served with `Cache-Control: immutable`, and under its plain name.
         It writes public/assets/.manifest.json and clears earlier output first.
         clobber removes that output again (only files precompile wrote).
+
+        When the app has frontend/package.json, precompile first runs its
+        `npm run build` (installing packages if node_modules is missing), so
+        the Vite manifest read by vite_tags exists; --skip-frontend skips it.
 
         In development nothing needs compiling: /assets/* is served straight
         from src/assets. Keep public/assets out of Git; build it at deploy time.
@@ -31,6 +35,7 @@ module Saci
         end
         source = Saci::Assets::DEFAULT_SOURCE
         output = Saci::Assets::DEFAULT_OUTPUT
+        skip_frontend = false
         i = 0
         while i < args.size
           arg = args[i]
@@ -45,6 +50,8 @@ module Saci
             i += 1
           when .starts_with?("--output=")
             output = arg.split("=", 2)[1]
+          when "--skip-frontend"
+            skip_frontend = true
           else
             raise Error.new("Unknown argument '#{arg}'. See `saci help assets:#{action}`.")
           end
@@ -53,6 +60,7 @@ module Saci
 
         case action
         when "precompile"
+          Frontend.build! if Frontend.present? && !skip_frontend
           manifest = begin
             Saci::Assets.precompile(source, output)
           rescue ex : ArgumentError

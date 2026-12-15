@@ -403,3 +403,51 @@ describe "Saci::Throttle::RedisStore (live)" do
     end
   end
 end
+
+class RateLimitHeadersController < Saci::Controller
+  rate_limit to: 2, within: 1.minute, only: [:index], name: :api, headers: true
+
+  def index
+    render text: "ok"
+  end
+end
+
+describe "RateLimit headers" do
+  before_each { Saci::Throttle.reset! }
+  after_each { Saci::Throttle.reset! }
+
+  it "sends RateLimit-Policy and RateLimit for rules declared with headers: true" do
+    Saci::Throttle.throttle("api", limit: 2, period: 60.seconds, headers: true) do |ctx|
+      ctx.request.path == "/limited" ? Saci::Throttle.client_ip(ctx) : nil
+    end
+    Saci::Throttle.throttle("quiet", limit: 10, period: 60.seconds) { |ctx| Saci::Throttle.client_ip(ctx) }
+    Saci::TestSession.serve(throttle_router) do |app|
+      first = app.get("/limited")
+      first.headers["RateLimit-Policy"].should eq(%("api";q=2;w=60))
+      first.headers["RateLimit"].should match(/\A"api";r=1;t=\d+\z/)
+      app.get("/limited").headers["RateLimit"].should match(/\A"api";r=0;t=\d+\z/)
+      third = app.get("/limited")
+      third.status_code.should eq(429)
+      third.headers["RateLimit"].should match(/\A"api";r=-?\d+;t=\d+\z/)
+      app.get("/open").headers["RateLimit"]?.should be_nil
+    end
+  end
+
+  it "lists every window of a multi rule" do
+    Saci::Throttle.multi("burst", windows: [{limit: 4, period: 1.second}, {limit: 30, period: 1.minute}], headers: true) { |ctx| Saci::Throttle.client_ip(ctx) }
+    Saci::TestSession.serve(throttle_router) do |app|
+      app.get("/open").headers["RateLimit-Policy"].should eq(%("burst/0";q=4;w=1, "burst/1";q=30;w=60))
+    end
+  end
+
+  it "is added by a controller rate_limit with headers: true" do
+    router = Saci::Router.new.draw { |r| r.get "/api", RateLimitHeadersController, :index }
+    Saci::TestSession.serve(router) do |app|
+      app.get("/api").headers["RateLimit-Policy"].should eq(%("api";q=2;w=60))
+      app.get("/api").headers["RateLimit"].should match(/\A"api";r=0;t=\d+\z/)
+      limited = app.get("/api")
+      limited.status_code.should eq(429)
+      limited.headers["Retry-After"]?.should_not be_nil
+    end
+  end
+end

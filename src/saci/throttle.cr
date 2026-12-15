@@ -17,6 +17,8 @@ module Saci
   # ```
   #
   # Throttled requests get 429 + `Retry-After`; blocklisted get 403.
+  # Rules declared with `headers: true` also send `RateLimit-Policy` and
+  # `RateLimit` on every response they count.
   #
   # Degradation is fail-open: when the store is unreachable the request
   # is allowed and a warning goes to STDERR (availability over strict
@@ -149,9 +151,28 @@ module Saci
       getter limit : Int32
       getter period : Time::Span
       getter key_for : HTTP::Server::Context -> String?
+      getter? headers : Bool
 
-      def initialize(@name : String, @limit : Int32, @period : Time::Span, @key_for : HTTP::Server::Context -> String?)
+      def initialize(@name : String, @limit : Int32, @period : Time::Span, @key_for : HTTP::Server::Context -> String?, @headers : Bool = false)
       end
+    end
+
+    # One window's state after a hit: `remaining` requests left and
+    # `reset` seconds until the window ends.
+    record Quota, policy : String, limit : Int32, period : Int32, remaining : Int32, reset : Int32
+
+    # `RateLimit-Policy` and `RateLimit` header values (IETF
+    # draft-ietf-httpapi-ratelimit-headers), one list item per quota.
+    def self.rate_limit_headers(quotas : Array(Quota)) : Hash(String, String)
+      return {} of String => String if quotas.empty?
+      {
+        "RateLimit-Policy" => quotas.map { |q| %(#{policy_token(q.policy)};q=#{q.limit};w=#{q.period}) }.join(", "),
+        "RateLimit"        => quotas.map { |q| %(#{policy_token(q.policy)};r=#{q.remaining};t=#{q.reset}) }.join(", "),
+      }
+    end
+
+    private def self.policy_token(name : String) : String
+      %("#{name.gsub(/["\\]/) { |c| "\\#{c}" }}")
     end
 
     @@rules = [] of Rule
@@ -183,8 +204,10 @@ module Saci
       end
     end
 
-    def self.throttle(name : String | Symbol, limit : Int32, period : Time::Span, &discriminator : HTTP::Server::Context -> String?) : Nil
-      @@mutex.synchronize { @@rules << Rule.new(name.to_s, limit, period, discriminator) }
+    # `headers: true` adds `RateLimit-Policy` / `RateLimit` to every
+    # response the rule counts, so clients can pace themselves.
+    def self.throttle(name : String | Symbol, limit : Int32, period : Time::Span, headers : Bool = false, &discriminator : HTTP::Server::Context -> String?) : Nil
+      @@mutex.synchronize { @@rules << Rule.new(name.to_s, limit, period, discriminator, headers) }
     end
 
     # Multi-window helper: registers one rule per window sharing the same
@@ -197,10 +220,10 @@ module Saci
     #   {limit: 30, period: 1.minute},
     # ]) { |ctx| Saci::Throttle.client_ip(ctx) }
     # ```
-    def self.multi(name : String | Symbol, windows : Array(NamedTuple(limit: Int32, period: Time::Span)), &discriminator : HTTP::Server::Context -> String?) : Nil
+    def self.multi(name : String | Symbol, windows : Array(NamedTuple(limit: Int32, period: Time::Span)), headers : Bool = false, &discriminator : HTTP::Server::Context -> String?) : Nil
       base = name.to_s
       windows.each_with_index do |w, i|
-        throttle("#{base}/#{i}", limit: w[:limit], period: w[:period], &discriminator)
+        throttle("#{base}/#{i}", limit: w[:limit], period: w[:period], headers: headers, &discriminator)
       end
     end
 
@@ -271,17 +294,25 @@ module Saci
     # Safelist/blocklist behavior is backend-independent. A dead store
     # is fail-open (STDERR warning, request allowed — see module docs).
     def self.check(context : HTTP::Server::Context) : Int32?
-      return nil if @@mutex.synchronize { @@rules.empty? }
-      return nil if safelisted?(context)
+      evaluate(context)[0]
+    end
+
+    # Like `check`, plus the quotas of the rules declared with
+    # `headers: true` that counted this request.
+    def self.evaluate(context : HTTP::Server::Context) : {Int32?, Array(Quota)}
+      quotas = [] of Quota
+      return {nil, quotas} if @@mutex.synchronize { @@rules.empty? }
+      return {nil, quotas} if safelisted?(context)
       rules = @@mutex.synchronize { @@rules.dup }
       rules.each do |rule|
         key = rule.key_for.call(context)
         next if key.nil?
-        if retry_after = hit(rule.name, key, limit: rule.limit, period: rule.period)
-          return retry_after
-        end
+        quota = count(rule.name, key, rule.limit, rule.period)
+        next unless quota
+        quotas << quota if rule.headers?
+        return {quota.reset, quotas} if quota.remaining < 0
       end
-      nil
+      {nil, quotas}
     end
 
     # Counts one hit for `key` under the rule `name` outside of a request
@@ -296,23 +327,31 @@ module Saci
     # end
     # ```
     def self.hit(name : String | Symbol, key : String, limit : Int32, period : Time::Span) : Int32?
+      quota = count(name.to_s, key, limit, period)
+      quota.reset if quota && quota.remaining < 0
+    end
+
+    # Counts one hit and returns the window's state (`remaining` is
+    # negative once over the limit), or nil when the store is unreachable
+    # (fail-open). `bucket_name` defaults to *name*.
+    def self.count(name : String, key : String, limit : Int32, period : Time::Span, bucket_name : String = name) : Quota?
       store = @@store_mutex.synchronize { @@store }
       now = Time.utc.to_unix
       period_secs = period.total_seconds.to_i64
       period_secs = 1_i64 if period_secs < 1
       window = now // period_secs
-      bucket = "#{name}:#{key}:#{window}"
+      bucket = "#{bucket_name}:#{key}:#{window}"
       ttl = ((window + 1) * period_secs - now).to_i
       ttl = 1 if ttl < 1
-      count = begin
+      hits = begin
         store.increment(bucket, window, period_secs, ttl)
       rescue ex : Exception
         STDERR.puts("warning: saci throttle store unreachable (#{ex.message}); allowing request (fail-open)")
         return nil
       end
-      return nil unless count > limit
-      retry_after = (window + 1) * period_secs - now
-      retry_after > 0 ? retry_after.to_i : 0
+      reset = ((window + 1) * period_secs - now).clamp(0_i64, period_secs).to_i
+      remaining = hits > limit ? -1 : limit - hits
+      Quota.new(name, limit, period_secs.to_i, remaining, reset)
     end
   end
 end

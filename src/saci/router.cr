@@ -434,7 +434,8 @@ module Saci
       self.class.expand_optional(full_pattern).each do |full|
         full = full.gsub(/\/+/, "/")
         regex, names = self.class.compile(full, merged)
-        @routes << Route.new(http_method.upcase, full, regex, names, Handler.new { |ctx, p| handler.call(ctx, p); nil }, ds,
+        route_handler = localize_route(full, handler)
+        @routes << Route.new(http_method.upcase, full, regex, names, Handler.new { |ctx, p| route_handler.call(ctx, p); nil }, ds,
           name, controller, action)
       end
       register_named(name, full_pattern, http_method, controller, action, ds) if name
@@ -1128,6 +1129,7 @@ module Saci
       params.each do |k, v|
         path_params[k.to_s] = RouteHelpers.param_string(v) unless v.nil?
       end
+      fill_locale_param(required, path_params)
       required.each do |param|
         unless path_params.has_key?(param)
           raise RouteHelpers::MissingRouteParam.new(
@@ -1158,6 +1160,7 @@ module Saci
       values = route.defaults.dup
       path_params.each { |k, v| values[k] = v }
       required = route.required_param_names
+      fill_locale_param(required, values)
       required.each do |param|
         unless values.has_key?(param)
           raise RouteHelpers::MissingRouteParam.new("Missing route parameter '#{param}' for '#{key}' (#{route.pattern})")
@@ -1281,6 +1284,12 @@ module Saci
     # Shared, never mutated: the request log reads it only when logging.
     EMPTY_LOGGED_PARAMS = {} of String => String
 
+    private def throttle(context : HTTP::Server::Context) : Int32?
+      retry_after, quotas = Throttle.evaluate(context)
+      Throttle.rate_limit_headers(quotas).each { |name, value| context.response.headers[name] = value }
+      retry_after
+    end
+
     def call(context : HTTP::Server::Context) : Nil
       Saci::Routes.current_router = self
       request = context.request
@@ -1294,7 +1303,7 @@ module Saci
         context.response.status_code = 403
         context.response.content_type = "application/json"
         context.response.print({error: "Forbidden"}.to_json)
-      elsif retry_after = Throttle.check(context)
+      elsif retry_after = throttle(context)
         context.response.status_code = 429
         context.response.content_type = "application/json"
         context.response.headers["Retry-After"] = retry_after.to_s
@@ -1718,3 +1727,4 @@ module Saci
     end
   end
 end
+require "./router_locales"

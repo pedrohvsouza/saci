@@ -1,5 +1,46 @@
 # Changelog
 
+## Unreleased
+
+- **`I18n.raw` and `I18n.tree`.** `raw` returns a translation without
+  interpolating it and `tree` returns a subtree as a nested hash, both
+  following the fallback chain. Views get `raw_t` and `i18n_json` (an
+  HTML-escaped JSON subtree for Stimulus values).
+- **`case`/`when` in ECR views.** Whitespace between `<% case %>` and the
+  first `<% when %>` no longer breaks compilation.
+- **Warning for routes shadowed by `public/`.** In development the server
+  logs each parameterless GET route that a file under the public root
+  answers first (`Application#shadowed_routes`). The generated
+  `robots.txt` says that a `/robots.txt` route needs the file deleted.
+- **`RateLimit-Policy` / `RateLimit` headers.** `Throttle.throttle`,
+  `Throttle.multi` and controller `rate_limit` take `headers: true` to send
+  the IETF rate-limit headers on every response they count.
+  `Throttle.evaluate` and `Throttle.count` expose the quotas behind them.
+- **The server no longer prints every route at boot.** Use `saci routes`
+  to list them.
+- **Locale-prefixed routing.** `r.locales(:pt, :en, default: :pt) { … }`
+  puts routes under `/:locale`, sets `I18n.locale` per request, fills
+  `:locale` in path helpers and redirects `/` by cookie and
+  `Accept-Language`. `only_locales` limits routes to some locales;
+  `available_locales_for`, `localized_path` and `localized_routes` report
+  which pages exist in which locales.
+- **SEO head tags.** `seo.title`, `seo.description`, `seo.image`,
+  `seo.json_ld(...)` and friends, written by `seo_tags`: title,
+  description, canonical, `hreflang` alternates from the router's locales,
+  Open Graph, Twitter cards and nonce-carrying, script-safe JSON-LD.
+- **Sitemaps.** `r.sitemap "/sitemap.xml" { |s| … }` serves a sitemap
+  built with `s.url`, `s.localized` and `s.localized_routes` (`hreflang`
+  alternates and `x-default`), a gzip copy, and an index with parts past
+  50,000 URLs or 50 MB. `Saci::Sitemap` also works on its own.
+- **Vite and islands.** `vite_tags` writes a Vite entry from its manifest
+  (or the dev server with `SACI_VITE_DEV_SERVER`), `island_tag` renders
+  an island container with JSON props, and Saci's Stimulus loader ships
+  the `island` controller (`window.SaciIslands.register`, dispose on
+  disconnect, fallback restored before Turbo caches). `saci new
+  --frontend=solid` generates a Vite + Solid + Vitest `frontend/`;
+  `saci serve --watch` and `saci assets:precompile` run its watch and
+  build scripts.
+
 ## 0.11.1 — 2026-12-15
 
 - **`rescue_responses` sets the response status.** An exception that no

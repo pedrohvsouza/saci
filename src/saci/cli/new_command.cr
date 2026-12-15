@@ -16,6 +16,7 @@ module Saci
       # against, so an older base fails at start ("GLIBC_2.38 not found").
       CRYSTAL_IMAGE = "crystallang/crystal:1.22.0"
       RUNTIME_IMAGE = "ubuntu:26.04"
+      NODE_IMAGE    = "node:24-slim"
 
       # `~> X.Y.Z` for this framework version (pre-release suffix dropped).
       def self.saci_version_requirement : String
@@ -23,15 +24,16 @@ module Saci
       end
 
       def self.run(args : Array(String)) : Int32
-        name = args.find { |a| !a.starts_with?("-") } || raise Error.new("Usage: saci new APP_NAME [--db=sqlite|postgres|mysql] [--geo] [--saci-path PATH] [--skip-shards] [--skip-git] [--devcontainer]")
+        name = args.find { |a| !a.starts_with?("-") } || raise Error.new("Usage: saci new APP_NAME [--db=sqlite|postgres|mysql] [--geo] [--frontend=solid] [--saci-path PATH] [--skip-shards] [--skip-git] [--devcontainer]")
         Util.check_app_name!(name)
         opts = parse_opts(args)
-        create(name, saci_path: opts[:saci_path], skip_shards: opts[:skip_shards], skip_git: opts[:skip_git], db: opts[:db], devcontainer: opts[:devcontainer], geo: opts[:geo])
+        create(name, saci_path: opts[:saci_path], skip_shards: opts[:skip_shards], skip_git: opts[:skip_git], db: opts[:db], devcontainer: opts[:devcontainer], geo: opts[:geo], frontend: opts[:frontend])
         0
       end
 
-      def self.parse_opts(args : Array(String)) : NamedTuple(saci_path: String?, skip_shards: Bool, skip_git: Bool, db: String, devcontainer: Bool, geo: Bool)
+      def self.parse_opts(args : Array(String)) : NamedTuple(saci_path: String?, skip_shards: Bool, skip_git: Bool, db: String, devcontainer: Bool, geo: Bool, frontend: String?)
         saci_path = nil
+        frontend = nil
         skip_shards = false
         skip_git = false
         db = "sqlite"
@@ -50,6 +52,11 @@ module Saci
           when "--saci-path"
             saci_path = args[i + 1]? || raise Error.new("Missing value for --saci-path")
             i += 1
+          when .starts_with?("--frontend=")
+            frontend = normalize_frontend(a.split("=", 2)[1])
+          when "--frontend"
+            frontend = normalize_frontend(args[i + 1]? || raise Error.new("Missing value for --frontend (expected solid)"))
+            i += 1
           when .starts_with?("--db=")
             db = normalize_db(a.split("=", 2)[1])
           when "--db"
@@ -58,7 +65,14 @@ module Saci
           end
           i += 1
         end
-        {saci_path: saci_path, skip_shards: skip_shards, skip_git: skip_git, db: db, devcontainer: devcontainer, geo: geo}
+        {saci_path: saci_path, skip_shards: skip_shards, skip_git: skip_git, db: db, devcontainer: devcontainer, geo: geo, frontend: frontend}
+      end
+
+      def self.normalize_frontend(name : String) : String
+        case name.downcase
+        when "solid", "solidjs" then "solid"
+        else                         raise Error.new("Unknown --frontend '#{name}'. Expected solid.")
+        end
       end
 
       # Normalizes `--db` values (accepts common aliases, fails fast).
@@ -71,7 +85,7 @@ module Saci
         end
       end
 
-      def self.create(name : String, dir : String = name, saci_path : String? = nil, skip_shards : Bool = false, skip_git : Bool = false, db : String = "sqlite", devcontainer : Bool = false, geo : Bool = false) : Nil
+      def self.create(name : String, dir : String = name, saci_path : String? = nil, skip_shards : Bool = false, skip_git : Bool = false, db : String = "sqlite", devcontainer : Bool = false, geo : Bool = false, frontend : String? = nil) : Nil
         Util.check_app_name!(name)
         db = normalize_db(db)
         raise Error.new("--geo needs --db=postgres (PostGIS is a PostgreSQL extension).") if geo && db != "postgres"
@@ -80,7 +94,7 @@ module Saci
 
         local_saci = !saci_path.nil?
         write(File.join(dir, "shard.yml"), shard_yml(name, saci_path, db))
-        write(File.join(dir, ".gitignore"), gitignore)
+        write(File.join(dir, ".gitignore"), gitignore + (frontend ? gitignore_frontend : ""))
         write(File.join(dir, ".tool-versions"), "crystal #{Crystal::VERSION}\n")
         write(File.join(dir, "README.md"), readme(name, devcontainer, local_saci, geo))
         write(File.join(dir, "src", "#{name}.cr"), entrypoint(name, db, geo))
@@ -90,8 +104,9 @@ module Saci
         write(File.join(dir, "src", "channels", "application_channel.cr"), application_channel)
         write(File.join(dir, "src", "jobs", "application_job.cr"), application_job)
         write(File.join(dir, "src", "mailers", "application_mailer.cr"), application_mailer)
-        write(File.join(dir, "src", "views", "layouts", "application.ecr"), layout_view)
-        write(File.join(dir, "src", "views", "home", "index.ecr"), home_view)
+        write(File.join(dir, "src", "views", "layouts", "application.ecr"), layout_view(!frontend.nil?))
+        write(File.join(dir, "src", "views", "home", "index.ecr"), home_view(!frontend.nil?))
+        write_frontend(dir, name) if frontend
         write(File.join(dir, "src", "models", "application_record.cr"), application_record)
         write(File.join(dir, "src", "assets", "application.css"), application_css)
         if geo
@@ -171,8 +186,8 @@ module Saci
         write_executable(File.join(dir, "bin", "systemd"), bin_systemd(name))
         write(File.join(dir, "deploy", "#{name}.service"), systemd_unit(name))
         write(File.join(dir, "docs", "thruster.md"), thruster_doc(name))
-        write(File.join(dir, "Dockerfile"), dockerfile(name, local_saci))
-        write(File.join(dir, ".dockerignore"), dockerignore)
+        write(File.join(dir, "Dockerfile"), dockerfile(name, local_saci, !frontend.nil?))
+        write(File.join(dir, ".dockerignore"), dockerignore + (frontend ? "frontend/node_modules\npublic/islands\n" : ""))
         write(File.join(dir, ".github", "workflows", "ci.yml"), ci_workflow(local_saci))
 
         if devcontainer
@@ -194,6 +209,7 @@ module Saci
 
         puts "Created #{name}/ — next steps:"
         puts "  cd #{dir}"
+        puts "  (cd frontend && npm install)" if frontend
         puts "  saci generate model Post title:string"
         puts "  saci db:migrate"
         puts "  saci test"
@@ -1854,7 +1870,20 @@ module Saci
         DOCKER
       end
 
-      def self.dockerfile(name : String, local_saci : Bool = false) : String
+      def self.dockerfile(name : String, local_saci : Bool = false, frontend : Bool = false) : String
+        frontend_stage = frontend ? <<-DOCKER : ""
+        # The Vite build (frontend/) writes public/islands, copied into the
+        # Crystal build stage below.
+        FROM #{NODE_IMAGE} AS frontend
+        WORKDIR /app/frontend
+        COPY frontend/package.json frontend/package-lock.json* ./
+        RUN if [ -f package-lock.json ]; then npm ci; else npm install; fi
+        COPY frontend/ ./
+        RUN npm run build
+
+
+        DOCKER
+        frontend_copy = frontend ? "COPY --from=frontend /app/public/islands public/islands\n" : ""
         saci_note = if local_saci
                       "# NOTE: shard.yml points at a local Saci checkout (--saci-path), which\n" \
                       "# is outside the build context. Switch it to `github: #{SACI_GITHUB}`\n" \
@@ -1863,7 +1892,7 @@ module Saci
                       "# Saci comes from GitHub at the version pinned in shard.lock.\n"
                     end
         <<-DOCKER
-        # Multi-stage build: compile with the official Crystal image, then
+        #{frontend_stage}# Multi-stage build: compile with the official Crystal image, then
         # ship only the release binaries in a slim, non-root runtime.
         FROM #{CRYSTAL_IMAGE} AS build
         WORKDIR /app
@@ -1880,7 +1909,7 @@ module Saci
         RUN shards install --production
 
         COPY . .
-        # -Dexecution_context makes SACI_THREADS/config/server.yml `threads`
+        #{frontend_copy}# -Dexecution_context makes SACI_THREADS/config/server.yml `threads`
         # effective; without it Crystal stays single-threaded (a no-op).
         RUN crystal build src/#{name}.cr --release --no-debug -Dexecution_context -o bin/#{name}
         RUN crystal build db/migrate.cr --release --no-debug -o bin/saci-migrate
@@ -2057,6 +2086,8 @@ module Saci
 
       def self.robots_txt : String
         <<-TXT
+        # Served as a static file. A route for /robots.txt (to list a sitemap,
+        # for example) only answers after this file is deleted.
         User-agent: *
         Disallow:
         TXT
@@ -2198,7 +2229,8 @@ module Saci
         CSS
       end
 
-      def self.layout_view : String
+      def self.layout_view(frontend : Bool = false) : String
+        scripts = frontend ? "\n  <%= stimulus_tags %>\n  <%= vite_tags %>" : ""
         <<-ECR
         <!DOCTYPE html>
         <html lang="en">
@@ -2206,7 +2238,7 @@ module Saci
           <meta charset="utf-8">
           <meta name="viewport" content="width=device-width, initial-scale=1">
           <title>Saci app</title>
-          <%= stylesheet_link_tag("application.css") %>
+          <%= stylesheet_link_tag("application.css") %>#{scripts}
           <%= content_for(:head) %>
         </head>
         <body><%= content %></body>
@@ -2214,11 +2246,175 @@ module Saci
         ECR
       end
 
-      def self.home_view : String
+      def self.home_view(frontend : Bool = false) : String
+        island = frontend ? %(\n<%= island_tag("counter", {start: 0}, fallback: "<p>Loading the counter island...</p>") %>) : ""
         <<-ECR
         <h1>Welcome to <%= h(@app_name) %></h1>
-        <p>Built with Saci, the Rails-compatible Crystal framework.</p>
+        <p>Built with Saci, the Rails-compatible Crystal framework.</p>#{island}
         ECR
+      end
+
+      def self.gitignore_frontend : String
+        <<-IGNORE
+
+        # Vite build output (sources live in frontend/).
+        /public/islands/
+        /frontend/node_modules/
+
+        IGNORE
+      end
+
+      def self.write_frontend(dir : String, name : String) : Nil
+        root = File.join(dir, "frontend")
+        write(File.join(root, "package.json"), frontend_package_json(name))
+        write(File.join(root, "vite.config.ts"), frontend_vite_config)
+        write(File.join(root, "tsconfig.json"), frontend_tsconfig)
+        write(File.join(root, "src", "islands.ts"), frontend_islands_entry)
+        write(File.join(root, "src", "islands", "counter.tsx"), frontend_counter_island)
+        write(File.join(root, "src", "islands", "counter.test.tsx"), frontend_counter_test)
+      end
+
+      def self.frontend_package_json(name : String) : String
+        <<-JSON
+        {
+          "name": "#{name.gsub('_', '-')}-frontend",
+          "private": true,
+          "type": "module",
+          "scripts": {
+            "build": "vite build",
+            "watch": "vite build --watch",
+            "dev": "vite",
+            "typecheck": "tsc --noEmit",
+            "test": "vitest run"
+          },
+          "dependencies": {
+            "@solidjs/web": "^2.0.4",
+            "solid-js": "^2.0.4"
+          },
+          "devDependencies": {
+            "@solidjs/vite-plugin": "^3.0.1",
+            "happy-dom": "^21.0.4",
+            "typescript": "^7.0.2",
+            "vite": "^8.4.1",
+            "vitest": "^5.1.2"
+          }
+        }
+
+        JSON
+      end
+
+      def self.frontend_vite_config : String
+        <<-TS
+        /// <reference types="vitest/config" />
+        import { defineConfig } from "vite";
+        import solid from "@solidjs/vite-plugin";
+
+        export default defineConfig({
+          plugins: [solid()],
+          base: "/islands/",
+          build: {
+            outDir: "../public/islands",
+            emptyOutDir: true,
+            manifest: true,
+            target: "es2022",
+            rollupOptions: {
+              input: "src/islands.ts",
+            },
+          },
+          test: {
+            environment: "happy-dom",
+            include: ["src/**/*.test.{ts,tsx}"],
+          },
+        });
+
+        TS
+      end
+
+      def self.frontend_tsconfig : String
+        <<-JSON
+        {
+          "compilerOptions": {
+            "target": "ES2022",
+            "module": "ESNext",
+            "moduleResolution": "Bundler",
+            "lib": ["ES2022", "DOM", "DOM.Iterable"],
+            "jsx": "preserve",
+            "jsxImportSource": "@solidjs/web",
+            "types": ["vite/client"],
+            "strict": true,
+            "noUncheckedIndexedAccess": true,
+            "isolatedModules": true,
+            "skipLibCheck": true,
+            "noEmit": true
+          },
+          "include": ["src", "vite.config.ts"]
+        }
+
+        JSON
+      end
+
+      def self.frontend_islands_entry : String
+        <<-TS
+        export type Dispose = () => void;
+        export type Mount = (element: HTMLElement, props: Record<string, unknown>) => Dispose;
+
+        declare global {
+          interface Window {
+            SaciIslands?: { register(loaders: Record<string, unknown>): void };
+          }
+        }
+
+        const islands = import.meta.glob<{ mount: Mount }>(["./islands/*.tsx", "!./islands/*.test.tsx"]);
+
+        function register(): void {
+          if (window.SaciIslands) window.SaciIslands.register(islands);
+          else console.error("islands: Saci's Stimulus loader is missing (add stimulus_tags before vite_tags)");
+        }
+
+        if (window.SaciIslands) register();
+        else document.addEventListener("DOMContentLoaded", register);
+
+        TS
+      end
+
+      def self.frontend_counter_island : String
+        <<-TSX
+        import { createSignal } from "solid-js";
+        import { render } from "@solidjs/web";
+        import type { Mount } from "../islands";
+
+        function Counter(props: { start: number }) {
+          const [count, setCount] = createSignal(props.start);
+          return (
+            <button type="button" onClick={() => setCount(count() + 1)}>
+              Clicked {count()} times
+            </button>
+          );
+        }
+
+        export const mount: Mount = (element, props) => {
+          const start = typeof props.start === "number" ? props.start : 0;
+          return render(() => <Counter start={start} />, element);
+        };
+
+        TSX
+      end
+
+      def self.frontend_counter_test : String
+        <<-TSX
+        import { describe, expect, it } from "vitest";
+        import { mount } from "./counter";
+
+        describe("counter island", () => {
+          it("renders its start value", () => {
+            const element = document.createElement("div");
+            const dispose = mount(element, { start: 2 });
+            expect(element.textContent).toContain("Clicked 2 times");
+            dispose();
+          });
+        });
+
+        TSX
       end
     end
   end

@@ -1,3 +1,4 @@
+require "json"
 require "yaml"
 require "./support/time_zone"
 require "./support/time_helpers"
@@ -226,6 +227,45 @@ module Saci
       missing_translation(loc, key.to_s, merged)
     end
 
+    # The translation as written, `%{name}` placeholders left in place, for
+    # strings that JavaScript fills in (`"%{count} parts"`).
+    def self.raw(key : String | Symbol, locale : Locale? = nil, count : Int | Float | Nil = nil, default : String? = nil) : String
+      loc = locale.try(&.to_s) || self.locale
+      validate_locale!(loc)
+      full_key = key.to_s
+      full_key = "#{full_key}.#{plural_form(loc, full_key, count)}" unless count.nil?
+      raw = lookup_in_chain(loc, full_key)
+      return raw.as_s? || raw.to_s unless raw.nil?
+      return default if default
+      missing_translation(loc, key.to_s, {} of String => String)
+    end
+
+    # Every translation under *prefix* as a nested hash, uninterpolated,
+    # merged along the locale's lookup chain (the most specific locale wins).
+    def self.tree(prefix : String | Symbol, locale : Locale? = nil) : Hash(String, JSON::Any)
+      loc = locale.try(&.to_s) || self.locale
+      validate_locale!(loc)
+      root = {} of String => JSON::Any
+      lookup_chain(loc).reverse_each do |candidate|
+        head = "#{candidate}.#{prefix}."
+        entries = @@mutex.synchronize { @@translations.select { |full, _| full.starts_with?(head) } }
+        entries.each do |full, value|
+          path = full[head.size..].split('.')
+          node = root
+          path[0...-1].each do |part|
+            child = node[part]?.try(&.as_h?)
+            unless child
+              child = {} of String => JSON::Any
+              node[part] = JSON::Any.new(child)
+            end
+            node = child
+          end
+          node[path.last] = yaml_to_json(value)
+        end
+      end
+      root
+    end
+
     def self.translate(key : String | Symbol, locale : Locale? = nil, count : Int | Float | Nil = nil, default : String? = nil, **values) : String
       t(key, **values, locale: locale, count: count, default: default)
     end
@@ -409,6 +449,20 @@ module Saci
         end
       else
         store["#{locale}.#{prefix}"] = node
+      end
+    end
+
+    private def self.yaml_to_json(value : YAML::Any) : JSON::Any
+      if array = value.as_a?
+        JSON::Any.new(array.map { |item| yaml_to_json(item) })
+      elsif hash = value.as_h?
+        JSON::Any.new(hash.each_with_object({} of String => JSON::Any) { |(k, v), h| h[k.to_s] = yaml_to_json(v) })
+      else
+        case raw = value.raw
+        when Nil, Bool, String, Float64 then JSON::Any.new(raw)
+        when Int64                      then JSON::Any.new(raw)
+        else                                 JSON::Any.new(raw.to_s)
+        end
       end
     end
 

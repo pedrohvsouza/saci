@@ -1164,6 +1164,9 @@ end
   ```
 
   The layout prints it with `<%= content_for(:head) %>`.
+- `<% case x %>` followed by `<% when %>` tags works as in Crystal: the
+  whitespace between `case` and the first `when` is not written to the
+  page.
 - Partials have **no** leading underscore: `render_partial("shared/header")`
   reads `src/views/shared/header.ecr` (Rails would look for `_header`).
 - Forms: `form_with`, `fields_for`, `collection_select`, the `*_tag`
@@ -1186,10 +1189,63 @@ end
   other static files get `no-cache` in development and test and
   `public, max-age=3600` elsewhere unless you set
   `config.public_file_server.cache_control`.
+  A file under `public/` answers before the router, so in development
+  the server warns at boot about each parameterless GET route that a
+  file shadows (`Application#shadowed_routes` lists them).
 - Pagination: `Pagination.paginate(query, page:, per_page:)` returns
   a page object, and `paginate_nav` renders windowed links. Its labels come
   from I18n: `saci.pagination.prev`, `saci.pagination.next`,
   `saci.pagination.gap` and `saci.pagination.label` (the `aria-label`).
+
+## SEO
+
+```crystal
+Saci::SEO.base_url = "https://tools.example"   # canonical host (default: the request's)
+Saci::SEO.site_name = "Tools"                  # appended to titles: "CPF | Tools"
+
+def cpf
+  seo.title = "Gerador de CPF"
+  seo.description = "Gera CPFs válidos para testes."
+  seo.image = "/og/cpf.png"
+  seo.json_ld({"@context" => "https://schema.org", "@type" => "WebApplication", "name" => "Gerador de CPF"})
+  render_template :cpf
+end
+```
+
+```erb
+<head>
+  <%= seo_tags %>
+</head>
+```
+
+`seo_tags` writes `<title>`, the description, a canonical URL (the
+current path without its query, unless `seo.canonical` is set or
+`SEO.auto_canonical = false`), one `hreflang` alternate per locale the
+page exists in plus `x-default` (from `Router#locales`, or
+`seo.alternate(lang, url)`), Open Graph and Twitter card tags, and each
+JSON-LD block. `seo.og(...)`, `seo.twitter(...)` and `seo.meta(...)` add
+or override tags; `seo.robots = "noindex"` and `seo.full_title = true`
+cover the rest. JSON-LD gets the CSP nonce and escapes `<`, `>` and `&`,
+so data cannot close the script element; `json_ld(data)` writes one block
+anywhere in a view.
+
+### Sitemaps
+
+```crystal
+r.sitemap "/sitemap.xml", expires_in: 1.hour do |s|
+  s.localized_routes                                   # every page under r.locales, with hreflang alternates
+  s.localized "/blog/#{post.slug}", locales: ["pt"]   # one dynamic page, per locale
+  s.url "/about", lastmod: Time.utc, changefreq: :monthly, priority: 0.5
+end
+```
+
+The route also answers `/sitemap.xml.gz`. Past 50,000 URLs or 50 MB,
+`/sitemap.xml` becomes an index of `/sitemap-1.xml`, `/sitemap-2.xml`, ...
+URLs are joined to `base_url:`, `Saci::SEO.base_url` or the request's
+host. `Saci::Sitemap.new(base_url).files` builds the same files without a
+route (to write them to disk, for example). Declare the route outside
+`r.locales`, and delete the generated `public/robots.txt` if a
+`/robots.txt` route should point at the sitemap.
 
 ## Frontend: Turbo, Stimulus, importmap
 
@@ -1220,6 +1276,49 @@ true)` embed them instead. When the response's CSP uses `'nonce'`, the
 controller helpers (`turbo_drive_tags`, `stimulus_tags`, `importmap_tags`,
 `pwa_tags`) add the request's nonce to their script tags; the
 `Views.*` forms take `nonce:`.
+
+### Vite and islands
+
+`saci new myapp --frontend=solid` adds a `frontend/` package (Vite,
+SolidJS, Vitest) whose build goes to `public/islands`. Interactive parts
+of a server-rendered page are islands:
+
+```erb
+<!-- layout <head>: stimulus_tags first, it carries the island controller -->
+<%= stimulus_tags %>
+<%= vite_tags %>
+
+<!-- a page -->
+<%= island_tag("counter", {start: 3}, fallback: "<p>Loading...</p>") %>
+```
+
+```ts
+// frontend/src/islands.ts
+const islands = import.meta.glob(["./islands/*.tsx", "!./islands/*.test.tsx"]);
+window.SaciIslands?.register(islands);
+
+// frontend/src/islands/counter.tsx
+export const mount = (element: HTMLElement, props: Record<string, unknown>) =>
+  render(() => <Counter start={props.start as number} />, element);   // returns dispose
+```
+
+`vite_tags(entry = "src/islands.ts")` reads `public/islands/.vite/manifest.json`
+(re-read when it changes) and writes the entry script with the CSP nonce,
+`modulepreload` links for its static imports and its CSS. With
+`SACI_VITE_DEV_SERVER=http://localhost:5173` it points at the Vite dev
+server instead (allow that origin in the CSP while developing).
+`Saci::Vite.root`, `.base` and `.default_entry` change the defaults.
+
+The `island` Stimulus controller ships in Saci's Stimulus loader: it
+mounts each island once `SaciIslands.register` has its loader (load order
+does not matter), calls the returned dispose function when the element
+leaves the page, and puts the server-rendered fallback back before Turbo
+caches the page, so cached snapshots never hold a live island.
+
+`saci serve --watch` runs `npm run watch` in `frontend/` next to the app,
+and `saci assets:precompile` runs `npm run build` first
+(`--skip-frontend` skips it). The generated Dockerfile builds `frontend/`
+in a Node stage.
 
 ## Rich text
 
@@ -1511,7 +1610,11 @@ end
 ```
 
 Fixed windows. Throttled requests get 429 with `Retry-After`; blocklisted
-requests get 403. If the store is unreachable, requests are allowed and a
+requests get 403. With `headers: true` (on `throttle`, `multi` or a
+controller's `rate_limit`) every counted response also carries the IETF
+`RateLimit-Policy` and `RateLimit` headers, such as
+`"api";q=30;w=60` and `"api";r=12;t=41`, so API clients can pace
+themselves. If the store is unreachable, requests are allowed and a
 warning is logged. In controllers, `rate_limit to:, within:` uses the
 same store.
 
@@ -1826,6 +1929,36 @@ Time.use_zone("America/Sao_Paulo") { Time.current }
 3.days.from_now
 Date.current
 ```
+
+For strings that JavaScript fills in, `I18n.raw("tool.parts")` returns the
+translation with its `%{count}` placeholders untouched, and
+`I18n.tree("tool.counts")` returns a whole subtree. In views, `raw_t` and
+`i18n_json` wrap them; `i18n_json` is HTML-escaped for an attribute:
+
+```erb
+<div data-controller="counter" data-counter-labels-value="<%= i18n_json("tool.counts") %>"></div>
+```
+
+Locale-prefixed sites declare their locales in the router:
+
+```crystal
+r.locales(:pt, :en, default: :pt, hreflang: {"pt" => "pt-BR"}) do |l|
+  l.get "/", HomeController, :index, as: :home         # /pt, /en
+  l.get "/password-generator", ToolsController, :password, as: :password
+  l.only_locales(:pt) do |pt|
+    pt.get "/cpf-generator", ToolsController, :cpf     # /pt only; /en/cpf-generator is a 404
+  end
+end
+```
+
+Each request runs with `I18n.locale` set from the prefix, `password_path`
+fills `:locale` from the current locale, and `/` redirects to the
+`locale` cookie, then the best `Accept-Language` match, then the default
+(`redirect_root: false` turns that off). `available_locales` and
+`locale_path(:en)` in controllers and views give the locales the current
+page exists in and its URL in another one;
+`router.available_locales_for(path)` and `router.localized_routes` give
+the same for any path, and feed `seo_tags` and `Saci::Sitemap`.
 
 Locale files use the same nested YAML layout as Rails. Features include
 fallback chains, pluralization rules, localized date and time formats,

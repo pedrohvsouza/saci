@@ -7,10 +7,10 @@ require "../src/saci/cli/generate_command"
 require "../src/saci/cli/new_command"
 require "./support/spec_tmp"
 
-private def with_new_app(name : String, db : String = "sqlite", & : String ->) : Nil
+private def with_new_app(name : String, db : String = "sqlite", frontend : String? = nil, & : String ->) : Nil
   dir = File.join(SPEC_TMP, "saci-new-#{name}-#{Random.rand(1_000_000)}")
   begin
-    Saci::CLI::New.create(name, dir: dir, skip_shards: true, skip_git: true, db: db)
+    Saci::CLI::New.create(name, dir: dir, skip_shards: true, skip_git: true, db: db, frontend: frontend)
     yield dir
   ensure
     FileUtils.rm_rf(dir)
@@ -128,6 +128,44 @@ describe "saci new scaffold" do
       opts[:db].should eq("sqlite")
       opts[:skip_shards].should be_true
       opts[:skip_git].should be_true
+    end
+  end
+
+  it "parses --frontend and rejects unknown frameworks" do
+    Saci::CLI::New.parse_opts(["blog", "--frontend=solid"])[:frontend].should eq("solid")
+    Saci::CLI::New.parse_opts(["blog", "--frontend", "SolidJS"])[:frontend].should eq("solid")
+    Saci::CLI::New.parse_opts(["blog"])[:frontend].should be_nil
+    expect_raises(Saci::CLI::Error) { Saci::CLI::New.parse_opts(["blog", "--frontend=react"]) }
+  end
+
+  it "generates a Vite + Solid islands frontend with --frontend=solid" do
+    with_new_app("islandsapp", frontend: "solid") do |dir|
+      package = JSON.parse(read_file(dir, "frontend", "package.json"))
+      package["scripts"]["build"].as_s.should eq("vite build")
+      package["scripts"]["watch"].as_s.should eq("vite build --watch")
+      package["dependencies"]["solid-js"]?.should_not be_nil
+      vite = read_file(dir, "frontend", "vite.config.ts")
+      vite.should contain(%(outDir: "../public/islands"))
+      vite.should contain("manifest: true")
+      read_file(dir, "frontend", "src", "islands.ts").should contain("window.SaciIslands.register(islands)")
+      read_file(dir, "frontend", "src", "islands.ts").should contain(%("!./islands/*.test.tsx"))
+      read_file(dir, "frontend", "src", "islands", "counter.tsx").should contain("export const mount")
+      File.exists?(File.join(dir, "frontend", "src", "islands", "counter.test.tsx")).should be_true
+      layout = read_file(dir, "src", "views", "layouts", "application.ecr")
+      layout.index!("stimulus_tags").should be < layout.index!("vite_tags")
+      read_file(dir, "src", "views", "home", "index.ecr").should contain("island_tag(\"counter\", {start: 0}, fallback:")
+      read_file(dir, ".gitignore").should contain("/public/islands/")
+      dockerfile = read_file(dir, "Dockerfile")
+      dockerfile.should contain("AS frontend")
+      dockerfile.should contain("COPY --from=frontend /app/public/islands public/islands")
+    end
+  end
+
+  it "leaves the frontend out by default" do
+    with_new_app("plainapp") do |dir|
+      Dir.exists?(File.join(dir, "frontend")).should be_false
+      read_file(dir, "src", "views", "layouts", "application.ecr").should_not contain("vite_tags")
+      read_file(dir, "Dockerfile").should_not contain("AS frontend")
     end
   end
 

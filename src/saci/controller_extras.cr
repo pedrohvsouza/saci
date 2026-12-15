@@ -476,7 +476,9 @@ module Saci
     # ```
     #
     # The default discriminator is `Saci::Throttle.client_ip(context)`.
-    # Default response is `429` with `Retry-After`. Use `name:` to declare
+    # Default response is `429` with `Retry-After`; `headers: true` also
+    # sends `RateLimit-Policy` / `RateLimit` on every counted response.
+    # Use `name:` to declare
     # several limits in one controller and `skip_rate_limit :name` to
     # suppress an inherited one.
     macro rate_limit(**options)
@@ -494,15 +496,21 @@ module Saci
                                 {% else %}
                                   Saci::Throttle.client_ip(context)
                                 {% end %}
-        if __saci_retry_after = Saci::Controller.check_rate_limit(
-             {{@type.name.stringify}},
-             action_name,
-             {{lim_name ? lim_name.id.stringify : "default"}},
-             {{limit}},
-             {{within}},
-             __saci_rate_limit_key
-           )
-          response.headers["Retry-After"] = __saci_retry_after.to_s
+        __saci_quota = Saci::Controller.rate_limit_quota(
+          {{@type.name.stringify}},
+          action_name,
+          {{lim_name ? lim_name.id.stringify : "default"}},
+          {{limit}},
+          {{within}},
+          __saci_rate_limit_key
+        )
+        {% if options[:headers] %}
+          if __saci_quota
+            Saci::Throttle.rate_limit_headers([__saci_quota]).each { |__saci_h, __saci_v| response.headers[__saci_h] = __saci_v }
+          end
+        {% end %}
+        if __saci_quota && __saci_quota.remaining < 0
+          response.headers["Retry-After"] = __saci_quota.reset.to_s
           {% if options[:with] %}
             {% if options[:with].is_a?(SymbolLiteral) %}
               {{options[:with].id}}
@@ -524,23 +532,13 @@ module Saci
     end
 
     def self.check_rate_limit(controller : String, action : Symbol, name : String, limit : Int32, period : Time::Span, key : String?) : Int32?
+      quota = rate_limit_quota(controller, action, name, limit, period, key)
+      quota.reset if quota && quota.remaining < 0
+    end
+
+    def self.rate_limit_quota(controller : String, action : Symbol, name : String, limit : Int32, period : Time::Span, key : String?) : Saci::Throttle::Quota?
       return nil if key.nil? || key.empty?
-      period_secs = period.total_seconds.to_i64
-      period_secs = 1_i64 if period_secs < 1
-      now = Time.utc.to_unix
-      window = now // period_secs
-      bucket = "controller:#{controller}:#{action}:#{name}:#{key}:#{window}"
-      ttl = ((window + 1) * period_secs - now).to_i
-      ttl = 1 if ttl < 1
-      count = begin
-        Saci::Throttle.store.increment(bucket, window, period_secs, ttl)
-      rescue ex : Exception
-        STDERR.puts("warning: saci controller rate_limit store unreachable (#{ex.message}); allowing request (fail-open)")
-        return nil
-      end
-      return nil unless count > limit
-      retry_after = (window + 1) * period_secs - now
-      retry_after > 0 ? retry_after.to_i : 0
+      Saci::Throttle.count(name, key, limit, period, bucket_name: "controller:#{controller}:#{action}:#{name}")
     end
 
     struct WrapParameters

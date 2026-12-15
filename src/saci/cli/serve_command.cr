@@ -103,7 +103,12 @@ module Saci
         if opts[:watch]
           puts "Serving #{name} with hot-reload (PORT=#{opts[:port]} HOST=#{opts[:host]}#{opts[:mt] ? " MT" : ""})"
           out_path = File.join("tmp", ".saci-serve-#{name}")
-          Watch.serve(entry, out_path, env, build_base, opts[:interval])
+          frontend = Frontend.spawn_watch
+          begin
+            Watch.serve(entry, out_path, env, build_base, opts[:interval])
+          ensure
+            Frontend.stop(frontend)
+          end
         else
           puts "Serving #{name} (PORT=#{opts[:port]} HOST=#{opts[:host]}#{opts[:mt] ? " MT" : ""})"
           Dir.mkdir_p("tmp")
