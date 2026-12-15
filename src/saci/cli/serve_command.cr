@@ -111,9 +111,14 @@ module Saci
           end
         else
           puts "Serving #{name} (PORT=#{opts[:port]} HOST=#{opts[:host]}#{opts[:mt] ? " MT" : ""})"
-          Dir.mkdir_p("tmp")
-          bin = File.join("tmp", ".saci-serve-#{name}")
-          return 1 unless Compile.build(build_base[2..] + ["-o", bin, entry], name)
+          if Compile.cache?
+            bin = Compile.cached_binary(entry, build_base[2..], name, key: "serve-#{name}")
+            return 1 unless bin
+          else
+            Dir.mkdir_p("tmp")
+            bin = File.join("tmp", ".saci-serve-#{name}")
+            return 1 unless Compile.build(build_base[2..] + ["-o", bin, entry], name)
+          end
           Process.exec(bin, env: env)
         end
       end

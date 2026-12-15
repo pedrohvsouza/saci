@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Cached builds for CLI commands.** `db:migrate`, `db:*` tasks,
+  `db:schema:*`, `schema:check`, `routes --boot`, `runner` and `serve`
+  (without `--watch`) keep their binary in `tmp/.saci-bin`, keyed by a
+  fingerprint of the compiler, the flags and the app's and shards' files.
+  When nothing changed they skip `crystal build` and start immediately.
+  `SACI_BUILD_CACHE=0` always recompiles.
 - **`I18n.raw` and `I18n.tree`.** `raw` returns a translation without
   interpolating it and `tree` returns a subtree as a nested hash, both
   following the fallback chain. Views get `raw_t` and `i18n_json` (an

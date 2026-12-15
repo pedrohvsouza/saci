@@ -1,4 +1,5 @@
 require "colorize"
+require "digest/sha256"
 
 module Saci
   module CLI
@@ -122,8 +123,35 @@ module Saci
     # moment to stop a spinner before the program's own output starts.
     # Compiler output (warnings, errors) is captured during the build and
     # printed once the progress line is done.
+    #
+    # Builds are cached: Crystal type-checks the whole program on every
+    # build (its own cache only covers codegen), so even an unchanged app
+    # costs the full compile. `cached_binary` keys each binary by a
+    # fingerprint of everything that can end up in it (the compiler and its
+    # env, the flags, the entry and the size + mtime of the app's and its
+    # shards' files) and skips `crystal build` when one already matches.
+    # Binaries live in `tmp/.saci-bin`, one per command; `SACI_BUILD_CACHE=0`
+    # turns the cache off.
     module Compile
       BIN_DIR = File.join("tmp", ".saci-bin")
+
+      CACHE_ENV = "SACI_BUILD_CACHE"
+
+      # Walked whole (sources, ECR views, `read_file` assets), following
+      # symlinks: a `path:` shard in lib/ is a symlink to its checkout.
+      INPUT_DIRS = {"src", "config", "lib", "script", "app"}
+      # db/ also holds database files that change on every migration, so
+      # only its Crystal sources count.
+      CODE_DIRS       = {"db"}
+      CODE_EXTENSIONS = {".cr", ".ecr"}
+      INPUT_FILES     = {"shard.yml", "shard.lock"}
+      SKIPPED_DIRS    = {".git", "tmp", "node_modules", "log", "bin", "spec", "docs", "examples"}
+
+      @@crystal_env : String?
+
+      def self.cache? : Bool
+        ENV[CACHE_ENV]? != "0"
+      end
 
       # `crystal build <args>`; true when it succeeded.
       def self.build(args : Array(String), name : String) : Bool
@@ -139,18 +167,54 @@ module Saci
         ok
       end
 
-      # Builds `entry` into a throwaway binary and runs it. Nil when the
-      # build failed (its errors are already printed).
+      # Path of a binary of `entry` built with `flags`, compiling only when
+      # no cached binary matches the current inputs. With `source`, `entry`
+      # is generated: the source is written to `source_path(key)` for the
+      # build (see `run_source`). Nil when the build failed. Without the
+      # cache the binary is a throwaway the caller removes.
+      def self.cached_binary(entry : String, flags : Array(String), name : String,
+                             key : String = entry, source : String? = nil) : String?
+        unless cache?
+          bin = transient_binary_path(key)
+          return compile_to(bin, entry, flags, name, key, source) ? bin : nil
+        end
+        bin = cached_binary_path(key, fingerprint(entry, flags, source))
+        if File.exists?(bin)
+          reuse_notice(name)
+          return bin
+        end
+        tmp = "#{bin}.tmp-#{Process.pid}"
+        unless compile_to(tmp, entry, flags, name, key, source)
+          remove_binary(tmp)
+          return nil
+        end
+        File.rename(tmp, bin)
+        File.rename("#{tmp}.dwarf", "#{bin}.dwarf") if File.exists?("#{tmp}.dwarf")
+        prune(key, keep: bin)
+        bin
+      end
+
+      private def self.compile_to(bin : String, entry : String, flags : Array(String), name : String,
+                                  key : String, source : String?) : Bool
+        if source
+          with_source(key, source) { |path| build(flags + ["-o", bin, path], name) }
+        else
+          build(flags + ["-o", bin, entry], name)
+        end
+      end
+
+      # Builds `entry` (or reuses its cached build) and runs it. Nil when
+      # the build failed (its errors are already printed).
       def self.run_status(entry : String, flags : Array(String) = [] of String, args : Array(String) = [] of String,
                           name : String = entry, env : Hash(String, String)? = nil,
                           output : Process::Stdio = Process::Redirect::Inherit,
                           error : Process::Stdio = Process::Redirect::Inherit) : Process::Status?
-        bin = binary_path(entry)
-        return nil unless build(flags + ["-o", bin, entry], name)
+        bin = cached_binary(entry, flags, name)
+        return nil unless bin
         begin
           Process.run(bin, args: args, env: env, input: Process::Redirect::Inherit, output: output, error: error)
         ensure
-          remove_binary(bin)
+          remove_binary(bin) unless cache?
         end
       end
 
@@ -165,22 +229,21 @@ module Saci
       # Builds a generated program and runs it, like `run`. The source is
       # written to the same path every time (`tmp/.saci-<key>.cr`): Crystal
       # keys its object cache by the entry file's path, so a fixed path
-      # lets each build reuse the objects of the previous one instead of
-      # recompiling the whole app. A lock next to the file keeps concurrent
-      # commands from overwriting each other's source mid-build; it is
-      # released before the program runs.
+      # lets each build reuse the objects of the previous one. A lock next
+      # to the file keeps concurrent commands from overwriting each other's
+      # source mid-build; it is released before the program runs. When the
+      # source and the app are unchanged, nothing is written or built.
       def self.run_source(key : String, source : String, flags : Array(String) = [] of String,
                           args : Array(String) = [] of String, name : String = key,
                           env : Hash(String, String)? = nil,
                           output : Process::Stdio = Process::Redirect::Inherit) : Int32
-        bin = binary_path(key)
-        built = with_source(key, source) { |path| build(flags + ["-o", bin, path], name) }
-        return 1 unless built
+        bin = cached_binary(source_path(key), flags, name, key: key, source: source)
+        return 1 unless bin
         begin
           status = Process.run(bin, args: args, env: env, input: Process::Redirect::Inherit, output: output, error: Process::Redirect::Inherit)
           status.success? ? 0 : 1
         ensure
-          remove_binary(bin)
+          remove_binary(bin) unless cache?
         end
       end
 
@@ -204,9 +267,87 @@ module Saci
         end
       end
 
-      def self.binary_path(entry : String) : String
+      # Hex digest of everything a build of `entry` depends on: the
+      # compiler (`crystal env`: version, CRYSTAL_PATH…), the flags, the
+      # entry's path and content (or the generated `source`) and the path,
+      # size and mtime of every input file (`input_files`).
+      def self.fingerprint(entry : String, flags : Array(String), source : String? = nil) : String
+        digest = Digest::SHA256.new
+        add = ->(part : String) { digest.update(part); digest.update("\0") }
+        add.call(crystal_env)
+        add.call(flags.join('\0'))
+        add.call(entry)
+        add.call(source || (File.file?(entry) ? File.read(entry) : ""))
+        input_files.each do |path|
+          next unless info = File.info?(path)
+          add.call("#{path}:#{info.size}:#{info.modification_time.to_unix_ns}")
+        end
+        digest.hexfinal[0, 16]
+      end
+
+      # Files under the current directory that can end up in a binary,
+      # sorted.
+      def self.input_files : Array(String)
+        files = [] of String
+        seen = Set(String).new
+        INPUT_DIRS.each { |dir| walk(dir, files, seen, nil) }
+        CODE_DIRS.each { |dir| walk(dir, files, seen, CODE_EXTENSIONS) }
+        INPUT_FILES.each { |path| files << path if File.file?(path) }
+        files.sort!
+      end
+
+      private def self.walk(dir : String, files : Array(String), seen : Set(String), extensions) : Nil
+        return unless File.directory?(dir)
+        real = File.realpath(dir) rescue return
+        return unless seen.add?(real) # symlink loops
+        Dir.each_child(dir) do |child|
+          path = File.join(dir, child)
+          if File.directory?(path)
+            walk(path, files, seen, extensions) unless SKIPPED_DIRS.includes?(child)
+          elsif extensions.nil? || extensions.includes?(File.extname(child))
+            files << path
+          end
+        end
+      end
+
+      private def self.crystal_env : String
+        @@crystal_env ||= begin
+          io = IO::Memory.new
+          Process.run(Util.crystal_bin!, args: ["env"], output: io, error: Process::Redirect::Close)
+          io.to_s
+        end
+      end
+
+      def self.binary_stem(key : String) : String
+        key.rchop(".cr").gsub(/[^A-Za-z0-9_-]/, "-").lstrip('-')
+      end
+
+      def self.cached_binary_path(key : String, fingerprint : String) : String
         Dir.mkdir_p(BIN_DIR)
-        File.join(BIN_DIR, "#{File.basename(entry, ".cr").lchop('.')}-#{Process.pid}")
+        File.join(BIN_DIR, "#{binary_stem(key)}-#{fingerprint}")
+      end
+
+      def self.transient_binary_path(key : String) : String
+        Dir.mkdir_p(BIN_DIR)
+        File.join(BIN_DIR, "#{binary_stem(key)}-#{Process.pid}")
+      end
+
+      # Deletes the other cached builds of `key`: only the newest is kept.
+      def self.prune(key : String, keep : String) : Nil
+        prefix = "#{binary_stem(key)}-"
+        Dir.each_child(BIN_DIR) do |child|
+          next unless child.starts_with?(prefix) && child[prefix.size..].matches?(/\A[0-9a-f]{16}(\.dwarf)?\z/)
+          path = File.join(BIN_DIR, child)
+          next if path == keep || path == "#{keep}.dwarf"
+          File.delete?(path)
+        end
+      rescue File::Error
+      end
+
+      private def self.reuse_notice(name : String, io : IO = STDERR) : Nil
+        check = Spinner.color?(io) ? "✓".colorize(:green).to_s : "✓"
+        io.puts "#{check} #{name} unchanged, reusing the last build"
+        io.flush
       end
 
       def self.remove_binary(bin : String) : Nil
