@@ -902,6 +902,17 @@ module Saci
       I18n.t(key, **values, locale: locale, count: count, default: default)
     end
 
+    def raw_t(key : String | Symbol, locale : I18n::Locale? = nil, count : Int32 | Int64 | Float64 | Nil = nil, default : String? = nil) : String
+      I18n.raw(key, locale: locale, count: count, default: default)
+    end
+
+    # The translations under *prefix* as JSON, for a Stimulus value. The
+    # result is HTML-escaped, ready for an attribute:
+    # `data-counter-labels-value="<%= i18n_json("counter.labels") %>"`.
+    def i18n_json(prefix : String | Symbol, locale : I18n::Locale? = nil) : String
+      HTML.escape(I18n.tree(prefix, locale).to_json)
+    end
+
     private def respond(*, plain : String, content_type : String = "text/plain", status : Int32 = 200) : Nil
       response.status_code = status
       response.content_type = content_type

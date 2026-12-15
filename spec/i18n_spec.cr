@@ -155,3 +155,47 @@ class I18nDemoController < Saci::Controller
     Saci::I18n.locale = Saci::I18n.parse_locale(params["locale"]?)
   end
 end
+
+describe "Saci::I18n.raw and tree" do
+  it "returns translations without interpolating placeholders" do
+    with_i18n({"en.yml" => "en:\n  counts:\n    parts: \"%{count} parts\"\n    items:\n      one: \"%{count} item\"\n      other: \"%{count} items\"\n"}) do
+      Saci::I18n.raw("counts.parts").should eq("%{count} parts")
+      Saci::I18n.raw("counts.items", count: 1).should eq("%{count} item")
+      Saci::I18n.raw("counts.items", count: 3).should eq("%{count} items")
+      Saci::I18n.raw("counts.nope", default: "x").should eq("x")
+      expect_raises(Saci::I18n::MissingInterpolation) { Saci::I18n.t("counts.parts") }
+    end
+  end
+
+  it "exports a subtree merged along the lookup chain" do
+    files = {
+      "en.yml" => "en:\n  tool:\n    title: Tool\n    counts:\n      parts: \"%{count} parts\"\n      words: \"%{count} words\"\n",
+      "pt.yml" => "pt:\n  tool:\n    counts:\n      parts: \"%{count} partes\"\n    list: [a, b]\n",
+    }
+    with_i18n(files) do
+      tree = Saci::I18n.tree("tool.counts", locale: "pt")
+      tree["parts"].as_s.should eq("%{count} partes")
+      tree["words"].as_s.should eq("%{count} words")
+      tree.has_key?("title").should be_false
+      Saci::I18n.tree("tool", locale: "pt")["list"].as_a.map(&.as_s).should eq(["a", "b"])
+      Saci::I18n.tree("missing", locale: "pt").should be_empty
+    end
+  end
+end
+
+class I18nJsonController < Saci::Controller
+  def show
+    render text: "#{raw_t("tool.counts.parts")}|#{i18n_json("tool.counts")}"
+  end
+end
+
+describe "i18n_json" do
+  it "renders an attribute-safe JSON subtree" do
+    with_i18n({"en.yml" => "en:\n  tool:\n    counts:\n      parts: \"%{count} <parts>\"\n"}) do
+      router = Saci::Router.new.draw { |r| r.get "/", I18nJsonController, :show }
+      Saci::TestSession.serve(router) do |app|
+        app.get("/").body.should eq(%(%{count} <parts>|{&quot;parts&quot;:&quot;%{count} &lt;parts&gt;&quot;}))
+      end
+    end
+  end
+end

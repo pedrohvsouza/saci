@@ -7,6 +7,12 @@
   class name instead of 500 (`Saci::Record::StatementTimeout` gives 503).
   4xx bodies carry the exception message; 5xx bodies only the status
   text, and the exception is logged.
+- **`I18n.raw` and `I18n.tree`.** `raw` returns a translation without
+  interpolating it and `tree` returns a subtree as a nested hash, both
+  following the fallback chain. Views get `raw_t` and `i18n_json` (an
+  HTML-escaped JSON subtree for Stimulus values).
+- **`case`/`when` in ECR views.** Whitespace between `<% case %>` and the
+  first `<% when %>` no longer breaks compilation.
 - **Fixed: the GC tuner stopped for good when one sample raised.** The
   error is logged and the next sample runs.
 

@@ -1164,6 +1164,9 @@ end
   ```
 
   The layout prints it with `<%= content_for(:head) %>`.
+- `<% case x %>` followed by `<% when %>` tags works as in Crystal: the
+  whitespace between `case` and the first `when` is not written to the
+  page.
 - Partials have **no** leading underscore: `render_partial("shared/header")`
   reads `src/views/shared/header.ecr` (Rails would look for `_header`).
 - Forms: `form_with`, `fields_for`, `collection_select`, the `*_tag`
@@ -1825,6 +1828,15 @@ I18n.l(Time.utc, format: :short)
 Time.use_zone("America/Sao_Paulo") { Time.current }
 3.days.from_now
 Date.current
+```
+
+For strings that JavaScript fills in, `I18n.raw("tool.parts")` returns the
+translation with its `%{count}` placeholders untouched, and
+`I18n.tree("tool.counts")` returns a whole subtree. In views, `raw_t` and
+`i18n_json` wrap them; `i18n_json` is HTML-escaped for an attribute:
+
+```erb
+<div data-controller="counter" data-counter-labels-value="<%= i18n_json("tool.counts") %>"></div>
 ```
 
 Locale files use the same nested YAML layout as Rails. Features include
