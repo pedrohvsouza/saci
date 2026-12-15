@@ -18,6 +18,7 @@ require "./cli/info_command"
 require "./cli/ci_command"
 require "./cli/app_update_command"
 require "./cli/watch"
+require "./cli/frontend"
 
 require "./cli/util"
 require "./cli/new_command"

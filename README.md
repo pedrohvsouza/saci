@@ -1277,6 +1277,49 @@ controller helpers (`turbo_drive_tags`, `stimulus_tags`, `importmap_tags`,
 `pwa_tags`) add the request's nonce to their script tags; the
 `Views.*` forms take `nonce:`.
 
+### Vite and islands
+
+`saci new myapp --frontend=solid` adds a `frontend/` package (Vite,
+SolidJS, Vitest) whose build goes to `public/islands`. Interactive parts
+of a server-rendered page are islands:
+
+```erb
+<!-- layout <head>: stimulus_tags first, it carries the island controller -->
+<%= stimulus_tags %>
+<%= vite_tags %>
+
+<!-- a page -->
+<%= island_tag("counter", {start: 3}, fallback: "<p>Loading...</p>") %>
+```
+
+```ts
+// frontend/src/islands.ts
+const islands = import.meta.glob(["./islands/*.tsx", "!./islands/*.test.tsx"]);
+window.SaciIslands?.register(islands);
+
+// frontend/src/islands/counter.tsx
+export const mount = (element: HTMLElement, props: Record<string, unknown>) =>
+  render(() => <Counter start={props.start as number} />, element);   // returns dispose
+```
+
+`vite_tags(entry = "src/islands.ts")` reads `public/islands/.vite/manifest.json`
+(re-read when it changes) and writes the entry script with the CSP nonce,
+`modulepreload` links for its static imports and its CSS. With
+`SACI_VITE_DEV_SERVER=http://localhost:5173` it points at the Vite dev
+server instead (allow that origin in the CSP while developing).
+`Saci::Vite.root`, `.base` and `.default_entry` change the defaults.
+
+The `island` Stimulus controller ships in Saci's Stimulus loader: it
+mounts each island once `SaciIslands.register` has its loader (load order
+does not matter), calls the returned dispose function when the element
+leaves the page, and puts the server-rendered fallback back before Turbo
+caches the page, so cached snapshots never hold a live island.
+
+`saci serve --watch` runs `npm run watch` in `frontend/` next to the app,
+and `saci assets:precompile` runs `npm run build` first
+(`--skip-frontend` skips it). The generated Dockerfile builds `frontend/`
+in a Node stage.
+
 ## Rich text
 
 ```crystal

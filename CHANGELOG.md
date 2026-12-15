@@ -37,6 +37,14 @@
   built with `s.url`, `s.localized` and `s.localized_routes` (`hreflang`
   alternates and `x-default`), a gzip copy, and an index with parts past
   50,000 URLs or 50 MB. `Saci::Sitemap` also works on its own.
+- **Vite and islands.** `vite_tags` writes a Vite entry from its manifest
+  (or the dev server with `SACI_VITE_DEV_SERVER`), `island_tag` renders
+  an island container with JSON props, and Saci's Stimulus loader ships
+  the `island` controller (`window.SaciIslands.register`, dispose on
+  disconnect, fallback restored before Turbo caches). `saci new
+  --frontend=solid` generates a Vite + Solid + Vitest `frontend/`;
+  `saci serve --watch` and `saci assets:precompile` run its watch and
+  build scripts.
 - **Fixed: the GC tuner stopped for good when one sample raised.** The
   error is logged and the next sample runs.
 
