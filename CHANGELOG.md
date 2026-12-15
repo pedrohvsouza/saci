@@ -23,6 +23,16 @@
   `Throttle.evaluate` and `Throttle.count` expose the quotas behind them.
 - **The server no longer prints every route at boot.** Use `saci routes`
   to list them.
+- **Locale-prefixed routing.** `r.locales(:pt, :en, default: :pt) { … }`
+  puts routes under `/:locale`, sets `I18n.locale` per request, fills
+  `:locale` in path helpers and redirects `/` by cookie and
+  `Accept-Language`. `only_locales` limits routes to some locales;
+  `available_locales_for`, `localized_path` and `localized_routes` report
+  which pages exist in which locales.
+- **SEO head tags.** `seo.title`, `seo.description`, `seo.image`,
+  `seo.json_ld(...)` and friends, written by `seo_tags`: title,
+  description, canonical, `hreflang` alternates from the router's locales,
+  Open Graph, Twitter cards and nonce-carrying, script-safe JSON-LD.
 - **Fixed: the GC tuner stopped for good when one sample raised.** The
   error is logged and the next sample runs.
 

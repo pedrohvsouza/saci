@@ -1197,6 +1197,38 @@ end
   from I18n: `saci.pagination.prev`, `saci.pagination.next`,
   `saci.pagination.gap` and `saci.pagination.label` (the `aria-label`).
 
+## SEO
+
+```crystal
+Saci::SEO.base_url = "https://tools.example"   # canonical host (default: the request's)
+Saci::SEO.site_name = "Tools"                  # appended to titles: "CPF | Tools"
+
+def cpf
+  seo.title = "Gerador de CPF"
+  seo.description = "Gera CPFs válidos para testes."
+  seo.image = "/og/cpf.png"
+  seo.json_ld({"@context" => "https://schema.org", "@type" => "WebApplication", "name" => "Gerador de CPF"})
+  render_template :cpf
+end
+```
+
+```erb
+<head>
+  <%= seo_tags %>
+</head>
+```
+
+`seo_tags` writes `<title>`, the description, a canonical URL (the
+current path without its query, unless `seo.canonical` is set or
+`SEO.auto_canonical = false`), one `hreflang` alternate per locale the
+page exists in plus `x-default` (from `Router#locales`, or
+`seo.alternate(lang, url)`), Open Graph and Twitter card tags, and each
+JSON-LD block. `seo.og(...)`, `seo.twitter(...)` and `seo.meta(...)` add
+or override tags; `seo.robots = "noindex"` and `seo.full_title = true`
+cover the rest. JSON-LD gets the CSP nonce and escapes `<`, `>` and `&`,
+so data cannot close the script element; `json_ld(data)` writes one block
+anywhere in a view.
+
 ## Frontend: Turbo, Stimulus, importmap
 
 ```crystal
@@ -1845,6 +1877,27 @@ translation with its `%{count}` placeholders untouched, and
 ```erb
 <div data-controller="counter" data-counter-labels-value="<%= i18n_json("tool.counts") %>"></div>
 ```
+
+Locale-prefixed sites declare their locales in the router:
+
+```crystal
+r.locales(:pt, :en, default: :pt, hreflang: {"pt" => "pt-BR"}) do |l|
+  l.get "/", HomeController, :index, as: :home         # /pt, /en
+  l.get "/password-generator", ToolsController, :password, as: :password
+  l.only_locales(:pt) do |pt|
+    pt.get "/cpf-generator", ToolsController, :cpf     # /pt only; /en/cpf-generator is a 404
+  end
+end
+```
+
+Each request runs with `I18n.locale` set from the prefix, `password_path`
+fills `:locale` from the current locale, and `/` redirects to the
+`locale` cookie, then the best `Accept-Language` match, then the default
+(`redirect_root: false` turns that off). `available_locales` and
+`locale_path(:en)` in controllers and views give the locales the current
+page exists in and its URL in another one;
+`router.available_locales_for(path)` and `router.localized_routes` give
+the same for any path, and feed `seo_tags` and `Saci::Sitemap`.
 
 Locale files use the same nested YAML layout as Rails. Features include
 fallback chains, pluralization rules, localized date and time formats,
