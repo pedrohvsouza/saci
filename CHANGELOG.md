@@ -33,6 +33,10 @@
   `seo.json_ld(...)` and friends, written by `seo_tags`: title,
   description, canonical, `hreflang` alternates from the router's locales,
   Open Graph, Twitter cards and nonce-carrying, script-safe JSON-LD.
+- **Sitemaps.** `r.sitemap "/sitemap.xml" { |s| … }` serves a sitemap
+  built with `s.url`, `s.localized` and `s.localized_routes` (`hreflang`
+  alternates and `x-default`), a gzip copy, and an index with parts past
+  50,000 URLs or 50 MB. `Saci::Sitemap` also works on its own.
 - **Fixed: the GC tuner stopped for good when one sample raised.** The
   error is logged and the next sample runs.
 

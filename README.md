@@ -1229,6 +1229,24 @@ cover the rest. JSON-LD gets the CSP nonce and escapes `<`, `>` and `&`,
 so data cannot close the script element; `json_ld(data)` writes one block
 anywhere in a view.
 
+### Sitemaps
+
+```crystal
+r.sitemap "/sitemap.xml", expires_in: 1.hour do |s|
+  s.localized_routes                                   # every page under r.locales, with hreflang alternates
+  s.localized "/blog/#{post.slug}", locales: ["pt"]   # one dynamic page, per locale
+  s.url "/about", lastmod: Time.utc, changefreq: :monthly, priority: 0.5
+end
+```
+
+The route also answers `/sitemap.xml.gz`. Past 50,000 URLs or 50 MB,
+`/sitemap.xml` becomes an index of `/sitemap-1.xml`, `/sitemap-2.xml`, ...
+URLs are joined to `base_url:`, `Saci::SEO.base_url` or the request's
+host. `Saci::Sitemap.new(base_url).files` builds the same files without a
+route (to write them to disk, for example). Declare the route outside
+`r.locales`, and delete the generated `public/robots.txt` if a
+`/robots.txt` route should point at the sitemap.
+
 ## Frontend: Turbo, Stimulus, importmap
 
 ```crystal
