@@ -17,6 +17,10 @@
   logs each parameterless GET route that a file under the public root
   answers first (`Application#shadowed_routes`). The generated
   `robots.txt` says that a `/robots.txt` route needs the file deleted.
+- **`RateLimit-Policy` / `RateLimit` headers.** `Throttle.throttle`,
+  `Throttle.multi` and controller `rate_limit` take `headers: true` to send
+  the IETF rate-limit headers on every response they count.
+  `Throttle.evaluate` and `Throttle.count` expose the quotas behind them.
 - **Fixed: the GC tuner stopped for good when one sample raised.** The
   error is logged and the next sample runs.
 

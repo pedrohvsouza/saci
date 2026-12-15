@@ -1281,6 +1281,12 @@ module Saci
     # Shared, never mutated: the request log reads it only when logging.
     EMPTY_LOGGED_PARAMS = {} of String => String
 
+    private def throttle(context : HTTP::Server::Context) : Int32?
+      retry_after, quotas = Throttle.evaluate(context)
+      Throttle.rate_limit_headers(quotas).each { |name, value| context.response.headers[name] = value }
+      retry_after
+    end
+
     def call(context : HTTP::Server::Context) : Nil
       Saci::Routes.current_router = self
       request = context.request
@@ -1294,7 +1300,7 @@ module Saci
         context.response.status_code = 403
         context.response.content_type = "application/json"
         context.response.print({error: "Forbidden"}.to_json)
-      elsif retry_after = Throttle.check(context)
+      elsif retry_after = throttle(context)
         context.response.status_code = 429
         context.response.content_type = "application/json"
         context.response.headers["Retry-After"] = retry_after.to_s

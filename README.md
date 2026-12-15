@@ -1517,7 +1517,11 @@ end
 ```
 
 Fixed windows. Throttled requests get 429 with `Retry-After`; blocklisted
-requests get 403. If the store is unreachable, requests are allowed and a
+requests get 403. With `headers: true` (on `throttle`, `multi` or a
+controller's `rate_limit`) every counted response also carries the IETF
+`RateLimit-Policy` and `RateLimit` headers, such as
+`"api";q=30;w=60` and `"api";r=12;t=41`, so API clients can pace
+themselves. If the store is unreachable, requests are allowed and a
 warning is logged. In controllers, `rate_limit to:, within:` uses the
 same store.
 
