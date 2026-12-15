@@ -1189,6 +1189,9 @@ end
   other static files get `no-cache` in development and test and
   `public, max-age=3600` elsewhere unless you set
   `config.public_file_server.cache_control`.
+  A file under `public/` answers before the router, so in development
+  the server warns at boot about each parameterless GET route that a
+  file shadows (`Application#shadowed_routes` lists them).
 - Pagination: `Pagination.paginate(query, page:, per_page:)` returns
   a page object, and `paginate_nav` renders windowed links. Its labels come
   from I18n: `saci.pagination.prev`, `saci.pagination.next`,

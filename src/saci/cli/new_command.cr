@@ -2057,6 +2057,8 @@ module Saci
 
       def self.robots_txt : String
         <<-TXT
+        # Served as a static file. A route for /robots.txt (to list a sitemap,
+        # for example) only answers after this file is deleted.
         User-agent: *
         Disallow:
         TXT

@@ -156,6 +156,17 @@ module Saci
       chain.first
     end
 
+    # Routes that a file under the public root answers before the router.
+    def shadowed_routes : Array({String, String})
+      Middleware::Static.new(@config).shadowed_routes(@router.routes)
+    end
+
+    private def warn_shadowed_routes : Nil
+      shadowed_routes.each do |pattern, file|
+        Saci.logger.warn { "GET #{pattern} is served by #{file}; delete the file for the route to answer" }
+      end
+    end
+
     def listen(port : Int32 = 3000, host : String = "127.0.0.1") : Nil
       boot
       Saci::GCTuner.start_from_env
@@ -167,6 +178,7 @@ module Saci
         server.max_request_line_size = size
       end
       dump_routes_if_requested
+      warn_shadowed_routes if Saci.development?
       port = Application.bind!(server, host, port)
       print Saci::ServerUrls.banner(host, port)
       puts (@router.routes_table + @router.ws_routes_table).join("\n")

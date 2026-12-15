@@ -105,6 +105,22 @@ module Saci
         @settings || @config.not_nil!.public_file_server
       end
 
+      # GET routes without parameters that a file under the root answers
+      # first, as "pattern => file" pairs (the router never sees them).
+      def shadowed_routes(routes : Enumerable(Router::Route)) : Array({String, String})
+        return [] of {String, String} unless settings.enabled && Dir.exists?(settings.root)
+        root = Path.new(settings.root).expand
+        routes.compact_map do |route|
+          next unless route.http_method == "GET"
+          pattern = route.pattern
+          next if pattern.includes?(':') || pattern.includes?('*') || pattern.includes?('(')
+          file = root
+          pattern.split('/').reject(&.empty?).each { |segment| file = file.join(segment) }
+          next unless (found = directory_index(file)) && File.file?(found)
+          {pattern, Path.new(settings.root).join(found.relative_to(root)).to_s}
+        end.uniq
+      end
+
       def enabled? : Bool
         settings.enabled && !top_level_entries.nil?
       end

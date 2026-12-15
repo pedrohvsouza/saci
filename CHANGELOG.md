@@ -13,6 +13,10 @@
   HTML-escaped JSON subtree for Stimulus values).
 - **`case`/`when` in ECR views.** Whitespace between `<% case %>` and the
   first `<% when %>` no longer breaks compilation.
+- **Warning for routes shadowed by `public/`.** In development the server
+  logs each parameterless GET route that a file under the public root
+  answers first (`Application#shadowed_routes`). The generated
+  `robots.txt` says that a `/robots.txt` route needs the file deleted.
 - **Fixed: the GC tuner stopped for good when one sample raised.** The
   error is logged and the next sample runs.
 
