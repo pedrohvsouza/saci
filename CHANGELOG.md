@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.11.1 — 2026-12-15
 
 - **`rescue_responses` sets the response status.** An exception that no
   `rescue_from` handles is answered with the status registered for its
@@ -9,6 +9,8 @@
   text, and the exception is logged.
 - **Fixed: the GC tuner stopped for good when one sample raised.** The
   error is logged and the next sample runs.
+- **Faster builds.** Each ECR template is processed once per build
+  instead of once per call site.
 
 ## 0.11.0 — 2026-12-11
 
