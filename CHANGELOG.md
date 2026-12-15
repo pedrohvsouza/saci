@@ -21,6 +21,8 @@
   `Throttle.multi` and controller `rate_limit` take `headers: true` to send
   the IETF rate-limit headers on every response they count.
   `Throttle.evaluate` and `Throttle.count` expose the quotas behind them.
+- **The server no longer prints every route at boot.** Use `saci routes`
+  to list them.
 - **Fixed: the GC tuner stopped for good when one sample raised.** The
   error is logged and the next sample runs.
 

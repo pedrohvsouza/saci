@@ -181,7 +181,6 @@ module Saci
       warn_shadowed_routes if Saci.development?
       port = Application.bind!(server, host, port)
       print Saci::ServerUrls.banner(host, port)
-      puts (@router.routes_table + @router.ws_routes_table).join("\n")
       server.listen
     end
   end
