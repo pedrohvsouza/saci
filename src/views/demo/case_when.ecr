@@ -1,0 +1,11 @@
+<ul>
+<% ["a", "b", "z"].each do |kind| %>
+  <% case kind %>
+  <% when "a" %>
+  <li>first</li>
+  <% when "b" %><li>second</li>
+  <% else %>
+  <li>other</li>
+  <% end %>
+<% end %>
+</ul>

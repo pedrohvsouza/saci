@@ -458,13 +458,15 @@ module Saci
     # :nodoc:
     ECR_CACHE = {} of Nil => Nil
 
-    # `ECR.embed` that runs `ecr/process` once per template and build; the
+    # `ECR.embed` that runs `ecr_process` once per template and build; the
     # expansion is the same code (locals and blocks work as before).
+    # `ecr_process` is `ecr/process` plus one fix: whitespace between
+    # `<% case %>` and the first `<% when %>` is not emitted as output.
     # :nodoc:
     macro __saci_embed(path, io_name)
       {% key = path + "|" + io_name %}
       {% unless ::Saci::Controller::ECR_CACHE[key] %}
-        {% ::Saci::Controller::ECR_CACHE[key] = run("ecr/process", path, io_name) %}
+        {% ::Saci::Controller::ECR_CACHE[key] = run("./ecr_process", path, io_name) %}
       {% end %}
       {{ ::Saci::Controller::ECR_CACHE[key] }}
     end
