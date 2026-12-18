@@ -35,10 +35,12 @@ module Saci
 
       started = Time.instant
       begin
-        if zone
-          Saci::TimeZone.with_zone(zone) { previous_def }
-        else
-          previous_def
+        Saci::UnitOfWork.run(:request, "#{controller.name}##{action}") do
+          if zone
+            Saci::TimeZone.with_zone(zone) { previous_def }
+          else
+            previous_def
+          end
         end
       rescue ex
         payload["exception"] = ex.class.name

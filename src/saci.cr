@@ -5,6 +5,8 @@ require "json"
 require "uri"
 
 require "./saci/version"
+require "./saci/unit_of_work"
+require "./saci/backtrace_cleaner"
 require "./saci/gc_tuner"
 require "./saci/exceptions"
 require "./saci/params"

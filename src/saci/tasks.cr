@@ -91,7 +91,7 @@ module Saci
         hint = available.empty? ? "No tasks were loaded (expected lib/tasks/*.cr)." : "Available: #{available.join(", ")}."
         raise NotFound.new("Unknown task '#{name}'. #{hint}")
       end
-      definition.block.call
+      Saci::UnitOfWork.run(:task, name) { definition.block.call }
     end
 
     # Clears the registry (spec isolation).

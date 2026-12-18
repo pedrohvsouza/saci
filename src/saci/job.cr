@@ -353,8 +353,10 @@ module Saci
                      checkpoint : Array(String)? = nil,
                      checkpoint_sink : Proc(Array(String), Nil)? = nil,
                      enforce_in_memory_unique : Bool = true) : Nil
-      Saci::Tenant.around_job(payload_json) do |body|
-        execute_in_tenant(job_class, body, attempt, checkpoint, checkpoint_sink, enforce_in_memory_unique)
+      Saci::UnitOfWork.run(:job, job_class.name) do
+        Saci::Tenant.around_job(payload_json) do |body|
+          execute_in_tenant(job_class, body, attempt, checkpoint, checkpoint_sink, enforce_in_memory_unique)
+        end
       end
     end
 

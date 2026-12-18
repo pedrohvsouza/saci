@@ -2088,12 +2088,16 @@ module Saci
           connection.send_json({type: "reject_subscription", identifier: identifier})
           return
         end
-        server.subscribe(klass, connection, identifier, identifier_params(identifier))
+        Saci::UnitOfWork.run(:channel, "#{klass.name}#subscribed") do
+          server.subscribe(klass, connection, identifier, identifier_params(identifier))
+        end
       when "unsubscribe"
         server.unsubscribe(connection, identifier) if identifier
       when "message"
         if identifier && (channel = connection.channel_for(identifier))
-          channel.receive(message_payload(frame["data"]?))
+          Saci::UnitOfWork.run(:channel, "#{channel.class.name}#receive") do
+            channel.receive(message_payload(frame["data"]?))
+          end
         end
       end
     end

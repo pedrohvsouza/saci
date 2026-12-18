@@ -46,6 +46,13 @@ module Saci
       ::Saci::CurrentAttributes.register({{@type.name.stringify}}) do
         @@{{name}}_values.delete(Fiber.current.object_id)
       end
+      ::Saci::CurrentAttributes.register_capture do
+        %key = Fiber.current.object_id
+        if @@{{name}}_values.has_key?(%key)
+          %value = @@{{name}}_values[%key]
+          -> { @@{{name}}_values[Fiber.current.object_id] = %value; nil }
+        end
+      end
 
       def self.{{name}} : {{type}}
         key = Fiber.current.object_id
@@ -121,6 +128,35 @@ module Saci
     def self.reset_everything! : Nil
       procs = @@mutex.synchronize { @@resetters.values.flatten.dup }
       procs.each(&.call)
+    end
+
+    @@capturers = [] of Proc(Proc(Nil)?)
+
+    def self.register_capture(&block : -> Proc(Nil)?) : Nil
+      @@mutex.synchronize { @@capturers << block }
+    end
+
+    # Snapshot of every attribute set in the current fiber; calling the
+    # result in another fiber sets the same values there.
+    def self.capture : Proc(Nil)
+      capturers = @@mutex.synchronize { @@capturers.dup }
+      restorers = capturers.compact_map(&.call)
+      -> { restorers.each(&.call); nil }
+    end
+  end
+
+  # `spawn` that carries the caller's `Current` attributes (every
+  # `CurrentAttributes` subclass) into the new fiber and clears them when
+  # the fiber ends.
+  def self.spawn(name : String? = nil, &block : -> _) : Fiber
+    restore = CurrentAttributes.capture
+    ::spawn(name: name) do
+      restore.call
+      begin
+        block.call
+      ensure
+        CurrentAttributes.reset_everything!
+      end
     end
   end
 
