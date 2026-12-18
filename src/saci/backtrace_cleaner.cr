@@ -21,13 +21,27 @@ module Saci
       @@mutex.synchronize { @@silencers.clear }
     end
 
-    def self.clean(backtrace : Array(String)) : Array(String)
+    # `includes` keeps frames outside the application (a shard in `lib/`,
+    # say) and `excludes` drops frames inside it; a String matches as a
+    # substring of the frame.
+    def self.clean(backtrace : Array(String), includes : Array(String | Regex) = [] of String | Regex,
+                   excludes : Array(String | Regex) = [] of String | Regex) : Array(String)
       silencers = @@mutex.synchronize { @@silencers.dup }
       root = Dir.current + "/"
       backtrace.compact_map do |frame|
-        next unless app_frame?(frame, root)
+        next unless matches?(frame, includes) || app_frame?(frame, root)
+        next if matches?(frame, excludes)
         next if silencers.any?(&.call(frame))
         frame.starts_with?(root) ? frame[root.size..] : frame
+      end
+    end
+
+    private def self.matches?(frame : String, patterns : Array(String | Regex)) : Bool
+      patterns.any? do |pattern|
+        case pattern
+        in String then frame.includes?(pattern)
+        in Regex  then pattern.matches?(frame)
+        end
       end
     end
 

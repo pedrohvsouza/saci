@@ -164,6 +164,11 @@ describe Saci::BacktraceCleaner do
   end
 
   it "applies silencers" do
+    root = Dir.current
+    Saci::BacktraceCleaner.clean(
+      ["#{root}/lib/kemal/src/route.cr:9:1 in 'call'", "spec/a_spec.cr:1:1 in 'y'", "spec/b_spec.cr:2:1 in 'z'"],
+      includes: ["lib/kemal/"] of String | Regex, excludes: [/b_spec/] of String | Regex
+    ).should eq(["lib/kemal/src/route.cr:9:1 in 'call'", "spec/a_spec.cr:1:1 in 'y'"])
     Saci::BacktraceCleaner.add_silencer(&.includes?("support/"))
     Saci::BacktraceCleaner.clean(["spec/support/helper.cr:4:1 in 'x'", "spec/a_spec.cr:1:1 in 'y'"]).should eq(["spec/a_spec.cr:1:1 in 'y'"])
   end

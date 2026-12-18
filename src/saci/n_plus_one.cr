@@ -1,4 +1,5 @@
 require "html"
+require "json"
 require "./backtrace_cleaner"
 require "./unit_of_work"
 
@@ -22,6 +23,12 @@ module Saci
   #
   # Once enabled, every request, job, Cable channel action and task is
   # tracked (see `Saci.around_unit_of_work`). `track` tracks any block.
+  #
+  # ```
+  # Saci::NPlusOne.disable_kind(:counter_cache)
+  # Saci::NPlusOne.allow(:unused_eager_loading, model: "Author")
+  # Saci::NPlusOne.stacktrace_includes = ["lib/my_shard/"]
+  # ```
   module NPlusOne
     Log = ::Log.for("saci.n_plus_one")
 
@@ -117,6 +124,7 @@ module Saci
         @mutex.synchronize do
           @preloads.each do |(model, assoc), keys|
             next if keys.empty?
+            next unless NPlusOne.kind_enabled?(Kind::UnusedEagerLoading)
             next if keys.any? { |key| @reads.includes?({key, assoc}) }
             next unless @reported.add?({Kind::UnusedEagerLoading, model, assoc})
             next if NPlusOne.allowed?(Kind::UnusedEagerLoading, model, assoc)
@@ -132,12 +140,14 @@ module Saci
       end
 
       private def report(kind : Kind, owner : Record::Base, assoc : String) : Nil
+        return unless NPlusOne.kind_enabled?(kind)
         model = owner.class.name
         return if NPlusOne.allowed?(kind, model, assoc)
         fresh = @mutex.synchronize { @reported.add?({kind, model, assoc}) }
         return unless fresh
         reader = "in '#{assoc}'"
-        site = BacktraceCleaner.clean(caller).skip_while(&.ends_with?(reader)).first(NPlusOne.call_site_depth)
+        frames = BacktraceCleaner.clean(caller, NPlusOne.stacktrace_includes, NPlusOne.stacktrace_excludes)
+        site = frames.skip_while(&.ends_with?(reader)).first(NPlusOne.call_site_depth)
         @mutex.synchronize { @warnings << Warning.new(kind, model, assoc, site, @unit) }
       end
     end
@@ -173,7 +183,10 @@ module Saci
     @@raise_errors = false
     @@log = true
     @@call_site_depth = 3
-    @@allowed = Set(Tuple(Kind, String, String)).new
+    @@allowed = [] of Tuple(Kind?, String?, String?)
+    @@disabled_kinds = Set(Kind).new
+    @@stacktrace_includes = [] of String | Regex
+    @@stacktrace_excludes = [] of String | Regex
     @@callbacks = [] of Proc(Array(Warning), Nil)
     @@mutex = Mutex.new
 
@@ -221,13 +234,68 @@ module Saci
       @@mutex.synchronize { @@call_site_depth = depth }
     end
 
-    # Silences one known case, e.g. `allow(:n_plus_one, "Post", "author")`.
-    def self.allow(kind : Kind, model : String, association : String) : Nil
+    # Silences known cases; a nil argument matches anything:
+    # `allow(:n_plus_one, "Post", "author")`,
+    # `allow(:unused_eager_loading, model: "Author")`,
+    # `allow(association: "tags")`.
+    def self.allow(kind : Kind? = nil, model : String? = nil, association : String? = nil) : Nil
       @@mutex.synchronize { @@allowed << {kind, model, association} }
     end
 
     def self.allowed?(kind : Kind, model : String, association : String) : Bool
-      @@mutex.synchronize { @@allowed.includes?({kind, model, association}) }
+      @@mutex.synchronize do
+        @@allowed.any? do |(k, m, a)|
+          (k.nil? || k == kind) && (m.nil? || m == model) && (a.nil? || a == association)
+        end
+      end
+    end
+
+    # Turns one kind of warning off (or back on), e.g.
+    # `disable_kind(:counter_cache)`. Every kind starts enabled.
+    def self.disable_kind(kind : Kind) : Nil
+      @@mutex.synchronize { @@disabled_kinds << kind }
+    end
+
+    def self.enable_kind(kind : Kind) : Nil
+      @@mutex.synchronize { @@disabled_kinds.delete(kind) }
+    end
+
+    def self.kind_enabled?(kind : Kind) : Bool
+      @@mutex.synchronize { !@@disabled_kinds.includes?(kind) }
+    end
+
+    # Frames kept in call sites even though they are outside the
+    # application, such as a shard in `lib/` (substring or Regex).
+    def self.stacktrace_includes : Array(String | Regex)
+      @@mutex.synchronize { @@stacktrace_includes.dup }
+    end
+
+    def self.stacktrace_includes=(patterns : Array) : Nil
+      list = patterns.map(&.as(String | Regex))
+      @@mutex.synchronize { @@stacktrace_includes = list }
+    end
+
+    # Application frames left out of call sites (substring or Regex).
+    def self.stacktrace_excludes : Array(String | Regex)
+      @@mutex.synchronize { @@stacktrace_excludes.dup }
+    end
+
+    def self.stacktrace_excludes=(patterns : Array) : Nil
+      list = patterns.map(&.as(String | Regex))
+      @@mutex.synchronize { @@stacktrace_excludes = list }
+    end
+
+    # Restores every setting changed after `enable!`: allowed cases,
+    # disabled kinds, stack trace filters, call site depth and callbacks.
+    def self.reset_settings! : Nil
+      @@mutex.synchronize do
+        @@allowed.clear
+        @@disabled_kinds.clear
+        @@stacktrace_includes = [] of String | Regex
+        @@stacktrace_excludes = [] of String | Regex
+        @@call_site_depth = 3
+        @@callbacks.clear
+      end
     end
 
     def self.clear_allowed! : Nil
@@ -274,50 +342,89 @@ module Saci
       raise Detected.new(warnings) if raise_override.nil? ? raise_errors : raise_override
     end
 
-    # Tracks each request and, with `footer: true` (the default), appends
-    # the warnings to HTML responses. The footer is one `<style>` (with the
-    # response's CSP nonce when it has one) and plain markup: no script.
+    HEADER = "X-Saci-N-Plus-One"
+
+    # Tracks each request. With `footer: true` (the default) it appends the
+    # warnings to HTML responses: one `<style>` (with the response's CSP
+    # nonce when it has one) and plain markup, no script. With
+    # `headers: true` (the default) JSON responses and responses without a
+    # body carry them in an `X-Saci-N-Plus-One` header, a JSON array of
+    # one-line messages, for API clients and XHR (a cross-origin client
+    # needs it in `Access-Control-Expose-Headers`).
     class Middleware
       include HTTP::Handler
 
-      def initialize(@footer : Bool = true)
+      def initialize(@footer : Bool = true, @headers : Bool = true)
       end
 
       def call(context : HTTP::Server::Context) : Nil
         return call_next(context) unless NPlusOne.enabled?
         response = context.response
         unit = "request #{context.request.method} #{context.request.path}"
-        unless @footer
+        unless @footer || @headers
           NPlusOne.track(unit) { call_next(context) }
           return
         end
         original = response.output
-        buffer = HtmlBuffer.new(response, original)
+        buffer = ResponseBuffer.new(response, original, html: @footer, json: @headers)
         response.output = buffer
         warnings = [] of Warning
         begin
           warnings = NPlusOne.track(unit) { call_next(context) }
         ensure
           response.output = original
-          if body = buffer.buffered
-            html = warnings.empty? ? String.new(body) : NPlusOne.inject_footer(String.new(body), warnings, response.saci_csp_nonce)
-            response.headers["Content-Length"] = html.bytesize.to_s if response.headers.has_key?("Content-Length")
-            original << html
+          finish(response, original, buffer, warnings)
+        end
+      end
+
+      private def finish(response : HTTP::Server::Response, original : IO, buffer : ResponseBuffer, warnings : Array(Warning)) : Nil
+        body = buffer.buffered
+        unless warnings.empty?
+          if body && buffer.html?
+            html = NPlusOne.inject_footer(String.new(body), warnings, response.saci_csp_nonce)
+            body = html.to_slice
+            response.headers["Content-Length"] = body.size.to_s if response.headers.has_key?("Content-Length")
+          elsif @headers && !buffer.passed_through?
+            response.headers[HEADER] = NPlusOne.header_value(warnings)
           end
         end
+        original.write(body) if body
       end
     end
 
+    # One line per warning (title, advice, first call-site frame) as a
+    # JSON array, for the `X-Saci-N-Plus-One` header.
+    def self.header_value(warnings : Array(Warning)) : String
+      warnings.map do |w|
+        line = "#{w.title}: #{w.advice}"
+        (frame = w.call_site.first?) ? "#{line} (#{frame})" : line
+      end.to_json
+    end
+
     # :nodoc:
-    class HtmlBuffer < IO
+    class ResponseBuffer < IO
       @buffer : IO::Memory? = nil
       @decided = false
+      @html = false
 
-      def initialize(@response : HTTP::Server::Response, @inner : IO)
+      def initialize(@response : HTTP::Server::Response, @inner : IO, @want_html : Bool, @want_json : Bool)
+      end
+
+      def initialize(response : HTTP::Server::Response, inner : IO, *, html : Bool, json : Bool)
+        initialize(response, inner, html, json)
       end
 
       def buffered : Bytes?
         @buffer.try(&.to_slice)
+      end
+
+      def html? : Bool
+        @html
+      end
+
+      # True once part of the body went straight to the client.
+      def passed_through? : Bool
+        @decided && @buffer.nil?
       end
 
       def read(slice : Bytes) : Int32
@@ -329,7 +436,9 @@ module Saci
         unless @decided
           @decided = true
           type = @response.headers["Content-Type"]?.try(&.downcase) || ""
-          @buffer = IO::Memory.new if type.starts_with?("text/html")
+          @html = type.starts_with?("text/html")
+          json = type.includes?("json")
+          @buffer = IO::Memory.new if (@html && @want_html) || (json && @want_json)
         end
         if buffer = @buffer
           buffer.write(slice)
@@ -339,7 +448,7 @@ module Saci
       end
 
       def flush : Nil
-        @inner.flush if @decided && @buffer.nil?
+        @inner.flush if passed_through?
       end
     end
 

@@ -69,8 +69,7 @@ describe Saci::NPlusOne do
 
   after_each do
     Saci::NPlusOne.disable!
-    Saci::NPlusOne.clear_allowed!
-    Saci::NPlusOne.clear_callbacks!
+    Saci::NPlusOne.reset_settings!
   end
 
   it "reports a belongs_to loaded per record, once, with the app call site" do
@@ -143,6 +142,36 @@ describe Saci::NPlusOne do
   it "ignores allowed cases" do
     Saci::NPlusOne.allow(:n_plus_one, "NpPost", "np_author")
     Saci::NPlusOne.track { NpPost.all.to_a.each(&.np_author) }.should be_empty
+  end
+
+  it "allows with wildcards" do
+    Saci::NPlusOne.allow(:n_plus_one, model: "NpPost")
+    Saci::NPlusOne.track { NpPost.all.to_a.each(&.np_author) }.should be_empty
+    Saci::NPlusOne.reset_settings!
+    Saci::NPlusOne.allow(association: "np_posts")
+    Saci::NPlusOne.track { NpAuthor.all.to_a.each(&.np_posts.to_a) }.should be_empty
+    Saci::NPlusOne.track { NpPost.all.to_a.each(&.np_author) }.size.should eq(1)
+  end
+
+  it "turns kinds of warnings off and on" do
+    Saci::NPlusOne.disable_kind(:counter_cache)
+    Saci::NPlusOne.disable_kind(:unused_eager_loading)
+    Saci::NPlusOne.kind_enabled?(:counter_cache).should be_false
+    Saci::NPlusOne.track { NpAuthor.all.to_a.each(&.np_posts.size) }.should be_empty
+    Saci::NPlusOne.track { NpAuthor.includes(:np_posts).to_a }.should be_empty
+    Saci::NPlusOne.track { NpPost.all.to_a.each(&.np_author) }.size.should eq(1)
+    Saci::NPlusOne.enable_kind(:counter_cache)
+    np_kinds(Saci::NPlusOne.track { NpAuthor.all.to_a.each(&.np_posts.size) }).should eq(["CounterCache NpAuthor#np_posts"])
+  end
+
+  it "filters call-site frames" do
+    Saci::NPlusOne.stacktrace_excludes = ["n_plus_one_spec.cr"]
+    warnings = Saci::NPlusOne.track { NpPost.all.to_a.each(&.np_author) }
+    warnings.first.call_site.should be_empty
+    Saci::NPlusOne.stacktrace_excludes = [] of String
+    Saci::NPlusOne.stacktrace_includes = [/spec_helper_that_is_not_there/]
+    warnings = Saci::NPlusOne.track { NpPost.all.to_a.each(&.np_author) }
+    warnings.first.call_site.first.should start_with("spec/n_plus_one_spec.cr")
   end
 
   it "raises at the end of the unit when raise_errors is on" do
@@ -220,7 +249,7 @@ describe Saci::NPlusOne::Middleware do
     body.index("saci-n-plus-one").not_nil!.should be < body.index("</body>").not_nil!
   end
 
-  it "leaves clean pages and non-HTML responses alone" do
+  it "puts the warnings of JSON responses in a header" do
     io = IO::Memory.new
     response = HTTP::Server::Response.new(io)
     context = HTTP::Server::Context.new(HTTP::Request.new("GET", "/json"), response)
@@ -232,8 +261,58 @@ describe Saci::NPlusOne::Middleware do
       nil
     end
     middleware.call(context)
+    header = response.headers[Saci::NPlusOne::HEADER]
+    lines = Array(String).from_json(header)
+    lines.size.should eq(1)
+    lines.first.should start_with("N+1 query: NpPost#np_author")
+    lines.first.should contain("spec/n_plus_one_spec.cr")
     response.close
-    io.to_s.should_not contain("saci-n-plus-one")
     io.to_s.should contain(%({"ok":true}))
+    io.to_s.should_not contain("saci-n-plus-one")
+  end
+
+  it "puts the warnings of bodiless responses in a header" do
+    response = HTTP::Server::Response.new(IO::Memory.new)
+    context = HTTP::Server::Context.new(HTTP::Request.new("DELETE", "/x"), response)
+    middleware = Saci::NPlusOne::Middleware.new
+    middleware.next = ->(ctx : HTTP::Server::Context) do
+      ctx.response.status = :no_content
+      NpPost.all.to_a.each(&.np_author)
+      nil
+    end
+    middleware.call(context)
+    response.headers[Saci::NPlusOne::HEADER]?.should_not be_nil
+  end
+
+  it "leaves clean pages, other bodies and disabled outputs alone" do
+    {"text/html", "text/plain"}.each do |type|
+      io = IO::Memory.new
+      response = HTTP::Server::Response.new(io)
+      context = HTTP::Server::Context.new(HTTP::Request.new("GET", "/x"), response)
+      middleware = Saci::NPlusOne::Middleware.new
+      middleware.next = ->(ctx : HTTP::Server::Context) do
+        ctx.response.content_type = type
+        NpPost.all.to_a.each(&.np_author) if type == "text/plain"
+        ctx.response.print "<html><body>ok</body></html>"
+        nil
+      end
+      middleware.call(context)
+      response.headers[Saci::NPlusOne::HEADER]?.should be_nil
+      response.close
+      io.to_s.should_not contain("saci-n-plus-one")
+      io.to_s.should contain("<body>ok</body>")
+    end
+
+    response = HTTP::Server::Response.new(IO::Memory.new)
+    context = HTTP::Server::Context.new(HTTP::Request.new("GET", "/json"), response)
+    middleware = Saci::NPlusOne::Middleware.new(headers: false)
+    middleware.next = ->(ctx : HTTP::Server::Context) do
+      ctx.response.content_type = "application/json"
+      NpPost.all.to_a.each(&.np_author)
+      ctx.response.print "{}"
+      nil
+    end
+    middleware.call(context)
+    response.headers[Saci::NPlusOne::HEADER]?.should be_nil
   end
 end
