@@ -137,6 +137,29 @@ describe "Saci::Record load events" do
     le_record { author.le_posts.each { } }.should eq(["lazy LeAuthor.le_posts", "loaded LePost 2"])
   end
 
+  it "reports lazy loads from first, last, take and find_nth" do
+    author = le_seed
+    events = le_record do
+      author.le_posts.first
+      author.le_posts.last
+      author.le_posts.take(1)
+      author.le_posts.second
+    end
+    events.count("lazy LeAuthor.le_posts").should eq(4)
+  end
+
+  it "answers first, take and find_nth from preloaded records" do
+    le_seed
+    author = LeAuthor.includes(:le_posts).to_a.first
+    events = le_record do
+      author.le_posts.first.not_nil!.title.should eq("p0")
+      author.le_posts.take(1).size.should eq(1)
+      author.le_posts.second.not_nil!.title.should eq("p1")
+    end
+    events.none?(&.starts_with?("lazy")).should be_true
+    events.none?(&.starts_with?("loaded")).should be_true
+  end
+
   it "reports preloads and the reads they serve" do
     le_seed
     events = le_record do

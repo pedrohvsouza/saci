@@ -912,6 +912,7 @@ module Saci
           return r.first?
         end
         return nil if @none_flag
+        __saci_notify_lazy_load
         limit(1).to_a.first?
       end
 
@@ -926,6 +927,10 @@ module Saci
 
       def take(n : Int32) : Array(T)
         return [] of T if @none_flag
+        if r = @records
+          return r.first(n)
+        end
+        __saci_notify_lazy_load
         limit(n).to_a
       end
 
@@ -942,6 +947,7 @@ module Saci
           return r.last?
         end
         return nil if @none_flag
+        __saci_notify_lazy_load
         if @limit || @offset
           to_a.last?
         elsif @order.empty?
@@ -954,7 +960,8 @@ module Saci
 
       def last(n : Int32) : Array(T)
         return [] of T if @none_flag
-        return to_a.last(n) if @limit || @offset || !@order.empty?
+        return to_a.last(n) if @records || @limit || @offset || !@order.empty?
+        __saci_notify_lazy_load
         order(@klass.__saci_primary_key, :desc).limit(n).to_a.reverse
       end
 
@@ -965,6 +972,8 @@ module Saci
       # Zero-based ordinal lookup (`find_nth(0)` is `first`).
       def find_nth(index : Int32) : T?
         return nil if index < 0 || @none_flag
+        return @records.try(&.[index]?) if @records
+        __saci_notify_lazy_load
         offset(index).limit(1).first?
       end
 
@@ -1048,6 +1057,12 @@ module Saci
         !exists?
       end
 
+      private def __saci_notify_lazy_load : Nil
+        if (owner = @__saci_lazy_owner) && (assoc = @__saci_lazy_assoc)
+          Record.notify_lazy_load(owner, assoc)
+        end
+      end
+
       private def __saci_notify_lazy_count : Nil
         if (owner = @__saci_lazy_owner) && (assoc = @__saci_lazy_assoc)
           Record.notify_lazy_count(owner, assoc)
@@ -1078,6 +1093,7 @@ module Saci
         if r = @records
           return r.size > 1
         end
+        __saci_notify_lazy_count
         limit(2).to_a.size > 1
       end
 

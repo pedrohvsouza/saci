@@ -85,6 +85,11 @@ describe Saci::NPlusOne do
     np_kinds(warnings).should eq(["NPlusOne NpAuthor#np_posts"])
   end
 
+  it "reports an N+1 made of first calls" do
+    warnings = Saci::NPlusOne.track { NpAuthor.all.to_a.each { |a| a.np_posts.first } }
+    np_kinds(warnings).should eq(["NPlusOne NpAuthor#np_posts"])
+  end
+
   it "stays quiet with includes" do
     Saci::NPlusOne.track { NpPost.includes(:np_author).to_a.each(&.np_author) }.should be_empty
   end
