@@ -249,6 +249,7 @@ describe "Saci::Testing::Fixtures" do
     expect_raises(Saci::Testing::Fixtures::FixtureLoadError, /unknown column/) do
       Saci::Testing::Fixtures.load(path, table: "testing_users")
     end
+    testing_users(:alice).name.should eq("Alice")
   ensure
     File.delete(path) if path && File.exists?(path)
   end

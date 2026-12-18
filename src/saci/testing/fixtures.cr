@@ -240,6 +240,8 @@ module Saci
         files.each do |(path, table)|
           parse_file(path, table, pending)
         end
+        tables.each { |table| ensure_table!(table) }
+        pending.each { |row| check_columns!(row) }
 
         # Reset the loaded view for the tables in this batch; other tables
         # (and their labels) stay available for cross-file references.
@@ -251,7 +253,6 @@ module Saci
         end
 
         tables.each do |table|
-          ensure_table!(table)
           delete_rows(table) if delete_existing
         end
 
@@ -397,10 +398,6 @@ module Saci
         adapter = Record.adapter_of(conn)
         attrs = row.attrs
         columns = table_columns(row.table)
-        unknown = attrs.keys.reject { |name| columns.includes?(name) }
-        unless unknown.empty?
-          raise FixtureLoadError.new("Fixture #{row.table}.#{row.label}: unknown column(s) #{unknown.join(", ")} (table columns: #{columns.join(", ")})")
-        end
 
         # Saci's t.timestamps columns are NOT NULL with no DB default.
         if columns.includes?("created_at") && !attrs.has_key?("created_at")
@@ -493,6 +490,14 @@ module Saci
 
       private def self.ensure_table!(table : String) : Nil
         table_columns(table)
+      end
+
+      private def self.check_columns!(row : Pending) : Nil
+        columns = table_columns(row.table)
+        unknown = row.attrs.keys.reject { |name| columns.includes?(name) }
+        unless unknown.empty?
+          raise FixtureLoadError.new("Fixture #{row.table}.#{row.label}: unknown column(s) #{unknown.join(", ")} (table columns: #{columns.join(", ")})")
+        end
       end
 
       private def self.table_columns(table : String) : Array(String)
