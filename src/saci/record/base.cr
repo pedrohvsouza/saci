@@ -278,6 +278,10 @@ module Saci
           super
         end
 
+        def self.__saci_counter_cache_column(assoc_name : String) : String?
+          super
+        end
+
         def __saci_apply_defaults : Nil
           super
         end
@@ -999,6 +1003,11 @@ module Saci
 
       # Metadata for one association (`accepts_nested_attributes_for`).
       def self.__saci_assoc_meta(assoc_name : String) : Saci::Record::AssocMeta?
+        nil
+      end
+
+      # Parent column a `belongs_to ..., counter_cache:` keeps up to date.
+      def self.__saci_counter_cache_column(assoc_name : String) : String?
         nil
       end
 
@@ -3187,6 +3196,18 @@ module Saci
         end
 
         {% if counter_cache %}
+          def self.__saci_counter_cache_column(assoc_name : String) : String?
+            if assoc_name == {{name.id.stringify}}
+              {% if counter_cache == true %}
+                self.table_name + "_count"
+              {% else %}
+                {{counter_cache.id.stringify}}
+              {% end %}
+            else
+              previous_def
+            end
+          end
+
           def __saci_after_create : Nil
             previous_def
             %cc_fk = __saci_get_attr({{fk_str}})

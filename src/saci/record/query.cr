@@ -993,13 +993,49 @@ module Saci
       end
 
       def any? : Bool
-        if @none_flag
-          return false
-        end
+        !empty?
+      end
+
+      # Loaded records first, then the owner's `counter_cache` column (for
+      # an association with one), then `COUNT(*)`.
+      def size : Int64
+        return 0_i64 if @none_flag
         if r = @records
-          return !r.empty?
+          return r.size.to_i64
         end
-        exists?
+        if cached = __saci_cached_count
+          return cached
+        end
+        count
+      end
+
+      # Like `size`, but falls back to `exists?` instead of `COUNT(*)`.
+      def empty? : Bool
+        return true if @none_flag
+        if r = @records
+          return r.empty?
+        end
+        if cached = __saci_cached_count
+          return cached == 0
+        end
+        !exists?
+      end
+
+      # The owner's counter cache for this association, when the inverse
+      # `belongs_to` declares `counter_cache:` and the owner has the column.
+      def __saci_cached_count : Int64?
+        return nil unless (owner = @__saci_owner) && (fk = @__saci_owner_fk)
+        return nil unless col = __saci_counter_cache_column(owner, fk)
+        case value = owner.__saci_get_attr(col)
+        when Int64 then value
+        when Int32 then value.to_i64
+        end
+      end
+
+      private def __saci_counter_cache_column(owner : Saci::Record::Base, fk : String) : String?
+        return nil unless inverse = Record.inverse_name(@klass, owner.class.table_name, fk)
+        return nil unless col = @klass.__saci_counter_cache_column(inverse)
+        owner.class.__saci_column_names.any? { |(name, _)| name == col } ? col : nil
       end
 
       def many? : Bool
@@ -1374,7 +1410,17 @@ module Saci
       def create(attrs : NamedTuple) : T
         obj = build(attrs)
         obj.save!
+        __saci_bump_cached_count
         obj
+      end
+
+      private def __saci_bump_cached_count : Nil
+        return unless (owner = @__saci_owner) && (fk = @__saci_owner_fk)
+        return unless col = __saci_counter_cache_column(owner, fk)
+        current = owner.__saci_get_attr(col)
+        return unless current.is_a?(Int64) || current.is_a?(Int32)
+        owner.__saci_set_attr(col, current.to_i64 + 1)
+        owner.__saci_mark_attribute_clean(col)
       end
 
       def create(**attrs : Object) : T
