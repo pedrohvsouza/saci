@@ -2959,12 +2959,14 @@ module Saci
             if __saci_assoc_cache.has_key?({{name.id.stringify}})
               %cached = __saci_assoc_cache[{{name.id.stringify}}].as(Saci::Record::Base?)
               if %cached.nil? ? (t.nil? || i.nil?) : (%cached.class.name == t.to_s && %cached.__saci_get_attr(%cached.class.__saci_primary_key) == i)
+                Saci::Record.notify_preloaded_read(self, {{name.id.stringify}})
                 return %cached
               end
             end
             if t.nil? || i.nil?
               nil
             else
+              Saci::Record.notify_lazy_load(self, {{name.id.stringify}})
               Saci::Record.resolve_polymorphic(t.to_s, i)
             end
           end
@@ -3074,11 +3076,14 @@ module Saci
             %cached = __saci_assoc_cache[{{name.id.stringify}}].as({{k}}?)
             %fk_now = __saci_get_attr({{fk_str}})
             if %cached.nil? ? %fk_now.nil? : %cached.__saci_get_attr({{k}}.__saci_primary_key) == %fk_now
+              Saci::Record.notify_preloaded_read(self, {{name.id.stringify}})
               return %cached
             end
           end
           %fk_val = self.{{fk}}
-          %fk_val.nil? ? nil : {{k}}.find(%fk_val)
+          return nil if %fk_val.nil?
+          Saci::Record.notify_lazy_load(self, {{name.id.stringify}})
+          {{k}}.find(%fk_val)
         end
 
         # Assignment (and `build_`/`create_` below) is available on every
@@ -3345,6 +3350,7 @@ module Saci
           {% poly_type = iface + "_type" %}
           def {{name.id}} : Saci::Record::Query({{k}})
             if __saci_assoc_cache.has_key?({{n}})
+              Saci::Record.notify_preloaded_read(self, {{n}})
               cached = __saci_assoc_cache[{{n}}].as(Array(Saci::Record::Base)).map { |el| el.as({{k}}) }
               had = Saci::Record.adapter_of(self.class.connection)
               tval = self.class.name
@@ -3356,7 +3362,7 @@ module Saci
             else
               had = Saci::Record.adapter_of(self.class.connection)
               tval = self.class.name
-              {{k}}.where(Saci::Record.quote({{poly_fk}}, had) + " = ? AND " + Saci::Record.quote({{poly_type}}, had) + " = ?", pkval, tval).__saci_with_inverse(self, {{poly_fk}})
+              {{k}}.where(Saci::Record.quote({{poly_fk}}, had) + " = ? AND " + Saci::Record.quote({{poly_type}}, had) + " = ?", pkval, tval).__saci_with_inverse(self, {{poly_fk}}).__saci_lazy_association(self, {{n}})
             end
           end
 
@@ -3464,9 +3470,11 @@ module Saci
           {% src_type_col = src + "_type" %}
           def {{name.id}} : Saci::Record::Query({{k}})
             if __saci_assoc_cache.has_key?({{n}})
+              Saci::Record.notify_preloaded_read(self, {{n}})
               %cached = __saci_assoc_cache[{{n}}].as(Array(Saci::Record::Base)).map { |%el| %el.as({{k}}) }
               return {{k}}.where("1 = 1").__saci_with_records(%cached)
             end
+            Saci::Record.notify_lazy_load(self, {{n}})
             %join_rows = self.{{through_call}}.to_a
             # The source association can live on the join model in two
             # directions: `belongs_to` (classic join table — the FK is on the
@@ -3626,6 +3634,7 @@ module Saci
         {% else %}
           def {{name.id}} : Saci::Record::Query({{k}})
             if __saci_assoc_cache.has_key?({{n}})
+              Saci::Record.notify_preloaded_read(self, {{n}})
               %cached = __saci_assoc_cache[{{n}}].as(Array(Saci::Record::Base)).map { |%el| %el.as({{k}}) }
               {% if foreign_key %}
                 %fk_name = {{foreign_key.id.stringify}}
@@ -3646,7 +3655,7 @@ module Saci
               %fk_name = "#{Saci::Record::Inflector.underscore(self.class.name.split("::").last)}_id"
             {% end %}
             %had = Saci::Record.adapter_of(self.class.connection)
-            {{k}}.where(Saci::Record.quote(%fk_name, %had) + " = ?", __saci_get_attr(self.class.__saci_primary_key)).__saci_with_owner(self, %fk_name, {{n}})
+            {{k}}.where(Saci::Record.quote(%fk_name, %had) + " = ?", __saci_get_attr(self.class.__saci_primary_key)).__saci_with_owner(self, %fk_name, {{n}}).__saci_lazy_association(self, {{n}})
           end
 
           {% if auto %}
@@ -3967,8 +3976,10 @@ module Saci
           {% src = (source ? source.id.stringify : n) %}
           def {{name.id}} : {{k}}?
             if __saci_assoc_cache.has_key?({{n}})
+              Saci::Record.notify_preloaded_read(self, {{n}})
               return __saci_assoc_cache[{{n}}].as({{k}}?)
             end
+            Saci::Record.notify_lazy_load(self, {{n}})
             %t = self.{{through_call}}
             return nil if %t.nil?
             %t.{{src.id}}
@@ -4166,6 +4177,7 @@ module Saci
             end
           {% end %}
           if __saci_assoc_cache.has_key?({{n}})
+            Saci::Record.notify_preloaded_read(self, {{n}})
             return __saci_assoc_cache[{{n}}].as({{k}}?)
           end
           {% if foreign_key %}
@@ -4177,6 +4189,7 @@ module Saci
           if %pk_val.nil?
             nil
           else
+            Saci::Record.notify_lazy_load(self, {{n}})
             %had = Saci::Record.adapter_of(self.class.connection)
             %found = {{k}}.where(Saci::Record.quote(%fk_name, %had) + " = ?", %pk_val).first
             Saci::Record.set_inverse(%found, self, %fk_name) if %found

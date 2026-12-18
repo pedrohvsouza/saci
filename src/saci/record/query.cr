@@ -42,6 +42,8 @@ module Saci
       @__saci_owner_assoc : String? = nil
       @__saci_inverse_owner : Saci::Record::Base? = nil
       @__saci_inverse_fk : String? = nil
+      @__saci_lazy_owner : Saci::Record::Base? = nil
+      @__saci_lazy_assoc : String? = nil
 
       # HABTM collection proxy wiring (G33): lets `article.tags << tag` and
       # `article.tags.delete(tag)` operate on the join table directly.
@@ -712,6 +714,9 @@ module Saci
         if r = @records
           return r.dup
         end
+        if (lazy_owner = @__saci_lazy_owner) && (lazy_assoc = @__saci_lazy_assoc)
+          Record.notify_lazy_load(lazy_owner, lazy_assoc)
+        end
         ad = adapter
         conn = @klass.connection
         col_types = {} of String => String
@@ -731,6 +736,7 @@ module Saci
           end
         end
         results.each(&.readonly!) if @readonly_flag
+        Record.notify_records_loaded(@klass, results)
         if (owner = @__saci_inverse_owner) && (owner_fk = @__saci_inverse_fk)
           results.each { |r| Record.set_inverse(r, owner, owner_fk) }
         end
@@ -774,6 +780,7 @@ module Saci
       private def __saci_preload(klass : Saci::Record::Base.class, records : Array(Saci::Record::Base), name : String) : Nil
         klass.__saci_preload_assoc(records, name)
         Record.set_inverse_after_preload(klass, records, name)
+        Record.notify_preloaded(klass, records, name)
       end
 
       # Loads one result row by column name (plain method, not a closure:
@@ -1006,6 +1013,7 @@ module Saci
         if cached = __saci_cached_count
           return cached
         end
+        __saci_notify_lazy_count
         count
       end
 
@@ -1018,7 +1026,14 @@ module Saci
         if cached = __saci_cached_count
           return cached == 0
         end
+        __saci_notify_lazy_count
         !exists?
+      end
+
+      private def __saci_notify_lazy_count : Nil
+        if (owner = @__saci_lazy_owner) && (assoc = @__saci_lazy_assoc)
+          Record.notify_lazy_count(owner, assoc)
+        end
       end
 
       # The owner's counter cache for this association, when the inverse
@@ -1316,6 +1331,13 @@ module Saci
         @__saci_owner_fk = fk
         @__saci_owner_assoc = assoc
         __saci_with_inverse(owner, fk)
+      end
+
+      # Materializing this query is a lazy load of `owner.assoc`.
+      def __saci_lazy_association(owner : Saci::Record::Base, assoc : String) : Query(T)
+        @__saci_lazy_owner = owner
+        @__saci_lazy_assoc = assoc
+        self
       end
 
       # Loaded records get their inverse `belongs_to` set to `owner`.

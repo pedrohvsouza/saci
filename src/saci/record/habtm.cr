@@ -69,11 +69,13 @@ module Saci
 
       def {{name.id}} : Saci::Record::Query({{k}})
         if __saci_assoc_cache.has_key?({{n}})
+          Saci::Record.notify_preloaded_read(self, {{n}})
           %cached = __saci_assoc_cache[{{n}}].as(Array(Saci::Record::Base)).map { |%el| %el.as({{k}}) }
           return {{k}}.where("1 = 1").__saci_with_records(%cached).__saci_with_habtm(self, __saci_habtm_{{name.id}}_table, __saci_habtm_{{name.id}}_fk, __saci_habtm_{{name.id}}_afk)
         end
         %owner_pk = __saci_get_attr(self.class.__saci_primary_key)
         return {{k}}.where("1 = 0") if %owner_pk.nil?
+        Saci::Record.notify_lazy_load(self, {{n}})
         %ad = Saci::Record.adapter_of(self.class.connection)
         %table = Saci::Record.quote(__saci_habtm_{{name.id}}_table, %ad)
         %fk = Saci::Record.quote(__saci_habtm_{{name.id}}_fk, %ad)
