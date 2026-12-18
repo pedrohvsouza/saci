@@ -124,6 +124,10 @@ class SupportPuppy < SupportDog
 end
 
 describe "Saci::TimeZone" do
+  before_each do
+    Saci::TimeZone.clear!
+  end
+
   after_each do
     Saci::TimeZone.reset_default!
     Saci::TimeZone.clear!
@@ -250,7 +254,7 @@ describe "time and date helpers" do
     Saci::Time.zone = "UTC"
     Date.current.year.should be >= 2024
   ensure
-    Saci::Time.zone = "UTC"
+    Saci::TimeZone.clear!
   end
 end
 
@@ -259,6 +263,8 @@ describe "duration helpers" do
     Saci::Time.zone = "UTC"
     (5.minutes.from_now - Time.current).total_minutes.should be_close(5.0, 0.1)
     (Time.current - 2.hours.ago).total_hours.should be_close(2.0, 0.1)
+  ensure
+    Saci::TimeZone.clear!
   end
 
   it "keeps months calendar-aware" do

@@ -49,6 +49,10 @@ describe "multithreading" do
     Saci::Record::Base.connection.as(DB::Database).close
   end
 
+  before_each do
+    Saci::Record.clean_database!
+  end
+
   it "commits concurrent transactions without cross-talk" do
     results = run_fibers(8) do |i|
       Saci::Record.transaction do

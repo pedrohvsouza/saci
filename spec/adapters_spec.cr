@@ -512,9 +512,7 @@ describe "database adapters" do
       bad.errors[:status].join.should contain("is not included in the list")
     ensure
       Saci::Record.database("primary").close
-      if p = prev
-        Saci::Record::Base.connection = p
-      end
+      prev.try { |p| Saci::Record.assign_primary(p) }
       File.delete(path) if File.exists?(path)
     end
   end

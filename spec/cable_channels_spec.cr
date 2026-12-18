@@ -96,6 +96,7 @@ describe "Saci::Cable channel tracking" do
   end
 
   it "keeps one channel when the same identifier subscribes twice" do
+    CableTrackingLog.events.clear
     server = Saci::Cable::Server.new
     router = Saci::Router.new.draw { |r| r.cable "/cable", CableManyStreamsChannel, server: server }
     Saci::TestSession.serve(router) do |app|
@@ -109,6 +110,7 @@ describe "Saci::Cable channel tracking" do
       ensure
         client.close
       end
+      tracking_wait { CableTrackingLog.events.size >= 1 && server.subscriber_count("tracking:a") == 0 }
     end
   end
 end

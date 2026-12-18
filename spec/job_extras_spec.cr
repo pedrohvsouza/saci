@@ -432,6 +432,7 @@ describe "job extras" do
   end
 
   after_each do
+    Saci::Job.middleware.clear!
     Saci::Job.queue_adapter = :async
   end
 

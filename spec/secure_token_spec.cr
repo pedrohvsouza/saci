@@ -32,20 +32,23 @@ end
 
 URLSAFE_32 = /\A[A-Za-z0-9\-_]{32}\z/
 
-describe "has_secure_token" do
-  before_all do
-    File.delete(TOKEN_DB_PATH) if File.exists?(TOKEN_DB_PATH)
-    Saci::Record::Base.connection = DB.open("sqlite3://#{TOKEN_DB_PATH}")
-    Saci::Record::Base.connection.as(DB::Database).exec(
-      "CREATE TABLE \"#{TokenUser.table_name}\" (\"id\" INTEGER PRIMARY KEY AUTOINCREMENT, \"email\" TEXT, \"password_digest\" TEXT, \"token\" TEXT, \"api_token\" TEXT)"
-    )
-    Saci::Record.bcrypt_min_cost = true
-  end
+private def token_db_open : Nil
+  File.delete(TOKEN_DB_PATH) if File.exists?(TOKEN_DB_PATH)
+  Saci::Record::Base.connection = DB.open("sqlite3://#{TOKEN_DB_PATH}")
+  Saci::Record::Base.connection.as(DB::Database).exec(
+    "CREATE TABLE \"#{TokenUser.table_name}\" (\"id\" INTEGER PRIMARY KEY AUTOINCREMENT, \"email\" TEXT, \"password_digest\" TEXT, \"token\" TEXT, \"api_token\" TEXT)"
+  )
+  Saci::Record.bcrypt_min_cost = true
+end
 
-  after_all do
-    Saci::Record.bcrypt_min_cost = false
-    Saci::Record::Base.connection.as(DB::Database).close
-  end
+private def token_db_close : Nil
+  Saci::Record.bcrypt_min_cost = false
+  Saci::Record::Base.connection.as(DB::Database).close
+end
+
+describe "has_secure_token" do
+  before_all { token_db_open }
+  after_all { token_db_close }
 
   before_each do
     Saci::Record.clean_database!
@@ -105,11 +108,8 @@ describe "has_secure_token" do
 end
 
 describe "signed_id" do
-  before_all do
-    unless Saci::Record.configuration_names.includes?("primary")
-      Saci::Record::Base.connection = DB.open("sqlite3://#{TOKEN_DB_PATH}")
-    end
-  end
+  before_all { token_db_open }
+  after_all { token_db_close }
 
   before_each do
     Saci::Record.clean_database!
@@ -165,6 +165,9 @@ describe "signed_id" do
 end
 
 describe "authenticate_by" do
+  before_all { token_db_open }
+  after_all { token_db_close }
+
   before_each do
     Saci::Record.clean_database!
   end

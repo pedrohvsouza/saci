@@ -85,28 +85,31 @@ def auth_extras_router : Saci::Router
   end
 end
 
-describe "generates_token_for / password reset" do
-  before_all do
-    File.delete(AUTH_EXTRAS_DB_PATH) if File.exists?(AUTH_EXTRAS_DB_PATH)
-    Saci::Record::Base.connection = DB.open("sqlite3://#{AUTH_EXTRAS_DB_PATH}")
-    Saci::Record::Base.connection.as(DB::Database).exec(<<-SQL)
-      CREATE TABLE "#{AuthExtrasUser.table_name}" (
-        "id" INTEGER PRIMARY KEY AUTOINCREMENT,
-        "email" TEXT,
-        "password_digest" TEXT,
-        "reset_password_token" TEXT,
-        "reset_password_token_expires_at" TEXT,
-        "otp_secret" TEXT,
-        "two_factor_enabled" INTEGER DEFAULT 0
-      )
-      SQL
-    Saci::Record.bcrypt_min_cost = true
-  end
+private def auth_extras_db_open : Nil
+  File.delete(AUTH_EXTRAS_DB_PATH) if File.exists?(AUTH_EXTRAS_DB_PATH)
+  Saci::Record::Base.connection = DB.open("sqlite3://#{AUTH_EXTRAS_DB_PATH}")
+  Saci::Record::Base.connection.as(DB::Database).exec(<<-SQL)
+    CREATE TABLE "#{AuthExtrasUser.table_name}" (
+      "id" INTEGER PRIMARY KEY AUTOINCREMENT,
+      "email" TEXT,
+      "password_digest" TEXT,
+      "reset_password_token" TEXT,
+      "reset_password_token_expires_at" TEXT,
+      "otp_secret" TEXT,
+      "two_factor_enabled" INTEGER DEFAULT 0
+    )
+    SQL
+  Saci::Record.bcrypt_min_cost = true
+end
 
-  after_all do
-    Saci::Record.bcrypt_min_cost = false
-    Saci::Record::Base.connection.as(DB::Database).close
-  end
+private def auth_extras_db_close : Nil
+  Saci::Record.bcrypt_min_cost = false
+  Saci::Record::Base.connection.as(DB::Database).close
+end
+
+describe "generates_token_for / password reset" do
+  before_all { auth_extras_db_open }
+  after_all { auth_extras_db_close }
 
   before_each do
     Saci::Record.clean_database!
@@ -414,6 +417,9 @@ describe "Saci::TOTP" do
 end
 
 describe "two-factor model helpers" do
+  before_all { auth_extras_db_open }
+  after_all { auth_extras_db_close }
+
   before_each do
     Saci::Record.clean_database!
   end
@@ -438,6 +444,9 @@ describe "two-factor model helpers" do
 end
 
 describe "Saci::Authentication helpers" do
+  before_all { auth_extras_db_open }
+  after_all { auth_extras_db_close }
+
   before_each do
     Saci::Record.clean_database!
     Saci::Auth.reset!

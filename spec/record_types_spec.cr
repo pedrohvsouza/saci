@@ -289,6 +289,10 @@ describe "model column types" do
     types_db.close
   end
 
+  before_each do
+    Saci::Record.clean_database!
+  end
+
   it "stores UUIDs as canonical text on SQLite" do
     types_db.scalar("SELECT type FROM pragma_table_info('types_authors') WHERE name = 'id'").should eq("TEXT")
     a = TypesAuthor.create!(name: "Text")

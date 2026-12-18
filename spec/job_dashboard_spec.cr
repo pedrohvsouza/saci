@@ -65,7 +65,7 @@ describe Saci::Job::Dashboard do
     restored = false
     if prior = JobDashboardSpecState.prior_db
       begin
-        Saci::Record.connection = prior.as(DB::Database)
+        Saci::Record.assign_primary(prior.as(DB::Database))
         restored = true
       rescue
       end

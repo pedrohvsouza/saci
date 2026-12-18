@@ -57,7 +57,9 @@ describe "multidatabase" do
   end
 
   it "registers named databases" do
-    Saci::Record.configuration_names.sort.should eq(["analytics", "primary"])
+    names = Saci::Record.configuration_names
+    names.should contain("primary")
+    names.should contain("analytics")
     expect_raises(Exception, /nknown database/) do
       Saci::Record.database("nope")
     end

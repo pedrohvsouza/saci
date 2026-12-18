@@ -622,6 +622,10 @@ describe "Saci::Record" do
     record_db.close
   end
 
+  before_each do
+    Saci::Record.clean_database!
+  end
+
   it "infers table names and tracks columns" do
     OrmUser.table_name.should eq("orm_users")
     OrmPost.table_name.should eq("orm_posts")
@@ -755,6 +759,7 @@ describe "Saci::Record" do
   end
 
   it "supports update_all and delete_all" do
+    OrmPost.create!(title: "Draft", views: 5, published: false)
     n = OrmPost.where(published: false).update_all({published: true})
     (n >= 1).should be_true
     OrmPost.where(published: false).count.should eq(0)
@@ -1378,6 +1383,14 @@ class OrmIntermediateThing < OrmIntermediateBase
 end
 
 describe "validation chains through intermediate base classes" do
+  before_all do
+    Saci::Record::Base.connection = DB.open("sqlite3://#{SPEC_TMP}/saci_record_validation_test.db")
+  end
+
+  after_all do
+    Saci::Record::Base.connection.as(DB::Database).close
+  end
+
   before_each do
     Saci::Record.connection.exec("DROP TABLE IF EXISTS ory_things")
     Saci::Record.connection.exec("CREATE TABLE ory_things (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT)")

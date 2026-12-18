@@ -319,26 +319,29 @@ describe "Saci::GraphQL parser" do
   end
 end
 
+private def gql_db_open : Nil
+  File.delete(GRAPHQL_DB_PATH) if File.exists?(GRAPHQL_DB_PATH)
+  Saci::Record::Base.connection = DB.open("sqlite3://#{GRAPHQL_DB_PATH}")
+  db = Saci::Record.connection
+  db.exec("CREATE TABLE gql_users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, email TEXT)")
+  db.exec("CREATE TABLE gql_posts (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, body TEXT, published INTEGER, status TEXT, gql_user_id INTEGER)")
+  db.exec("CREATE TABLE gql_comments (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT, gql_post_id INTEGER, gql_user_id INTEGER)")
+
+  ada = GqlUser.create!(name: "Ada", email: "ada@example.com")
+  grace = GqlUser.create!(name: "Grace", email: "grace@example.com")
+  first = GqlPost.create!(title: "Hello GraphQL", body: "intro", published: true, status: "published", gql_user_id: ada.id.not_nil!)
+  second = GqlPost.create!(title: "Draft post", body: "wip", published: false, status: "draft", gql_user_id: grace.id.not_nil!)
+  GqlComment.create!(body: "Nice!", gql_post_id: first.id.not_nil!, gql_user_id: grace.id.not_nil!)
+  GqlComment.create!(body: "Thanks", gql_post_id: first.id.not_nil!, gql_user_id: ada.id.not_nil!)
+end
+
+private def gql_db_close : Nil
+  Saci::Record.connection.close
+end
+
 describe "Saci::GraphQL executor" do
-  before_all do
-    File.delete(GRAPHQL_DB_PATH) if File.exists?(GRAPHQL_DB_PATH)
-    Saci::Record::Base.connection = DB.open("sqlite3://#{GRAPHQL_DB_PATH}")
-    db = Saci::Record.connection
-    db.exec("CREATE TABLE gql_users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, email TEXT)")
-    db.exec("CREATE TABLE gql_posts (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, body TEXT, published INTEGER, status TEXT, gql_user_id INTEGER)")
-    db.exec("CREATE TABLE gql_comments (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT, gql_post_id INTEGER, gql_user_id INTEGER)")
-
-    ada = GqlUser.create!(name: "Ada", email: "ada@example.com")
-    grace = GqlUser.create!(name: "Grace", email: "grace@example.com")
-    first = GqlPost.create!(title: "Hello GraphQL", body: "intro", published: true, status: "published", gql_user_id: ada.id.not_nil!)
-    second = GqlPost.create!(title: "Draft post", body: "wip", published: false, status: "draft", gql_user_id: grace.id.not_nil!)
-    GqlComment.create!(body: "Nice!", gql_post_id: first.id.not_nil!, gql_user_id: grace.id.not_nil!)
-    GqlComment.create!(body: "Thanks", gql_post_id: first.id.not_nil!, gql_user_id: ada.id.not_nil!)
-  end
-
-  after_all do
-    Saci::Record.connection.close
-  end
+  before_all { gql_db_open }
+  after_all { gql_db_close }
 
   it "executes a simple query and a proc resolver" do
     result = GqlTestSchema.execute("{ hello fromProc }")
@@ -466,9 +469,11 @@ describe "Saci::GraphQL executor" do
     data["second"]["published"].should be_false
     data["second"]["id"].as_s.to_i.should be > data["first"]["id"].as_s.to_i
 
-    result = GqlTestSchema.execute("mutation { deletePost(id: 4) }")
-    result.errors.should be_empty
-    gql_data(result)["deletePost"].should be_true
+    [data["first"]["id"], data["second"]["id"]].each do |id|
+      result = GqlTestSchema.execute("mutation { deletePost(id: #{id.as_s}) }")
+      result.errors.should be_empty
+      gql_data(result)["deletePost"].should be_true
+    end
   end
 
   it "can select an operation by name" do
@@ -531,6 +536,9 @@ def gql_http_router : Saci::Router
 end
 
 describe "Saci::GraphQL HTTP endpoint" do
+  before_all { gql_db_open }
+  after_all { gql_db_close }
+
   it "serves POST JSON queries with variables" do
     Saci::TestSession.serve(gql_http_router) do |app|
       response = app.post("/graphql",

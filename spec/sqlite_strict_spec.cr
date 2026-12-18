@@ -205,9 +205,7 @@ describe "SQLite STRICT tables" do
         again.price.should eq(BigDecimal.new("0.10"))
       ensure
         Saci::Record.database("primary").close
-        if p = prev
-          Saci::Record::Base.connection = p
-        end
+        prev.try { |p| Saci::Record.assign_primary(p) }
       end
       # UUID primary keys store as TEXT.
       db.exec(%(INSERT INTO strict_uuids (id, label) VALUES ('0b6e9b5c-3c1f-4a43-9b3e-6c2f4f3b2a10', 'x')))
