@@ -2945,11 +2945,14 @@ module Saci
           # `Saci::Record` polymorphic registry (every model auto-registers).
           # Nil type/id → nil; dangling rows raise `RecordNotFound`.
           def {{name.id}} : Saci::Record::Base?
-            if __saci_assoc_cache.has_key?({{name.id.stringify}})
-              return __saci_assoc_cache[{{name.id.stringify}}].as(Saci::Record::Base?)
-            end
             t = __saci_get_attr({{type_col}})
             i = __saci_get_attr({{id_col}})
+            if __saci_assoc_cache.has_key?({{name.id.stringify}})
+              %cached = __saci_assoc_cache[{{name.id.stringify}}].as(Saci::Record::Base?)
+              if %cached.nil? ? (t.nil? || i.nil?) : (%cached.class.name == t.to_s && %cached.__saci_get_attr(%cached.class.__saci_primary_key) == i)
+                return %cached
+              end
+            end
             if t.nil? || i.nil?
               nil
             else
@@ -3059,7 +3062,11 @@ module Saci
             end
           {% end %}
           if __saci_assoc_cache.has_key?({{name.id.stringify}})
-            return __saci_assoc_cache[{{name.id.stringify}}].as({{k}}?)
+            %cached = __saci_assoc_cache[{{name.id.stringify}}].as({{k}}?)
+            %fk_now = __saci_get_attr({{fk_str}})
+            if %cached.nil? ? %fk_now.nil? : %cached.__saci_get_attr({{k}}.__saci_primary_key) == %fk_now
+              return %cached
+            end
           end
           %fk_val = self.{{fk}}
           %fk_val.nil? ? nil : {{k}}.find(%fk_val)
@@ -3328,7 +3335,7 @@ module Saci
             else
               had = Saci::Record.adapter_of(self.class.connection)
               tval = self.class.name
-              {{k}}.where(Saci::Record.quote({{poly_fk}}, had) + " = ? AND " + Saci::Record.quote({{poly_type}}, had) + " = ?", pkval, tval)
+              {{k}}.where(Saci::Record.quote({{poly_fk}}, had) + " = ? AND " + Saci::Record.quote({{poly_type}}, had) + " = ?", pkval, tval).__saci_with_inverse(self, {{poly_fk}})
             end
           end
 
@@ -4150,7 +4157,9 @@ module Saci
             nil
           else
             %had = Saci::Record.adapter_of(self.class.connection)
-            {{k}}.where(Saci::Record.quote(%fk_name, %had) + " = ?", %pk_val).first
+            %found = {{k}}.where(Saci::Record.quote(%fk_name, %had) + " = ?", %pk_val).first
+            Saci::Record.set_inverse(%found, self, %fk_name) if %found
+            %found
           end
         end
 

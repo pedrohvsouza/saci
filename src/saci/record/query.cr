@@ -40,6 +40,8 @@ module Saci
       @__saci_owner : Saci::Record::Base? = nil
       @__saci_owner_fk : String? = nil
       @__saci_owner_assoc : String? = nil
+      @__saci_inverse_owner : Saci::Record::Base? = nil
+      @__saci_inverse_fk : String? = nil
 
       # HABTM collection proxy wiring (G33): lets `article.tags << tag` and
       # `article.tags.delete(tag)` operate on the join table directly.
@@ -729,14 +731,17 @@ module Saci
           end
         end
         results.each(&.readonly!) if @readonly_flag
+        if (owner = @__saci_inverse_owner) && (owner_fk = @__saci_inverse_fk)
+          results.each { |r| Record.set_inverse(r, owner, owner_fk) }
+        end
         unless (@includes.empty? && @nested_includes.empty?) || results.empty?
           preloaded = [] of Saci::Record::Base
           results.each { |r| preloaded << r }
-          @includes.each { |name| @klass.__saci_preload_assoc(preloaded, name) }
+          @includes.each { |name| __saci_preload(@klass, preloaded, name) }
           # Top-level parents for nested preloads (dedupe flat + nested).
           @nested_includes.each_key do |parent|
             unless @includes.includes?(parent)
-              @klass.__saci_preload_assoc(preloaded, parent)
+              __saci_preload(@klass, preloaded, parent)
             end
           end
           # Second level: collect preloaded children grouped by class.
@@ -758,12 +763,17 @@ module Saci
                 unless kclass.__saci_assoc_kinds.has_key?(child)
                   raise ArgumentError.new("Unknown association '#{child}' for includes on #{kclass.name}")
                 end
-                kclass.__saci_preload_assoc(group, child)
+                __saci_preload(kclass, group, child)
               end
             end
           end
         end
         results
+      end
+
+      private def __saci_preload(klass : Saci::Record::Base.class, records : Array(Saci::Record::Base), name : String) : Nil
+        klass.__saci_preload_assoc(records, name)
+        Record.set_inverse_after_preload(klass, records, name)
       end
 
       # Loads one result row by column name (plain method, not a closure:
@@ -1269,6 +1279,13 @@ module Saci
         @__saci_owner = owner
         @__saci_owner_fk = fk
         @__saci_owner_assoc = assoc
+        __saci_with_inverse(owner, fk)
+      end
+
+      # Loaded records get their inverse `belongs_to` set to `owner`.
+      def __saci_with_inverse(owner : Saci::Record::Base, fk : String) : Query(T)
+        @__saci_inverse_owner = owner
+        @__saci_inverse_fk = fk
         self
       end
 
