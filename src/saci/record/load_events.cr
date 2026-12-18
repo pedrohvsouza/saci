@@ -63,6 +63,7 @@ module Saci::Record
   end
 
   def self.notify_lazy_load(owner : Base, assoc : String) : Nil
+    owner.__saci_check_strict_loading!(assoc)
     return unless @@load_events
     load_listeners.each(&.lazy_load(owner, assoc))
   end

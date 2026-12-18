@@ -79,6 +79,7 @@ module Saci
       private def spawn(conditions : Array(String) = @conditions.dup, params : Array(Value) = @params.dup, order : Array(String) = @order.dup, limit : Int32? = @limit, offset : Int32? = @offset, select_cols : Array(String)? = @select_cols.try(&.dup), distinct_flag : Bool = @distinct_flag, joins : Array(String) = @joins.dup, group_cols : Array(String) = @group_cols.dup, includes : Array(String) = @includes.dup, nested_includes : Hash(String, Array(String)) = @nested_includes.dup, records : Array(T)? = nil, none_flag : Bool = @none_flag, having : Array(String) = @having.dup, from_clause : String? = @from_clause, annotations : Array(String) = @annotations.dup, readonly_flag : Bool = @readonly_flag, lock_clause : String? = @lock_clause, references : Array(String) = @references.dup, having_params : Array(Value) = @having_params.dup) : Query(T)
         query = Query(T).new(@klass, conditions, params, order, limit, offset, select_cols, distinct_flag, joins, group_cols, includes, nested_includes, records, none_flag, having, from_clause, annotations, readonly_flag, lock_clause, references, having_params)
         query.__saci_without_sti_dispatch unless @__saci_sti_dispatch
+        query.__saci_strict_loading_flag = @__saci_strict_loading_flag
         query
       end
 
@@ -548,6 +549,21 @@ module Saci
 
       # `readonly` — records loaded by this query are read-only: saving,
       # updating, touching or destroying them raises `ReadOnlyRecord`.
+      @__saci_strict_loading_flag = false
+
+      # :nodoc:
+      def __saci_strict_loading_flag=(value : Bool) : Bool
+        @__saci_strict_loading_flag = value
+      end
+
+      # Loaded records (and the associations preloaded with them) raise
+      # `StrictLoadingViolationError` when an association would load lazily.
+      def strict_loading(value : Bool = true) : Query(T)
+        query = spawn
+        query.__saci_strict_loading_flag = value
+        query
+      end
+
       def readonly(value : Bool = true) : Query(T)
         spawn(readonly_flag: value)
       end
@@ -736,6 +752,7 @@ module Saci
           end
         end
         results.each(&.readonly!) if @readonly_flag
+        results.each(&.strict_loading!) if @__saci_strict_loading_flag
         Record.notify_records_loaded(@klass, results)
         if (owner = @__saci_inverse_owner) && (owner_fk = @__saci_inverse_fk)
           results.each { |r| Record.set_inverse(r, owner, owner_fk) }
@@ -780,6 +797,7 @@ module Saci
       private def __saci_preload(klass : Saci::Record::Base.class, records : Array(Saci::Record::Base), name : String) : Nil
         klass.__saci_preload_assoc(records, name)
         Record.set_inverse_after_preload(klass, records, name)
+        Record.cascade_strict_loading(records, name)
         Record.notify_preloaded(klass, records, name)
       end
 
