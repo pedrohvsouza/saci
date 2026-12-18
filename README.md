@@ -529,7 +529,14 @@ Post.transaction(isolation: :serializable) { post.lock!; ... }
 - **Associations**: `belongs_to` (with `polymorphic:`, `counter_cache:`,
   `touch:`, `autosave:`), `has_many` / `has_one` (with `through:`, `as:`,
   and `dependent:` set to `:destroy`, `:delete_all`, `:nullify` or
-  `:restrict_with_exception`), and `has_and_belongs_to_many`.
+  `:restrict_with_exception`), and `has_and_belongs_to_many`. Records
+  loaded through a `has_many`/`has_one` (lazily or with `includes`) get
+  their inverse `belongs_to` filled, so `post.comments.each(&.post)` runs
+  no extra query. `size`, `empty?` and `any?` read loaded records first,
+  then the owner's counter cache column, and only then run SQL.
+- **Strict loading**: `Post.strict_loading`, `post.strict_loading!` and
+  `strict_loading_by_default` make a lazy association load raise
+  `StrictLoadingViolationError`; preloaded associations keep working.
 - **Single-table inheritance**: subclasses of a model whose table has a
   `type` column share its table and only see their own rows
   (`inheritance_column :kind` picks another column).
@@ -699,6 +706,21 @@ Post.transaction(isolation: :serializable) { post.lock!; ... }
 
   Saci::Recurring.maintain_partitions(:readings, every: :month, ahead: 3) # in the app
   ```
+
+### N+1 detection
+
+`require "saci/n_plus_one"` adds a Bullet-style detector for development
+and test: N+1 queries, eager loading nobody reads and per-record counts,
+with the app call site and the fix to apply.
+
+```crystal
+Saci::NPlusOne.enable!(raise_errors: Saci.env.test?)
+app.middleware.use(Saci::NPlusOne::Middleware.new) # footer on HTML pages
+```
+
+Requests, jobs, Cable channel actions and tasks are tracked once it is
+enabled. See [docs/n_plus_one.md](docs/n_plus_one.md) for the spec
+integration, allow lists and the hooks it is built on.
 
 ### UUIDs and other column types
 

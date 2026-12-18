@@ -1,5 +1,37 @@
 # Changelog
 
+## Unreleased
+
+- **N+1 detection.** `require "saci/n_plus_one"` and
+  `Saci::NPlusOne.enable!` report N+1 queries, unused eager loading and
+  per-record counts for every request, job, channel action and task, with
+  the app call site. Warnings go to the log, to `on_detection` callbacks,
+  to an exception (`raise_errors: true`), to a footer on HTML pages
+  (`Saci::NPlusOne::Middleware`) or, with `saci/n_plus_one/spec` and
+  `fail_examples!`, to failing spec examples. See docs/n_plus_one.md.
+- **Inverse associations.** Records loaded through `has_many`/`has_one`,
+  lazily or with `includes` (polymorphic `as:` included), get their
+  inverse `belongs_to` set to the owner, so `post.comments.each(&.post)`
+  no longer runs one query per comment. A cached `belongs_to` whose
+  foreign key changed is ignored instead of returning the old record.
+- **`size` and `empty?` on queries.** They use loaded records, then the
+  owner's `counter_cache` column, then SQL (`COUNT` / `EXISTS`); `any?`
+  follows `empty?`. Creating through the association keeps the owner's
+  in-memory counter in step. `size` used to load every row.
+- **Strict loading.** `Model.strict_loading`, `record.strict_loading!`
+  and `strict_loading_by_default` raise `StrictLoadingViolationError` on
+  lazy association loads; records preloaded from strict records are
+  strict too.
+- **Association load events.** `Saci::Record::LoadListener` and
+  `add_load_listener` expose lazy loads, preloads, cached reads, counts
+  and materialized queries.
+- **Units of work.** `Saci.around_unit_of_work` wraps requests, jobs,
+  Cable subscriptions and messages, and tasks.
+- **`Saci.spawn`** carries `Current` attributes into the new fiber;
+  `CurrentAttributes.capture` returns the snapshot it uses.
+- **`Saci::BacktraceCleaner`** keeps the application's frames of a
+  backtrace.
+
 ## 0.11.2 — 2026-12-18
 
 - **Cached builds for CLI commands.** `db:migrate`, `db:*` tasks,
