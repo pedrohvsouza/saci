@@ -80,6 +80,7 @@ module Saci
         query = Query(T).new(@klass, conditions, params, order, limit, offset, select_cols, distinct_flag, joins, group_cols, includes, nested_includes, records, none_flag, having, from_clause, annotations, readonly_flag, lock_clause, references, having_params)
         query.__saci_without_sti_dispatch unless @__saci_sti_dispatch
         query.__saci_strict_loading_flag = @__saci_strict_loading_flag
+        query.__saci_eager_loads = @__saci_eager_loads.dup
         query
       end
 
@@ -469,11 +470,23 @@ module Saci
         self
       end
 
-      # `eager_load(:user)` — joins the association *and* preloads it with
-      # `includes` (Rails' eager_load does a single LEFT OUTER JOIN; Saci
-      # documents and implements this as joins + includes, which returns
-      # the same records for `belongs_to`/`has_one` and de-duplicates via
-      # `distinct` only when the caller asks for it).
+      @__saci_eager_loads = [] of String
+
+      # :nodoc:
+      def __saci_eager_loads=(value : Array(String)) : Array(String)
+        @__saci_eager_loads = value
+      end
+
+      # `eager_load(:user)` — joins the association (`INNER JOIN`, so rows
+      # without one are left out, unlike Rails' `LEFT OUTER JOIN`) and
+      # loads it from the same query: one SELECT for the records and their
+      # `belongs_to`, `has_one` and `has_many` targets, with records
+      # repeated by a `has_many` join merged. It falls back to `joins` plus
+      # a separate preload query (as `includes`) for `through:` and
+      # polymorphic `belongs_to` associations, targets with a default
+      # scope or single-table inheritance, a target table already in the
+      # query, custom `select`/`group`/`distinct`, and a `has_many` combined
+      # with `limit`/`offset`.
       def eager_load(*names : Symbol) : Query(T)
         frags = names.to_a.map do |n|
           unless @klass.__saci_assoc_kinds.has_key?(n.to_s)
@@ -485,7 +498,9 @@ module Saci
           end
           frag
         end
-        spawn(joins: @joins.dup + frags, includes: @includes + names.to_a.map(&.to_s))
+        query = spawn(joins: @joins.dup + frags)
+        query.__saci_eager_loads = (@__saci_eager_loads + names.to_a.map(&.to_s)).uniq
+        query
       end
 
       # `left_joins(:user)` / `left_outer_joins(:user)` — association joins
@@ -512,7 +527,9 @@ module Saci
         drop = names.to_a.map(&.to_s)
         includes = @includes.reject { |n| drop.includes?(n) }
         nested = @nested_includes.reject { |k, _| drop.includes?(k) }
-        spawn(includes: includes, nested_includes: nested)
+        query = spawn(includes: includes, nested_includes: nested)
+        query.__saci_eager_loads = @__saci_eager_loads.reject { |n| drop.includes?(n) }
+        query
       end
 
       # `references(:user)` — Rails uses this to force joined tables into
@@ -756,9 +773,19 @@ module Saci
           end
         end
         results = [] of T
-        Record.query_compat(conn, select_sql(ad, sti_column ? col_types.keys : nil), @params + @having_params) do |rs|
-          rs.each do
-            results << (sti_column ? load_sti_row(rs, ad, col_types, sti_column) : load_indexed_row(rs, ad, col_types))
+        eager_plan = sti_column || @__saci_eager_loads.empty? ? nil : __saci_eager_plan
+        eager_rows = nil
+        if plan = eager_plan
+          eager_rows = __saci_load_eager(conn, ad, plan, results)
+        else
+          Record.query_compat(conn, select_sql(ad, sti_column ? col_types.keys : nil), @params + @having_params) do |rs|
+            rs.each do
+              results << (sti_column ? load_sti_row(rs, ad, col_types, sti_column) : load_indexed_row(rs, ad, col_types))
+            end
+          end
+          unless @__saci_eager_loads.empty? || @select_cols
+            pk = @klass.__saci_primary_key
+            results.uniq! { |r| r.__saci_get_attr(pk) }
           end
         end
         results.each(&.readonly!) if @readonly_flag
@@ -767,13 +794,17 @@ module Saci
         if (owner = @__saci_inverse_owner) && (owner_fk = @__saci_inverse_fk)
           results.each { |r| Record.set_inverse(r, owner, owner_fk) }
         end
-        unless (@includes.empty? && @nested_includes.empty?) || results.empty?
+        if (plan = eager_plan) && (rows = eager_rows)
+          __saci_finish_eager(plan, rows, results)
+        end
+        includes = eager_plan ? @includes : (@includes + @__saci_eager_loads).uniq
+        unless (includes.empty? && @nested_includes.empty?) || results.empty?
           preloaded = [] of Saci::Record::Base
           results.each { |r| preloaded << r }
-          @includes.each { |name| __saci_preload(@klass, preloaded, name) }
+          includes.each { |name| __saci_preload(@klass, preloaded, name) }
           # Top-level parents for nested preloads (dedupe flat + nested).
           @nested_includes.each_key do |parent|
-            unless @includes.includes?(parent)
+            unless includes.includes?(parent)
               __saci_preload(@klass, preloaded, parent)
             end
           end
@@ -802,6 +833,114 @@ module Saci
           end
         end
         results
+      end
+
+      # An association `eager_load` reads from the main query's own rows.
+      private record EagerTarget,
+        name : String,
+        kind : Symbol,
+        factory : Proc(Saci::Record::Base),
+        klass : Saci::Record::Base.class,
+        columns : Array(Tuple(String, String)),
+        pk_index : Int32
+
+      # Targets and owner pk => target pk => record, per eager association.
+      private alias EagerRows = Array(Hash(String, Hash(String, Saci::Record::Base)))
+
+      private def __saci_eager_plan : Array(EagerTarget)?
+        return nil if @select_cols || !@group_cols.empty? || @distinct_flag
+        return nil unless @klass.__saci_column_names.any? { |(n, _)| n == @klass.__saci_primary_key }
+        tables = Set{@klass.table_name}
+        has_many = false
+        plan = [] of EagerTarget
+        @__saci_eager_loads.each do |name|
+          meta = @klass.__saci_assoc_meta(name)
+          return nil unless meta && meta.through.nil? && {:belongs_to, :has_one, :has_many}.includes?(meta.kind)
+          return nil unless factory = meta.factory
+          klass = factory.call.class
+          return nil if klass.__saci_sti? || klass.__saci_has_default_scope?
+          return nil unless tables.add?(klass.table_name)
+          columns = klass.__saci_column_names
+          return nil unless pk_index = columns.index { |(n, _)| n == klass.__saci_primary_key }
+          has_many ||= meta.kind == :has_many
+          plan << EagerTarget.new(name, meta.kind, factory, klass, columns, pk_index)
+        end
+        return nil if has_many && (@limit || @offset)
+        plan
+      end
+
+      private def __saci_load_eager(conn, ad : Adapter, plan : Array(EagerTarget), results : Array(T)) : EagerRows
+        extra = [] of String
+        plan.each_with_index do |target, ti|
+          table = Record.quote(target.klass.table_name, ad)
+          target.columns.each_with_index do |(name, _), ci|
+            extra << "#{table}.#{Record.quote(name, ad)} AS #{Record.quote("__saci_e#{ti}_#{ci}", ad)}"
+          end
+        end
+        base_columns = @klass.__saci_column_names
+        pk_index = base_columns.index! { |(n, _)| n == @klass.__saci_primary_key }
+        owners = {} of String => T
+        rows = EagerRows.new(plan.size) { {} of String => Hash(String, Saci::Record::Base) }
+        shared = Array(Hash(String, Saci::Record::Base)).new(plan.size) { {} of String => Saci::Record::Base }
+        Record.query_compat(conn, select_sql(ad, extra_columns: extra), @params + @having_params) do |rs|
+          rs.each do
+            load_eager_row(rs, ad, base_columns, pk_index, plan, owners, rows, shared, results)
+          end
+        end
+        rows
+      end
+
+      private def load_eager_row(rs : DB::ResultSet, ad : Adapter, base_columns : Array(Tuple(String, String)), pk_index : Int32,
+                                 plan : Array(EagerTarget), owners : Hash(String, T), rows : EagerRows,
+                                 shared : Array(Hash(String, Saci::Record::Base)), results : Array(T)) : Nil
+        values = base_columns.map { |(_, t)| Record.read_typed(rs, t, ad) }
+        key = values[pk_index].to_s
+        unless owners.has_key?(key)
+          owner = @klass.new
+          base_columns.each_with_index { |(n, _), i| owner.__saci_set_attr(n, values[i]) }
+          owner.__saci_decrypt_loaded!
+          owner.__saci_mark_persisted!
+          owners[key] = owner
+          results << owner
+        end
+        plan.each_with_index do |target, ti|
+          tvalues = target.columns.map { |(_, t)| Record.read_typed(rs, t, ad) }
+          tpk = tvalues[target.pk_index]
+          next if tpk.nil?
+          tkey = tpk.to_s
+          child = shared[ti][tkey]? || begin
+            built = target.factory.call
+            target.columns.each_with_index { |(n, _), i| built.__saci_set_attr(n, tvalues[i]) }
+            built.__saci_decrypt_loaded!
+            built.__saci_mark_persisted!
+            shared[ti][tkey] = built
+          end
+          (rows[ti][key] ||= {} of String => Saci::Record::Base)[tkey] ||= child
+        end
+      end
+
+      private def __saci_finish_eager(plan : Array(EagerTarget), rows : EagerRows, results : Array(T)) : Nil
+        owners = results.map(&.as(Saci::Record::Base))
+        pk = @klass.__saci_primary_key
+        plan.each_with_index do |target, ti|
+          loaded = [] of Saci::Record::Base
+          results.each do |owner|
+            found = rows[ti][owner.__saci_get_attr(pk).to_s]?
+            if target.kind == :has_many
+              list = found ? found.values : [] of Saci::Record::Base
+              loaded.concat(list)
+              owner.__saci_set_assoc(target.name, list)
+            else
+              one = found.try(&.values.first?)
+              loaded << one if one
+              owner.__saci_set_assoc(target.name, one)
+            end
+          end
+          Record.notify_records_loaded(target.klass, loaded.uniq(&.object_id))
+          Record.set_inverse_after_preload(@klass, owners, target.name)
+          Record.cascade_strict_loading(owners, target.name)
+          Record.notify_preloaded(@klass, owners, target.name)
+        end
       end
 
       private def __saci_preload(klass : Saci::Record::Base.class, records : Array(Saci::Record::Base), name : String) : Nil
@@ -1701,7 +1840,7 @@ module Saci
 
       # `columns` overrides the model's columns in the default select list
       # (STI loads add the columns subclasses declare).
-      private def select_sql(ad : Adapter, columns : Array(String)? = nil) : String
+      private def select_sql(ad : Adapter, columns : Array(String)? = nil, extra_columns : Array(String)? = nil) : String
         cols = begin
           if s = @select_cols
             s.join(", ")
@@ -1711,6 +1850,7 @@ module Saci
             names.map { |n| "#{table}.#{Record.quote(n, ad)}" }.join(", ")
           end
         end
+        cols += ", " + extra_columns.join(", ") if extra_columns && !extra_columns.empty?
         d = @distinct_flag ? "DISTINCT " : ""
         "#{annotation_sql}SELECT #{d}#{cols} FROM #{from_sql(ad)}#{joins_sql}#{where_sql}#{group_sql}#{having_sql}#{order_sql}#{limit_sql(ad)}#{lock_sql(ad)}"
       end

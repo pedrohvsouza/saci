@@ -384,6 +384,10 @@ module Saci
         false
       end
 
+      def self.__saci_has_default_scope? : Bool
+        false
+      end
+
       # True for an STI base class and every subclass of one.
       def self.__saci_sti? : Bool
         return true if __saci_sti_child?
@@ -1752,6 +1756,10 @@ module Saci
         {% unless block %}
           {% raise "default_scope needs a block: default_scope { where(...) }" %}
         {% end %}
+        def self.__saci_has_default_scope? : Bool
+          true
+        end
+
         def self.__saci_apply_default_scope(q)
           __saci_q = previous_def(q)
           return __saci_q if Saci::Record.default_scope_skipped?(self.name)
