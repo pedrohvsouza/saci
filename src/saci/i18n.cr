@@ -114,6 +114,15 @@ module Saci
       @@fl_mutex.synchronize { @@fiber_locales[Fiber.current.object_id]? } || @@default_locale
     end
 
+    # The locale set for the current fiber, nil when it uses the default.
+    def self.fiber_locale? : String?
+      @@fl_mutex.synchronize { @@fiber_locales[Fiber.current.object_id]? }
+    end
+
+    def self.clear_fiber_locale! : Nil
+      @@fl_mutex.synchronize { @@fiber_locales.delete(Fiber.current.object_id) }
+    end
+
     def self.locale=(locale : Locale) : Nil
       value = locale.to_s
       validate_locale!(value)

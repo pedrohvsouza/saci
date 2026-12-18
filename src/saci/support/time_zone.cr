@@ -93,6 +93,11 @@ module Saci
       @@zone_mutex.synchronize { @@fiber_zones[Fiber.current.object_id] = zone }
     end
 
+    # The zone set for the current fiber, nil when it uses the default.
+    def self.fiber_zone? : TimeZone?
+      @@zone_mutex.synchronize { @@fiber_zones[Fiber.current.object_id]? }
+    end
+
     def self.clear! : Nil
       @@zone_mutex.synchronize { @@fiber_zones.delete(Fiber.current.object_id) }
     end

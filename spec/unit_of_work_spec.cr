@@ -121,6 +121,22 @@ describe "Saci.spawn" do
     UowSpecCurrent.reset
   end
 
+  it "carries the fiber's time zone and locale" do
+    enforce = Saci::I18n.enforce_available_locales
+    Saci::I18n.enforce_available_locales = false
+    seen = Channel(Tuple(String, String)).new
+    Saci::I18n.with_locale("pt-BR") do
+      Saci::TimeZone.with_zone("America/Sao_Paulo") do
+        Saci.spawn { seen.send({Saci::Time.zone.name, Saci::I18n.locale}) }
+        seen.receive.should eq({"America/Sao_Paulo", "pt-BR"})
+      end
+    end
+    Saci.spawn { seen.send({Saci::Time.zone.name, Saci::I18n.locale}) }
+    seen.receive.should eq({Saci::TimeZone.default.name, Saci::I18n.default_locale})
+  ensure
+    Saci::I18n.enforce_available_locales = enforce.not_nil!
+  end
+
   it "does not leak values the caller did not set" do
     seen = Channel(Bool).new
     Saci.spawn { seen.send(UowSpecCurrent.tag_set?) }

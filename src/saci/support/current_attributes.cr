@@ -146,16 +146,22 @@ module Saci
   end
 
   # `spawn` that carries the caller's `Current` attributes (every
-  # `CurrentAttributes` subclass) into the new fiber and clears them when
-  # the fiber ends.
+  # `CurrentAttributes` subclass), time zone and locale into the new fiber
+  # and clears them when the fiber ends.
   def self.spawn(name : String? = nil, &block : -> _) : Fiber
     restore = CurrentAttributes.capture
+    zone = Saci::TimeZone.fiber_zone?
+    locale = Saci::I18n.fiber_locale?
     ::spawn(name: name) do
       restore.call
+      zone.try { |z| Saci::TimeZone.current = z }
+      locale.try { |l| Saci::I18n.locale = l }
       begin
         block.call
       ensure
         CurrentAttributes.reset_everything!
+        Saci::TimeZone.clear!
+        Saci::I18n.clear_fiber_locale!
       end
     end
   end
