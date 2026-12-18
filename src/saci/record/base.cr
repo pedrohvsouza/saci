@@ -2967,7 +2967,9 @@ module Saci
               nil
             else
               Saci::Record.notify_lazy_load(self, {{name.id.stringify}})
-              Saci::Record.resolve_polymorphic(t.to_s, i)
+              %loaded = Saci::Record.resolve_polymorphic(t.to_s, i)
+              Saci::Record.inherit_strict_loading(self, %loaded)
+              %loaded
             end
           end
 
@@ -3083,7 +3085,9 @@ module Saci
           %fk_val = self.{{fk}}
           return nil if %fk_val.nil?
           Saci::Record.notify_lazy_load(self, {{name.id.stringify}})
-          {{k}}.find(%fk_val)
+          %loaded = {{k}}.find(%fk_val)
+          Saci::Record.inherit_strict_loading(self, %loaded)
+          %loaded
         end
 
         # Assignment (and `build_`/`create_` below) is available on every
@@ -3505,9 +3509,9 @@ module Saci
             if %source_on_join
               %target_fk = %jmeta.not_nil!.foreign_key
               return {{k}}.where("1 = 0") if %target_fk.nil?
-              {{k}}.where(Saci::Record.quote(%target_fk, %had) + " IN (" + %ph + ")", %keys)
+              {{k}}.where(Saci::Record.quote(%target_fk, %had) + " IN (" + %ph + ")", %keys).__saci_inherit_strict_loading(self)
             else
-              {{k}}.where(Saci::Record.quote({{k}}.primary_key_name, %had) + " IN (" + %ph + ")", %keys)
+              {{k}}.where(Saci::Record.quote({{k}}.primary_key_name, %had) + " IN (" + %ph + ")", %keys).__saci_inherit_strict_loading(self)
             end
           end
 
@@ -4193,6 +4197,7 @@ module Saci
             %had = Saci::Record.adapter_of(self.class.connection)
             %found = {{k}}.where(Saci::Record.quote(%fk_name, %had) + " = ?", %pk_val).first
             Saci::Record.set_inverse(%found, self, %fk_name) if %found
+            Saci::Record.inherit_strict_loading(self, %found)
             %found
           end
         end

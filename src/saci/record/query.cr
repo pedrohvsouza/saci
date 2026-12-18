@@ -549,19 +549,29 @@ module Saci
 
       # `readonly` — records loaded by this query are read-only: saving,
       # updating, touching or destroying them raises `ReadOnlyRecord`.
-      @__saci_strict_loading_flag = false
+      @__saci_strict_loading_flag : Symbol? = nil
 
       # :nodoc:
-      def __saci_strict_loading_flag=(value : Bool) : Bool
+      def __saci_strict_loading_flag=(value : Symbol?) : Symbol?
         @__saci_strict_loading_flag = value
       end
 
       # Loaded records (and the associations preloaded with them) raise
       # `StrictLoadingViolationError` when an association would load lazily.
-      def strict_loading(value : Bool = true) : Query(T)
+      # `mode: :n_plus_one_only` only raises for records loaded together
+      # with others (see `Base#strict_loading!`).
+      def strict_loading(value : Bool = true, mode : Symbol = :all) : Query(T)
+        Record.check_strict_loading_mode!(mode)
         query = spawn
-        query.__saci_strict_loading_flag = value
+        query.__saci_strict_loading_flag = value ? mode : nil
         query
+      end
+
+      # The records this association query loads inherit `owner`'s strict
+      # loading mode.
+      def __saci_inherit_strict_loading(owner : Saci::Record::Base) : Query(T)
+        @__saci_strict_loading_flag ||= owner.strict_loading_mode
+        self
       end
 
       def readonly(value : Bool = true) : Query(T)
@@ -752,7 +762,7 @@ module Saci
           end
         end
         results.each(&.readonly!) if @readonly_flag
-        results.each(&.strict_loading!) if @__saci_strict_loading_flag
+        Record.apply_strict_loading(results, @__saci_strict_loading_flag || @__saci_lazy_owner.try(&.strict_loading_mode))
         Record.notify_records_loaded(@klass, results)
         if (owner = @__saci_inverse_owner) && (owner_fk = @__saci_inverse_fk)
           results.each { |r| Record.set_inverse(r, owner, owner_fk) }

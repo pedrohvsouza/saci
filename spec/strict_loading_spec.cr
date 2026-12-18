@@ -96,6 +96,38 @@ describe "strict loading" do
     SlProfile.includes(:sl_author).to_a.first.sl_author.not_nil!.name.should eq("ann")
   end
 
+  describe "mode: :n_plus_one_only" do
+    it "lets a record loaded alone load its associations" do
+      post = SlPost.strict_loading(mode: :n_plus_one_only).where(title: "p").to_a.first
+      post.strict_loading_mode.should eq(:n_plus_one_only)
+      post.sl_author.not_nil!.name.should eq("ann")
+      post.sl_comments.to_a.size.should eq(1)
+    end
+
+    it "raises for records loaded together" do
+      SlPost.create!(title: "q", sl_author_id: SlAuthor.all.to_a.first.id)
+      posts = SlPost.strict_loading(mode: :n_plus_one_only).to_a
+      posts.size.should eq(2)
+      posts.first.strict_loading_mode.should eq(:all)
+      expect_raises(Saci::Record::StrictLoadingViolationError) { posts.first.sl_author }
+    end
+
+    it "passes the mode down to what a record loads" do
+      post = SlPost.find(SlPost.all.to_a.first.id).strict_loading!(mode: :n_plus_one_only)
+      SlComment.create!(body: "d", sl_post_id: post.id)
+      comments = post.sl_comments.to_a
+      comments.size.should eq(2)
+      comments.first.strict_loading_mode.should eq(:all)
+      author = post.sl_author.not_nil!
+      author.strict_loading_mode.should eq(:n_plus_one_only)
+      author.sl_posts.to_a.first.strict_loading_mode.should eq(:n_plus_one_only)
+    end
+
+    it "rejects unknown modes" do
+      expect_raises(ArgumentError, /:all or :n_plus_one_only/) { SlPost.strict_loading(mode: :sometimes) }
+    end
+  end
+
   it "does not get in the way of nil foreign keys or counts" do
     post = SlPost.strict_loading.to_a.first
     post.sl_comments.size.should eq(1)

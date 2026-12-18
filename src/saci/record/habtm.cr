@@ -89,7 +89,7 @@ module Saci
         return {{k}}.where("1 = 0").__saci_with_habtm(self, __saci_habtm_{{name.id}}_table, __saci_habtm_{{name.id}}_fk, __saci_habtm_{{name.id}}_afk) if %ids.empty?
         %tpk = Saci::Record.quote({{k}}.primary_key_name, %ad)
         %ph = Array(String).new(%ids.size, "?").join(", ")
-        {{k}}.where(%tpk + " IN (" + %ph + ")", %ids).__saci_with_habtm(self, __saci_habtm_{{name.id}}_table, __saci_habtm_{{name.id}}_fk, __saci_habtm_{{name.id}}_afk)
+        {{k}}.where(%tpk + " IN (" + %ph + ")", %ids).__saci_with_habtm(self, __saci_habtm_{{name.id}}_table, __saci_habtm_{{name.id}}_fk, __saci_habtm_{{name.id}}_afk).__saci_inherit_strict_loading(self)
       end
 
       # Adds one join row (idempotent) and returns the target record.
