@@ -523,7 +523,9 @@ Post.transaction(isolation: :serializable) { post.lock!; ... }
   (`User.active.find_by(email: x)`), nil-returning `find?(id)`,
   `select`, `distinct`, `group` with aggregates, `having`,
   `joins` (symbol or SQL), `left_joins`, `includes`/`preload` (batched,
-  including through and polymorphic), `merge`, `rewhere`, `unscope`,
+  including through and polymorphic), `eager_load` (one query: an
+  `INNER JOIN` that also reads the associated records), `merge`,
+  `rewhere`, `unscope`,
   `none`, `in_order_of`, `sole`, `pick`, `ids`, `explain`, `in_batches`,
   `annotate`, `lock`.
 - **Associations**: `belongs_to` (with `polymorphic:`, `counter_cache:`,
@@ -537,6 +539,8 @@ Post.transaction(isolation: :serializable) { post.lock!; ... }
 - **Strict loading**: `Post.strict_loading`, `post.strict_loading!` and
   `strict_loading_by_default` make a lazy association load raise
   `StrictLoadingViolationError`; preloaded associations keep working.
+  With `mode: :n_plus_one_only` only records loaded together with
+  others raise.
 - **Single-table inheritance**: subclasses of a model whose table has a
   `type` column share its table and only see their own rows
   (`inheritance_column :kind` picks another column).

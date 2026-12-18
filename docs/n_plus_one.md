@@ -90,8 +90,8 @@ Saci::NPlusOne.allow(:counter_cache, "Author", "posts")
 
 Sessions live in `Saci::CurrentAttributes`, which is fiber-local. Work
 started with `spawn` runs untracked; `Saci.spawn` copies every `Current`
-attribute (the session included) into the new fiber and clears them when
-it ends.
+attribute (the session included), the time zone and the locale into the
+new fiber and clears them when it ends.
 
 ```crystal
 Saci.spawn { notify_followers(post) }
@@ -113,6 +113,16 @@ end
 A lazy association load on a strict record raises
 `Saci::Record::StrictLoadingViolationError`. Preloaded associations,
 counts and records without a foreign key are unaffected.
+
+`mode: :n_plus_one_only` only forbids the loads that make an N+1. A
+record loaded alone may load its associations; records loaded together
+(a list, or the children it loads) are strict:
+
+```crystal
+post = Post.strict_loading(mode: :n_plus_one_only).find(id)
+post.author                    # fine: one record
+post.comments.each(&.author)   # raises: one query per comment
+```
 
 ## The hooks underneath
 

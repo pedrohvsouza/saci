@@ -21,14 +21,25 @@
 - **Strict loading.** `Model.strict_loading`, `record.strict_loading!`
   and `strict_loading_by_default` raise `StrictLoadingViolationError` on
   lazy association loads; records preloaded from strict records are
-  strict too.
+  strict too. `mode: :n_plus_one_only` only raises for records loaded
+  together with others.
+- **`eager_load` in one query.** It reads `belongs_to`, `has_one` and
+  `has_many` targets from the JOIN instead of running a second preload
+  query, and records repeated by a `has_many` join come back once (they
+  used to be duplicated). It still joins with `INNER JOIN`. `through:`,
+  polymorphic and default-scoped targets, STI, custom `select`/`group`
+  and a `has_many` with `limit` keep the join plus preload query.
+- **`reload` drops cached associations**, preloaded ones included.
+- **`first`, `last`, `take` and `find_nth` on an association** answer
+  from preloaded records and report lazy loads to the N+1 detector.
 - **Association load events.** `Saci::Record::LoadListener` and
   `add_load_listener` expose lazy loads, preloads, cached reads, counts
   and materialized queries.
 - **Units of work.** `Saci.around_unit_of_work` wraps requests, jobs,
   Cable subscriptions and messages, and tasks.
-- **`Saci.spawn`** carries `Current` attributes into the new fiber;
-  `CurrentAttributes.capture` returns the snapshot it uses.
+- **`Saci.spawn`** carries `Current` attributes, the time zone and the
+  locale into the new fiber; `CurrentAttributes.capture` returns the
+  snapshot it uses.
 - **`Saci::BacktraceCleaner`** keeps the application's frames of a
   backtrace.
 
