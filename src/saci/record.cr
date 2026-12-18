@@ -358,6 +358,7 @@ module Saci
     end
 
     def self.connection=(db : DB::Database) : Nil
+      raise ArgumentError.new("Saci::Record.connection= got a closed database; open a new one with DB.open") if db.saci_closed?
       cancel_pending_app_connection
       @@connection = db
       if adapter_for_name("primary") == :sqlite

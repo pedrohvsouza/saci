@@ -9,6 +9,15 @@ class DB::Database
   # URI this database was opened with (`DB.open`), or nil when it was
   # built directly through `Database.new`.
   property saci_uri : URI? = nil
+
+  # True once `close` ran: crystal-db keeps no such flag, and handing a
+  # closed database to Saci would run queries on freed driver handles.
+  getter? saci_closed : Bool = false
+
+  def close
+    @saci_closed = true
+    previous_def
+  end
 end
 
 module DB

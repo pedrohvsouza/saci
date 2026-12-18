@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **`Record.connection=` rejects a closed database** with an
+  `ArgumentError` instead of crashing with "Invalid memory access" in the
+  SQLite driver. `DB::Database#saci_closed?` reports whether `close`
+  ran.
+
 ## 0.12.0 — 2026-12-18
 
 N+1 detection in the spirit of Bullet, strict loading, inverse
