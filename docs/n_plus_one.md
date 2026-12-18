@@ -63,7 +63,17 @@ The middleware tracks each request and appends a fixed footer to
 and plain markup, with no script. The style tag carries the response's CSP
 nonce when the policy uses one (`'nonce'` in `style-src`); under a policy
 without a nonce that blocks inline styles, the warnings still show,
-unstyled, at the end of the page. `Middleware.new(footer: false)` only
+unstyled, at the end of the page.
+
+JSON responses, and responses without a body (a `204`, a redirect), get
+the warnings in an `X-Saci-N-Plus-One` header instead: a JSON array with
+one line per warning (title, advice and the first call-site frame), for
+API clients and XHR. A cross-origin client only sees it when the header
+is listed in `Access-Control-Expose-Headers`. Other bodies (files,
+streams, plain text) are not buffered and get neither.
+
+`Middleware.new(footer: false)` drops the footer,
+`Middleware.new(headers: false)` the header; with both off it only
 tracks.
 
 ### Specs
@@ -82,9 +92,31 @@ seeding data does not count.
 
 ```crystal
 Saci::NPlusOne.allow(:n_plus_one, "Post", "author")
-Saci::NPlusOne.allow(:unused_eager_loading, "Author", "posts")
-Saci::NPlusOne.allow(:counter_cache, "Author", "posts")
+Saci::NPlusOne.allow(:unused_eager_loading, model: "Author") # any association
+Saci::NPlusOne.allow(association: "tags")                    # any kind, any model
 ```
+
+A missing argument matches anything. To turn a whole kind off:
+
+```crystal
+Saci::NPlusOne.disable_kind(:counter_cache)
+Saci::NPlusOne.enable_kind(:counter_cache)
+```
+
+### Call sites
+
+Call sites keep application frames: files under the current directory,
+minus shards in `lib/` and Saci itself. To show frames of a shard you
+work on, or hide helpers that wrap your queries (a String matches as a
+substring, or pass a Regex):
+
+```crystal
+Saci::NPlusOne.stacktrace_includes = ["lib/my_shard/"]
+Saci::NPlusOne.stacktrace_excludes = ["src/helpers/query_helper.cr"]
+```
+
+`Saci::NPlusOne.reset_settings!` restores the allowed cases, kinds,
+filters, call-site depth and callbacks.
 
 ## Fibers
 

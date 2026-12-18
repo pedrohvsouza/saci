@@ -8,7 +8,11 @@
   the app call site. Warnings go to the log, to `on_detection` callbacks,
   to an exception (`raise_errors: true`), to a footer on HTML pages
   (`Saci::NPlusOne::Middleware`) or, with `saci/n_plus_one/spec` and
-  `fail_examples!`, to failing spec examples. See docs/n_plus_one.md.
+  `fail_examples!`, to failing spec examples. JSON and bodiless
+  responses get them in an `X-Saci-N-Plus-One` header. Kinds can be
+  turned off one by one (`disable_kind`), `allow` takes wildcards, and
+  `stacktrace_includes=`/`stacktrace_excludes=` choose the call-site
+  frames. See docs/n_plus_one.md.
 - **Inverse associations.** Records loaded through `has_many`/`has_one`,
   lazily or with `includes` (polymorphic `as:` included), get their
   inverse `belongs_to` set to the owner, so `post.comments.each(&.post)`
@@ -41,7 +45,7 @@
   locale into the new fiber; `CurrentAttributes.capture` returns the
   snapshot it uses.
 - **`Saci::BacktraceCleaner`** keeps the application's frames of a
-  backtrace.
+  backtrace; `clean(includes:, excludes:)` adjusts them per call.
 
 ## 0.11.2 — 2026-12-18
 
