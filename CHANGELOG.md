@@ -1,6 +1,18 @@
 # Changelog
 
-## Unreleased
+## 0.12.0 — 2026-12-18
+
+N+1 detection in the spirit of Bullet, strict loading, inverse
+associations and `eager_load` in one query.
+
+**Behavior changes:**
+- `eager_load` returns each record once even when a `has_many` join
+  repeats its rows (they used to come back duplicated).
+- `reload` drops cached associations, preloaded ones included.
+- A cached `belongs_to` whose foreign key changed is read again instead
+  of returning the old record.
+- `size` on an association query reads loaded records or the counter
+  cache before running `COUNT` (it used to load every row).
 
 - **N+1 detection.** `require "saci/n_plus_one"` and
   `Saci::NPlusOne.enable!` report N+1 queries, unused eager loading and
