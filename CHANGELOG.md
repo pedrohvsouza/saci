@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.11.2 — 2026-12-18
 
 - **Cached builds for CLI commands.** `db:migrate`, `db:*` tasks,
   `db:schema:*`, `schema:check`, `routes --boot`, `runner` and `serve`
@@ -46,6 +46,13 @@
   --frontend=solid` generates a Vite + Solid + Vitest `frontend/`;
   `saci serve --watch` and `saci assets:precompile` run its watch and
   build scripts.
+- **`Recurring.tasks(now:)`.** The running flag of the `:db` store was
+  always computed against the wall clock; `tasks` now takes `now` like
+  `run_due`.
+- **Fixed: a fixture file with an unknown column emptied the loaded
+  fixtures.** `Fixtures.load` checks tables and columns before it resets
+  its in-memory view, so labels from the previous load stay available
+  after the error.
 
 ## 0.11.1 — 2026-12-15
 
