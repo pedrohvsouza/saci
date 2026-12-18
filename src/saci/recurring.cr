@@ -685,8 +685,8 @@ module Saci
 
     # Status of every task: registered entries, plus (with the `:db`
     # store) tasks other replicas registered.
-    def self.tasks : Array(TaskStatus)
-      return Db.tasks if store == :db
+    def self.tasks(now : Time = Time.utc) : Array(TaskStatus)
+      return Db.tasks(now: now) if store == :db
       entries.sort_by(&.name).map do |e|
         running = @@mutex.synchronize { @@inflight.includes?(e.name) }
         TaskStatus.new(e.name, e.schedule.description, e.next_due, e.last_run, e.last_status, e.last_error, e.last_finished, running)

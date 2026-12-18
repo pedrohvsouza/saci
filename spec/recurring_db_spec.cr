@@ -87,7 +87,7 @@ private def recurring_db_examples(db : DB::Database)
   Saci::Recurring::Db.record_start(Saci::Recurring::Run.new("stuck-run", "etl", stored, stored + 1.second))
   entry.next_due.should eq(stored + 10.minutes)
   Saci::Recurring.run_due(stored + 10.minutes + 1.second).should eq(0)
-  Saci::Recurring.tasks.find! { |t| t.name == "etl" }.running.should be_true
+  Saci::Recurring.tasks(now: stored + 10.minutes + 1.second).find! { |t| t.name == "etl" }.running.should be_true
   Saci::Recurring::Db.lock_timeout = 1.minute
   Saci::Recurring.run_due(stored + 12.minutes).should eq(1)
   runs.should eq(3)

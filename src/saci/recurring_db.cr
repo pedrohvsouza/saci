@@ -239,10 +239,10 @@ module Saci
       end
 
       # Every stored task (all replicas), by name.
-      def self.tasks(db : DB::Database = target_db) : Array(TaskStatus)
+      def self.tasks(db : DB::Database = target_db, now : Time = Time.utc) : Array(TaskStatus)
         ensure_schema!(db)
         ad = Record.adapter_of(db)
-        stale = Time.utc.to_unix_ms - lock_timeout.total_milliseconds.to_i64
+        stale = now.to_unix_ms - lock_timeout.total_milliseconds.to_i64
         rows = [] of StateRow
         Record.query_compat(db, "#{state_select(ad)} ORDER BY #{q(ad, "name")}") do |rs|
           rs.each { rows << read_state(rs) }
