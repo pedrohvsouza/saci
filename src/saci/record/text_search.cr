@@ -15,7 +15,7 @@ module Saci
     # end
     #
     # Bill.search("creche municipal").where(status: "open").limit(20)
-    # bill.search_rank            # => 0.6079
+    # bill.search_rank # => 0.6079
     # Bill.search("creche", highlight: :body).first.try(&.search_highlight(:body))
     # ```
     #

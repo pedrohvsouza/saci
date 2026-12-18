@@ -102,7 +102,7 @@ describe "pgvector SQL" do
   it "builds nearest-neighbor distance and ordering expressions" do
     v = Saci::Vector.new([1, 0, 0])
     Saci::Record.nearest_neighbors_sql(%("items"."embedding"), v, :cosine).should eq(
-      { %(("items"."embedding" <=> '[1.0,0.0,0.0]')::float8), %("items"."embedding" <=> '[1.0,0.0,0.0]')}
+      { %(("items"."embedding" <=> '[1.0,0.0,0.0]')::float8), %("items"."embedding" <=> '[1.0,0.0,0.0]') }
     )
     Saci::Record.nearest_neighbors_sql("e", v, :l2)[1].should eq("e <-> '[1.0,0.0,0.0]'")
     Saci::Record.nearest_neighbors_sql("e", v, :inner_product)[0].should eq("((e <#> '[1.0,0.0,0.0]') * -1)::float8")

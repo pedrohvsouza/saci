@@ -26,10 +26,10 @@ module Saci
       # end
       #
       # citizen = Citizen.create!(national_id: "123.456.789-09")
-      # citizen.national_id_bidx                         # => "v1:5c0e…"
-      # Citizen.find_by(national_id: "12345678909")      # => citizen
-      # Citizen.exists?(national_id: ["111", "222"])     # IN over the index
-      # Citizen.find(citizen.id).national_id             # => nil (never stored)
+      # citizen.national_id_bidx                     # => "v1:5c0e…"
+      # Citizen.find_by(national_id: "12345678909")  # => citizen
+      # Citizen.exists?(national_id: ["111", "222"]) # IN over the index
+      # Citizen.find(citizen.id).national_id         # => nil (never stored)
       # ```
       #
       # `key:` names an HMAC key (see `Saci::Crypto`). `normalize:` runs

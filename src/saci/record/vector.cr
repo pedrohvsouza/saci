@@ -69,10 +69,10 @@ module Saci
     # (`vector_cosine_ops`, `vector_l2_ops`, `vector_ip_ops`, `vector_l1_ops`).
     def self.opclass(distance : Symbol) : String
       case distance
-      when :cosine              then "vector_cosine_ops"
-      when :l2, :euclidean      then "vector_l2_ops"
-      when :inner_product, :ip  then "vector_ip_ops"
-      when :l1, :taxicab        then "vector_l1_ops"
+      when :cosine             then "vector_cosine_ops"
+      when :l2, :euclidean     then "vector_l2_ops"
+      when :inner_product, :ip then "vector_ip_ops"
+      when :l1, :taxicab       then "vector_l1_ops"
       else
         raise ArgumentError.new("Unknown vector distance #{distance.inspect} (expected :cosine, :l2, :inner_product or :l1)")
       end
@@ -133,13 +133,13 @@ module Saci
 
       def from_db(raw : Value) : Saci::Vector?
         case raw = raw.as(Value)
-        when String                then Saci::Vector.parse?(raw)
-        when Bytes                 then Saci::Vector.from_binary?(raw) || Saci::Vector.parse?(String.new(raw))
-        when Array(Float64)        then Saci::Vector.new(raw)
-        when Array(Int32)          then Saci::Vector.new(raw)
-        when Array(Int64)          then Saci::Vector.new(raw)
+        when String                   then Saci::Vector.parse?(raw)
+        when Bytes                    then Saci::Vector.from_binary?(raw) || Saci::Vector.parse?(String.new(raw))
+        when Array(Float64)           then Saci::Vector.new(raw)
+        when Array(Int32)             then Saci::Vector.new(raw)
+        when Array(Int64)             then Saci::Vector.new(raw)
         when TypedValue(Saci::Vector) then raw.value
-        else                            nil
+        else                               nil
         end
       rescue ArgumentError
         nil

@@ -8,7 +8,7 @@ module Saci
   #
   # ```
   # r.sitemap "/sitemap.xml" do |s|
-  #   s.localized_routes                       # every page under r.locales
+  #   s.localized_routes # every page under r.locales
   #   Post.all.each { |post| s.url("/blog/#{post.slug}", lastmod: post.updated_at) }
   # end
   # ```

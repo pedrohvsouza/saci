@@ -62,10 +62,10 @@ module Saci
     #
     # ```
     # r.locales(:pt, :en, default: :pt, hreflang: {"pt" => "pt-BR"}) do |l|
-    #   l.get "/", HomeController, :index, as: :home       # /pt, /en
+    #   l.get "/", HomeController, :index, as: :home # /pt, /en
     #   l.get "/password-generator", ToolsController, :password
     #   l.only_locales(:pt) do |pt|
-    #     pt.get "/cpf-generator", ToolsController, :cpf   # /pt only
+    #     pt.get "/cpf-generator", ToolsController, :cpf # /pt only
     #   end
     # end
     # ```

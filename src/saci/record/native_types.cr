@@ -278,34 +278,34 @@ module Saci
       # type for it.
       private def self.pg_scalar(data_type : String, udt_name : String) : Tuple(Symbol, Symbol?)?
         case data_type
-        when "bigint", "int8"                                then {:bigint, nil}
-        when "integer", "int4"                               then {:integer, nil}
-        when "smallint", "int2"                              then {:smallint, nil}
+        when "bigint", "int8"                                      then {:bigint, nil}
+        when "integer", "int4"                                     then {:integer, nil}
+        when "smallint", "int2"                                    then {:smallint, nil}
         when "character varying", "character", "varchar", "bpchar" then {:string, nil}
-        when "text"                                          then {:text, nil}
-        when "double precision", "float8"                    then {:float, nil}
-        when "real", "float4"                                then {:real, nil}
-        when "numeric"                                       then {:decimal, nil}
-        when "date"                                          then {:date, nil}
-        when "jsonb", "json"                                 then {:json, nil}
-        when "boolean", "bool"                               then {:boolean, nil}
-        when "timestamp without time zone", "timestamp"      then {:datetime, nil}
-        when "timestamp with time zone", "timestamptz"       then {:timestamptz, nil}
-        when "uuid"                                          then {:uuid, nil}
-        when "bytea"                                         then {:binary, nil}
-        when "hstore"                                        then {:hstore, nil}
-        when "inet"                                          then {:inet, nil}
-        when "cidr"                                          then {:cidr, nil}
-        when "macaddr"                                       then {:macaddr, nil}
-        when "interval"                                      then {:interval, nil}
-        when "money"                                         then {:money, nil}
-        when "bit"                                           then {:bit, nil}
-        when "bit varying", "varbit"                         then {:bit_varying, nil}
-        when "point"                                         then {:point, nil}
-        when "xml"                                           then {:xml, nil}
-        when "oid"                                           then {:oid, nil}
-        when "tsvector"                                      then {:tsvector, nil}
-        when "vector"                                        then {:vector, nil}
+        when "text"                                                then {:text, nil}
+        when "double precision", "float8"                          then {:float, nil}
+        when "real", "float4"                                      then {:real, nil}
+        when "numeric"                                             then {:decimal, nil}
+        when "date"                                                then {:date, nil}
+        when "jsonb", "json"                                       then {:json, nil}
+        when "boolean", "bool"                                     then {:boolean, nil}
+        when "timestamp without time zone", "timestamp"            then {:datetime, nil}
+        when "timestamp with time zone", "timestamptz"             then {:timestamptz, nil}
+        when "uuid"                                                then {:uuid, nil}
+        when "bytea"                                               then {:binary, nil}
+        when "hstore"                                              then {:hstore, nil}
+        when "inet"                                                then {:inet, nil}
+        when "cidr"                                                then {:cidr, nil}
+        when "macaddr"                                             then {:macaddr, nil}
+        when "interval"                                            then {:interval, nil}
+        when "money"                                               then {:money, nil}
+        when "bit"                                                 then {:bit, nil}
+        when "bit varying", "varbit"                               then {:bit_varying, nil}
+        when "point"                                               then {:point, nil}
+        when "xml"                                                 then {:xml, nil}
+        when "oid"                                                 then {:oid, nil}
+        when "tsvector"                                            then {:tsvector, nil}
+        when "vector"                                              then {:vector, nil}
         else
           if sub = NativeTypes.range_subtype(data_type) || NativeTypes.range_subtype(udt_name)
             {:range, sub}
