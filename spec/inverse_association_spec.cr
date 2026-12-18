@@ -160,3 +160,25 @@ describe "polymorphic belongs_to cache" do
     note.notable.as(InvAuthor).name.should eq("bob")
   end
 end
+
+describe "reload and associations" do
+  before_all do
+    Saci::Record::Base.connection = DB.open("sqlite3://#{SPEC_TMP}/saci_reload_assoc_test.db")
+    db = Saci::Record.connection
+    db.exec("CREATE TABLE inv_authors (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT)")
+    db.exec("CREATE TABLE inv_posts (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, inv_author_id INTEGER)")
+  end
+
+  after_all do
+    Saci::Record.connection.close
+  end
+
+  it "drops preloaded associations" do
+    author = InvAuthor.create!(name: "ann")
+    InvPost.create!(title: "p0", inv_author_id: author.id)
+    loaded = InvAuthor.includes(:inv_posts).to_a.first
+    InvPost.create!(title: "p1", inv_author_id: author.id)
+    loaded.inv_posts.to_a.size.should eq(1)
+    loaded.reload.inv_posts.to_a.size.should eq(2)
+  end
+end

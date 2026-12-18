@@ -1485,6 +1485,7 @@ module Saci
         @new_record = false
         @destroyed = false
         __saci_dirty_reset!
+        @__saci_assoc_cache.clear
         self
       end
 
