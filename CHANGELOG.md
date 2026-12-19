@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.12.1 — 2026-12-18
 
 - **Registering a Stimulus controller again takes over its elements.**
   `SaciStimulus.register` with an identifier already in use (such as an
