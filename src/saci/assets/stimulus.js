@@ -250,6 +250,15 @@
     });
   }
 
+  // Elements bound to an identifier that was registered again (or
+  // removed) drop their old instance, so a newer class takes over.
+  function disconnectEverywhere(identifier) {
+    document.querySelectorAll("[data-controller]").forEach(function (element) {
+      var map = instances.get(element);
+      if (map && map.has(identifier)) disconnectIdentifier(element, identifier);
+    });
+  }
+
   function instantiate(element, identifier, ControllerClass) {
     var context = { element: element, identifier: identifier, application: api };
     var instance;
@@ -348,12 +357,15 @@
   var api = {
     Controller: Controller,
     register: function (identifier, ControllerClass) {
+      var previous = registry.get(identifier);
       registry.set(identifier, ControllerClass);
+      if (previous && previous !== ControllerClass) disconnectEverywhere(identifier);
       if (started) scan(document);
       return ControllerClass;
     },
     unregister: function (identifier) {
       registry.delete(identifier);
+      disconnectEverywhere(identifier);
       return api;
     },
     getControllerForElementAndIdentifier: function (element, identifier) {

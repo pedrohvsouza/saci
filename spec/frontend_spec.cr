@@ -211,6 +211,14 @@ describe "Saci::Stimulus" do
     js.should_not contain("import {")
   end
 
+  it "hands elements over to a controller registered again under the same identifier" do
+    js = Saci::Stimulus::JS
+    register = js[js.index!("register: function (identifier, ControllerClass)")..]
+    register = register[0, register.index!("unregister:")]
+    register.should contain("disconnectEverywhere(identifier)")
+    js.should contain("function disconnectEverywhere(identifier)")
+  end
+
   it "generates controller templates and normalizes identifiers" do
     Saci::Stimulus.identifier_for("HelloController").should eq("hello")
     Saci::Stimulus.identifier_for("hello_controller").should eq("hello")

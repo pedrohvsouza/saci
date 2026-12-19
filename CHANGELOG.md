@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Registering a Stimulus controller again takes over its elements.**
+  `SaciStimulus.register` with an identifier already in use (such as an
+  app's own `island` controller, now that Saci ships one) disconnects the
+  elements bound to the previous class and connects them to the new one,
+  like Stimulus. Before, elements connected to the built-in `island`
+  controller kept waiting for `SaciIslands.register` and never mounted.
+  `unregister` also disconnects them.
 - **`Record.connection=` rejects a closed database** with an
   `ArgumentError` instead of crashing with "Invalid memory access" in the
   SQLite driver. `DB::Database#saci_closed?` reports whether `close`
