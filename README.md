@@ -1038,10 +1038,10 @@ Record.connected_to("analytics") { Event.count }
 - **CLI runners load the same app code.** Those runners (and the seed
   step of `db:setup` / `db:prepare`) require one list of load paths:
   every directory under `src/` that holds `.cr` files (`src/etl/`
-  included), with helper-like paths (those without an `application_*`
-  base class, such as `src/helpers`, `src/services` and `src/etl`) loaded
-  before the `application_*` base classes, which load before the rest of
-  their directory; the app's entry point (`src/<app>.cr`) is left out. To
+  included). `helpers`, `concerns` and `lib` directories load first (so a
+  base class can include their modules), then the `application_*` base
+  classes, then every other path in order; the app's entry point
+  (`src/<app>.cr`) is left out. To
   change it, list directories and `.cr` files, relative to the app root,
   in `config/application.yml`:
 

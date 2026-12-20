@@ -908,9 +908,10 @@ describe "saci runner" do
         requires.should_not contain("src/assets")
         requires.should_not contain("cli_load_paths")
         base = requires.index("../src/models/application_record").not_nil!
-        {"../src/helpers/**", "../src/services/**", "../src/etl/**", "../src/lib/**"}.each do |path|
+        {"../src/helpers/**", "../src/lib/**"}.each do |path|
           requires.index(path).not_nil!.should be < base
         end
+        requires.index("../src/etl/**").not_nil!.should be > base
         requires.index("../src/controllers/application_controller").not_nil!.should be < requires.index("../src/models/**").not_nil!
 
         File.write("db/seed.cr", "puts 1\n")
@@ -937,7 +938,7 @@ describe "saci runner" do
         File.write("config/application.yml", "load_paths:\n  - src/models\n  - src/etl/\n  - lib/geo/reader\n")
         Saci::CLI::Util.load_paths.should eq(["src/models", "src/etl", "lib/geo/reader.cr"])
         requires = Saci::CLI::Util.load_path_requires
-        requires.should eq(%(require "../src/etl/**"\nrequire "../lib/geo/reader"\nrequire "../src/models/application_record"\nrequire "../src/models/**"\n))
+        requires.should eq(%(require "../src/models/application_record"\nrequire "../src/models/**"\nrequire "../src/etl/**"\nrequire "../lib/geo/reader"\n))
 
         File.write("config/application.yml", "load_paths:\n  - src/**\n")
         paths = Saci::CLI::Util.load_paths
