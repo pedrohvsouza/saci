@@ -95,6 +95,24 @@ describe "saci new" do
 end
 
 describe "saci generate" do
+  it "generates the OTP table migration" do
+    with_tmp_app(name: "cli_otp") do |dir|
+      Dir.cd(dir) do
+        Saci::CLI::Generate.run(["otp"]).should eq(0)
+        migrations = Dir.glob("db/migrate/*_create_saci_otp_codes.cr")
+        migrations.size.should eq(1)
+        migration = File.read(migrations.first)
+        migration.should contain("class CreateSaciOtpCodes < Record::Migration")
+        migration.should contain("OTP.create_table(self)")
+        File.read("db/migrations.cr").should contain("CreateSaciOtpCodes")
+
+        Saci::CLI::Destroy.run(["otp"]).should eq(0)
+        Dir.glob("db/migrate/*_create_saci_otp_codes.cr").should be_empty
+        File.read("db/migrations.cr").should_not contain("CreateSaciOtpCodes")
+      end
+    end
+  end
+
   it "generates a model, migration and manifest entry" do
     with_tmp_app do |dir|
       Dir.cd(dir) do

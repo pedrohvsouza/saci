@@ -325,6 +325,7 @@ module Saci
         when "scaffold"               then scaffold(rest)
         when "admin"                  then admin(rest)
         when "authentication", "auth" then authentication(rest)
+        when "otp"                    then otp(rest)
         when "task"                   then task(rest)
         when "helper"                 then helper(rest)
         when "test"                   then model_test(rest)
@@ -343,7 +344,7 @@ module Saci
 
       GENERATOR_KINDS = [
         "model", "controller", "migration", "channel", "job", "mailer",
-        "scaffold", "admin", "authentication", "task", "helper", "test",
+        "scaffold", "admin", "authentication", "otp", "task", "helper", "test",
         "integration_test", "system_test", "resource", "scaffold_controller",
         "benchmark", "application_record",
       ]
@@ -2397,6 +2398,24 @@ module Saci
               resp = app.post("#{p}/login", headers: headers, body: "email=a%40b.c&password=nope")
               resp.status_code.should eq(422)
             end
+          end
+        end
+        CRYSTAL
+      end
+
+      def self.otp(args : Array(String)) : Nil
+        unless args.empty?
+          raise Error.new("Usage: saci generate otp (no NAME)")
+        end
+        ensure_app_layout!
+        create_migration_file("CreateSaciOtpCodes", otp_migration_source)
+      end
+
+      def self.otp_migration_source : String
+        <<-CRYSTAL
+        class CreateSaciOtpCodes < Saci::Record::Migration
+          def change
+            Saci::OTP.create_table(self)
           end
         end
         CRYSTAL

@@ -56,6 +56,9 @@ private def otp_defaults! : Nil
   Saci::OTP.ip_period = 1.hour
   Saci::OTP.verify_ip_limit = 50
   Saci::OTP.verify_ip_period = 1.hour
+  Saci::OTP.verify_phone_limit = 20
+  Saci::OTP.verify_phone_period = 1.hour
+  Saci::OTP.auto_create_table = true
   Saci::OTP.message = "Your verification code is %{code}"
   Saci::OTP.delivery_method = :test
   Saci::OTP.clear_deliveries!
@@ -210,6 +213,54 @@ describe Saci::OTP do
       code = last_otp_code.not_nil!
       Saci::OTP.verify("+5511200000000", code, ip: "10.1.1.1").status.should eq(Saci::OTP::VerifyStatus::Throttled)
       Saci::OTP.verify("+5511200000000", code, ip: "10.1.1.2").verified?.should be_true
+    end
+
+    it "limits verifications per phone across IPs and codes" do
+      Saci::OTP.resend_cooldown = 0.seconds
+      Saci::OTP.verify_ip_limit = 50
+      Saci::OTP.verify_phone_limit = 2
+      phone = "+5511900000000"
+      other = "+5511900000001"
+      Saci::OTP.send_code(phone).sent?.should be_true
+      first = last_otp_code(phone).not_nil!
+      wrong = first == "000000" ? "111111" : "000000"
+      Saci::OTP.verify(phone, wrong, ip: "10.2.0.1").status.should eq(Saci::OTP::VerifyStatus::Invalid)
+      Saci::OTP.send_code(phone).sent?.should be_true
+      second = last_otp_code(phone).not_nil!
+      Saci::OTP.verify(phone, wrong, ip: "10.2.0.2").status.should eq(Saci::OTP::VerifyStatus::Invalid)
+      throttled = Saci::OTP.verify(phone, second, ip: "10.2.0.3")
+      throttled.status.should eq(Saci::OTP::VerifyStatus::Throttled)
+      throttled.retry_after.not_nil!.should be > 0
+
+      Saci::OTP.send_code(other).sent?.should be_true
+      other_code = last_otp_code(other).not_nil!
+      Saci::OTP.verify(other, other_code, ip: "10.2.0.4").verified?.should be_true
+    end
+
+    it "resets the per-phone verification window after its period" do
+      Saci::OTP.verify_phone_limit = 1
+      Saci::OTP.verify_phone_period = 1.second
+      phone = "+5511910000000"
+      Saci::OTP.send_code(phone).sent?.should be_true
+      code = last_otp_code(phone).not_nil!
+      wrong = code == "000000" ? "111111" : "000000"
+      Saci::OTP.verify(phone, wrong, ip: "10.3.0.1").status.should eq(Saci::OTP::VerifyStatus::Invalid)
+      Saci::OTP.verify(phone, code, ip: "10.3.0.2").status.should eq(Saci::OTP::VerifyStatus::Throttled)
+      sleep 1.1.seconds
+      Saci::OTP.verify(phone, code, ip: "10.3.0.3").verified?.should be_true
+    end
+
+    it "requires the generated migration when auto_create_table is off" do
+      Saci::OTP.auto_create_table = false
+      error = expect_raises(Saci::OTP::MissingTableError) do
+        Saci::OTP.send_code("+5511920000000")
+      end
+      error.message.not_nil!.should contain("saci generate otp")
+      error.message.not_nil!.should contain("saci_otp_codes")
+
+      db = Saci::Record.connection.as(DB::Database)
+      Saci::Record::Migrator.migrate(db, [CreateOtpCodesSpec] of Saci::Record::Migration.class)
+      Saci::OTP.send_code("+5511920000000").sent?.should be_true
     end
 
     it "keeps purposes apart" do

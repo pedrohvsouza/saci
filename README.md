@@ -192,8 +192,8 @@ saci ci | app:update | secret | about | stats | notes | middleware | initializer
 ```
 
 Generators: `model`, `controller`, `migration`, `scaffold`,
-`scaffold_controller`, `resource`, `admin`, `authentication`, `channel`,
-`job`, `mailer`, `task`, `helper`, `test`, `integration_test`,
+`scaffold_controller`, `resource`, `admin`, `authentication`, `otp`,
+`channel`, `job`, `mailer`, `task`, `helper`, `test`, `integration_test`,
 `system_test`, `benchmark`, `application_record`.
 
 - Generators write the files, rebuild `db/migrations.cr` from
@@ -1766,13 +1766,17 @@ user.signed_id(purpose: "login", expires_in: 15.minutes)
   phone are stored (`saci_otp_codes`). Codes expire (`expires_in`), lock
   after `max_attempts`, work once and cannot be resent before
   `resend_cooldown`. Each send counts against `Throttle` per phone and per
-  IP (`phone_limit`, `ip_limit`), and each check per IP
-  (`verify_ip_limit`). Use `Throttle.store = :db` when several processes
-  send codes. Delivery adapters work like the mailer ones: `:log` (the
-  default), `:test` (`OTP.last_code(phone)`, `OTP::TestHelpers`),
-  `OTP::TwilioDelivery`, `OTP::WebhookDelivery`, or a subclass of
-  `OTP::HttpDeliveryMethod`. `OTP.create_table(self)` creates the table
-  from a migration, and `OTP.prune` deletes expired codes.
+  IP (`phone_limit`, `ip_limit`), and each check per IP and per phone
+  (`verify_ip_limit`, `verify_phone_limit`), across IPs and codes. Use
+  `Throttle.store = :db` when several processes send codes. Delivery
+  adapters work like the mailer ones: `:log` (the default), `:test`
+  (`OTP.last_code(phone)`, `OTP::TestHelpers`), `OTP::TwilioDelivery`,
+  `OTP::WebhookDelivery`, or a subclass of `OTP::HttpDeliveryMethod`.
+  `saci generate otp` writes a migration calling
+  `OTP.create_table(self)`, and `OTP.prune` deletes expired codes. The
+  table is created on first use unless `OTP.auto_create_table = false`;
+  then a missing table raises `OTP::MissingTableError` asking for the
+  migration.
 - **Secrets**: `SECRET_KEY_BASE` or encrypted credentials. Production
   refuses to boot without a secret.
 - **Keyed hashes**: `Crypto.hmac_hex(:national_id_index, value)` is an

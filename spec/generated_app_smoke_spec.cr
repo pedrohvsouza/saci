@@ -32,6 +32,7 @@ SMOKE_GENERATORS = [
   ["model", "Invoice", "number:string"],
   ["scaffold_controller", "Invoice", "number:string"],
   ["benchmark", "Search"],
+  ["otp"],
 ]
 
 # `authentication` puts every controller behind a login; the specs the

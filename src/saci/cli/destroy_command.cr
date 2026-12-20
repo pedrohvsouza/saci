@@ -38,7 +38,7 @@ module Saci
           end
         end
         kind = rest.shift? || raise Error.new("Usage: saci destroy KIND NAME\nKinds: #{Generate::GENERATOR_KINDS.join(", ")}, scaffold_controller")
-        raw = rest.shift? unless kind == "authentication" || kind == "application_record"
+        raw = rest.shift? unless kind == "authentication" || kind == "application_record" || kind == "otp"
         case kind.downcase
         when "model"
           destroy_model(name!(raw, kind))
@@ -60,6 +60,8 @@ module Saci
           destroy_scaffold_controller(name!(raw, kind))
         when "authentication", "auth"
           destroy_authentication(rest)
+        when "otp"
+          destroy_otp
         when "helper"
           destroy_helper(name!(raw, kind))
         when "task"
@@ -334,6 +336,10 @@ module Saci
       def self.destroy_benchmark(raw : String) : Nil
         base = Util.file_name(raw.gsub("#", "_").gsub("::", "_"))
         remove("benchmarks/#{base}_benchmark.cr", nil)
+      end
+
+      def self.destroy_otp : Nil
+        destroy_migrations("CreateSaciOtpCodes", "create_saci_otp_codes")
       end
 
       def self.destroy_application_record : Nil

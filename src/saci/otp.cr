@@ -38,16 +38,22 @@ module Saci
   # Every send counts against `Saci::Throttle` twice, per phone
   # (`phone_limit` per `phone_period`) and per IP (`ip_limit` per
   # `ip_period`), because each message costs money; verifications count
-  # per IP (`verify_ip_limit`). The counters live in `Throttle.store`, so
-  # use `Saci::Throttle.store = :db` (or Redis) when more than one process
-  # sends codes.
+  # per IP (`verify_ip_limit` per `verify_ip_period`) and per phone
+  # (`verify_phone_limit` per `verify_phone_period`), so rotating IPs or
+  # requesting new codes does not reset guesses. The counters live in
+  # `Throttle.store`, so use `Saci::Throttle.store = :db` (or Redis) when
+  # more than one process sends codes.
   #
   # The table lives in the primary database (or `OTP.database=`) and is
   # created on first use, or from a migration with
-  # `Saci::OTP.create_table(self)`. Run `Saci::OTP.prune` from a recurring
-  # job to delete expired rows.
+  # `Saci::OTP.create_table(self)` (generate one with `saci generate otp`).
+  # Set `OTP.auto_create_table = false` in production to forbid runtime DDL.
+  # Run `Saci::OTP.prune` from a recurring job to delete expired rows.
   module OTP
     TABLE = "saci_otp_codes"
+
+    class MissingTableError < Exception
+    end
 
     enum SendStatus
       Sent
@@ -100,6 +106,13 @@ module Saci
     class_property ip_period : Time::Span = 1.hour
     class_property verify_ip_limit : Int32 = 50
     class_property verify_ip_period : Time::Span = 1.hour
+    class_property verify_phone_limit : Int32 = 20
+    class_property verify_phone_period : Time::Span = 1.hour
+
+    # Create `saci_otp_codes` on first use. Set to `false` in production
+    # after applying the migration from `saci generate otp`; operations on
+    # a missing table then raise `OTP::MissingTableError`.
+    class_property auto_create_table : Bool = true
 
     # Message text; `%{code}`, `%{minutes}` and `%{purpose}` are replaced.
     class_property message : String = "Your verification code is %{code}"
@@ -179,6 +192,9 @@ module Saci
         if retry_after = Throttle.hit("otp:verify:ip", address, limit: verify_ip_limit, period: verify_ip_period)
           return VerifyResult.new(:throttled, retry_after: retry_after)
         end
+      end
+      if retry_after = Throttle.hit("otp:verify:phone", phone_key(phone), limit: verify_phone_limit, period: verify_phone_period)
+        return VerifyResult.new(:throttled, retry_after: retry_after)
       end
 
       row = load_row(db, ad, key)
@@ -290,7 +306,17 @@ module Saci
 
     private def self.ensure_schema_once(db) : Nil
       return if @@schema_mutex.synchronize { @@schema_ready.any?(&.same?(db)) }
-      ensure_schema!(db)
+      if auto_create_table
+        ensure_schema!(db)
+        return
+      end
+      unless Record.table_exists?(TABLE, db)
+        raise MissingTableError.new(
+          "Saci::OTP table #{TABLE} does not exist. Run `saci generate otp` and apply the migration, " \
+          "or set Saci::OTP.auto_create_table = true."
+        )
+      end
+      @@schema_mutex.synchronize { @@schema_ready << db unless @@schema_ready.any?(&.same?(db)) }
     end
 
     private def self.normalized_phone!(value : String) : String
