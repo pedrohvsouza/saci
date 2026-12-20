@@ -49,6 +49,15 @@ describe "CLI shard.lock version check" do
     end
   end
 
+  it "ignores the git build suffix in the locked version" do
+    with_version_app(shard_lock_yaml("#{Saci::VERSION}+git.commit.0123abcd")) do |dir|
+      Dir.cd(dir) do
+        Saci::CLI::Util.locked_saci_version.should eq(Saci::VERSION)
+        Saci::CLI::Util.version_warning.should be_nil
+      end
+    end
+  end
+
   it "stays quiet when the versions match" do
     with_version_app(shard_lock_yaml(Saci::VERSION)) do |dir|
       Dir.cd(dir) do
