@@ -46,14 +46,15 @@ module Saci
       getter identifier : String
       getter path : String?
 
-      def initialize(@identifier : String, @path : String? = nil)
+      def initialize(identifier : String, @path : String? = nil)
+        @identifier = Stimulus.normalize_identifier(identifier)
         raise ArgumentError.new("stimulus controller identifier cannot be empty") if @identifier.empty?
       end
 
       # Import-map specifier used by the loader when no explicit class was
       # registered. Defaults to `controllers/<identifier>_controller`.
       def module_path : String
-        @path || "controllers/#{@identifier}_controller"
+        @path || "controllers/#{@identifier.gsub("--", "/").gsub('-', '_')}_controller"
       end
     end
 
@@ -61,8 +62,10 @@ module Saci
       getter controllers : Array(ControllerEntry) = [] of ControllerEntry
 
       def controller(identifier : String, path : String? = nil) : ControllerEntry
-        @controllers.reject! { |entry| entry.identifier == identifier }
-        entry = ControllerEntry.new(identifier, path)
+        normalized = Stimulus.normalize_identifier(identifier)
+        raise ArgumentError.new("stimulus controller identifier cannot be empty") if normalized.empty?
+        @controllers.reject! { |entry| entry.identifier == normalized }
+        entry = ControllerEntry.new(normalized, path)
         @controllers << entry
         entry
       end
@@ -142,8 +145,9 @@ module Saci
     # source string; the CLI command decides where to write it.
     def self.controller_template(name : String, actions : Array(String) = ["greet"]) : String
       identifier = identifier_for(name)
+      file_path = identifier.gsub("--", "/").gsub('-', '_')
       String.build do |io|
-        io << "// app/javascript/controllers/#{identifier}_controller.js\n"
+        io << "// app/javascript/controllers/#{file_path}_controller.js\n"
         io << "// data-controller=\"#{identifier}\"\n"
         io << "// data-action=\"click->#{identifier}##{actions.first? || "greet"}\"\n"
         io << "export default class extends window.SaciStimulus.Controller {\n"
@@ -165,13 +169,19 @@ module Saci
       controller_template(name, actions)
     end
 
-    # "HelloController" / "hello_controller" / "hello" => "hello".
+    # "HelloController" / "hello_controller" / "hello" => "hello";
+    # subdirectories become `--` and underscores become `-`.
     def self.identifier_for(name : String) : String
       base = name.strip
       base = base.sub(/_controller$/, "").sub(/Controller$/, "")
-      base = base.gsub(/([a-z0-9])([A-Z])/) { |_, match| "#{match[1]}_#{match[2]}" }
-      base = base.gsub(/[^A-Za-z0-9]+/, "_")
-      base.downcase.gsub('_', '-').strip('-')
+      normalize_identifier(base)
+    end
+
+    def self.normalize_identifier(name : String) : String
+      name.strip.split(%r{/|--}).map do |part|
+        part = part.gsub(/([a-z0-9])([A-Z])/) { |_, match| "#{match[1]}_#{match[2]}" }
+        part.gsub(/[^A-Za-z0-9]+/, "_").downcase.gsub('_', '-').strip('-')
+      end.reject(&.empty?).join("--")
     end
 
     private def self.method_name(action : String) : String

@@ -1303,6 +1303,12 @@ controller helpers (`turbo_drive_tags`, `stimulus_tags`, `importmap_tags`,
 `pwa_tags`) add the request's nonce to their script tags; the
 `Views.*` forms take `nonce:`.
 
+Stimulus controller identifiers follow the Stimulus conventions:
+`spike_map_controller.js` is `spike-map`, and subdirectories become `--`
+(`admin/spike_map_controller.js` is `admin--spike-map`). The loader treats
+`-` and `_` as equivalent when matching the manifest, registered classes
+and `data-controller` values.
+
 ### Vite and islands
 
 `saci new myapp --frontend=solid` adds a `frontend/` package (Vite,

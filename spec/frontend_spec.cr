@@ -254,16 +254,48 @@ describe "Saci::Stimulus" do
     js.should contain("function disconnectEverywhere(identifier)")
   end
 
+  it "normalizes manifest identifiers, module paths and nested controllers" do
+    Saci::Stimulus.reset!
+    manifest = Saci::Stimulus.draw do |map|
+      map.controller "spike_map", path: "controllers/spike_map_controller"
+      map.controller "admin/NestedWidget"
+    end
+
+    manifest.stimulus_controllers.map(&.identifier).should eq(["spike-map", "admin--nested-widget"])
+    manifest.to_h["spike-map"].should eq("controllers/spike_map_controller")
+    manifest.to_h["admin--nested-widget"].should eq("controllers/admin/nested_widget_controller")
+    tags = Saci::Stimulus.stimulus_tags(manifest)
+    tags.should contain(%({"spike-map":"controllers/spike_map_controller","admin--nested-widget":"controllers/admin/nested_widget_controller"}))
+    tags.should contain(%(<meta name="stimulus-controllers" content="spike-map admin--nested-widget">))
+
+    Saci::Stimulus.controller("spike_map", path: "controllers/other_controller")
+    manifest.to_h.size.should eq(2)
+    manifest.to_h["spike-map"].should eq("controllers/other_controller")
+  end
+
+  it "normalizes identifiers in the loader" do
+    js = Saci::Stimulus::JS
+    js.should contain("function normalizeIdentifier(name)")
+    js.should contain("normalizeModules(manifestFromDocument())")
+    js.should contain("normalizeIdentifier(parsed.identifier) !== identifier")
+    js.should contain("map.get(normalizeIdentifier(identifier))")
+  end
+
   it "generates controller templates and normalizes identifiers" do
     Saci::Stimulus.identifier_for("HelloController").should eq("hello")
     Saci::Stimulus.identifier_for("hello_controller").should eq("hello")
-    Saci::Stimulus.identifier_for("nested/MyWidget").should eq("nested-my-widget")
+    Saci::Stimulus.identifier_for("spike_map_controller").should eq("spike-map")
+    Saci::Stimulus.identifier_for("nested/MyWidget").should eq("nested--my-widget")
 
     source = Saci::Stimulus.stimulus_controller("HelloController", ["greet"])
+    source.should contain(%(// app/javascript/controllers/hello_controller.js))
     source.should contain(%(export default class extends window.SaciStimulus.Controller))
     source.should contain(%(data-controller="hello"))
     source.should contain(%(data-action="click->hello#greet"))
     source.should contain("greet(event)")
+    nested = Saci::Stimulus.stimulus_controller("admin/spike_map")
+    nested.should contain(%(// app/javascript/controllers/admin/spike_map_controller.js))
+    nested.should contain(%(data-controller="admin--spike-map"))
     Saci::CLI::Generate.stimulus_controller("hello").should eq(Saci::Stimulus.controller_template("hello"))
   end
 end

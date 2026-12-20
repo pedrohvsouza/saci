@@ -42,19 +42,37 @@
     }
   }
 
-  var modules = Object.assign({}, manifestFromDocument(), window.__SACI_STIMULUS_MODULES__ || {});
-  var registry = new Map();
-  var instances = new WeakMap();       // Element -> Map(identifier -> instance)
-  var loading = new Map();             // identifier -> Promise
-  var started = false;
-  var observer = null;
-
   function keyFor(name) {
     return String(name)
       .replace(/([a-z0-9])([A-Z])/g, "$1-$2")
       .replace(/_/g, "-")
       .toLowerCase();
   }
+
+  function normalizeIdentifier(name) {
+    return keyFor(name);
+  }
+
+  function normalizeModules(raw) {
+    var normalized = {};
+    Object.keys(raw || {}).forEach(function (identifier) {
+      var specifier = raw[identifier];
+      normalized[identifier] = specifier;
+      normalized[normalizeIdentifier(identifier)] = specifier;
+    });
+    return normalized;
+  }
+
+  var modules = Object.assign(
+    {},
+    normalizeModules(manifestFromDocument()),
+    normalizeModules(window.__SACI_STIMULUS_MODULES__ || {})
+  );
+  var registry = new Map();
+  var instances = new WeakMap();       // Element -> Map(identifier -> instance)
+  var loading = new Map();             // identifier -> Promise
+  var started = false;
+  var observer = null;
 
   class Targets {
     constructor(controller) {
@@ -182,7 +200,7 @@
       var tokens = (node.getAttribute("data-action") || "").split(/\s+/);
       tokens.forEach(function (token) {
         var parsed = parseAction(token);
-        if (!parsed || parsed.identifier !== identifier) return;
+        if (!parsed || normalizeIdentifier(parsed.identifier) !== identifier) return;
 
         var listener = function (event) {
           if (parsed.options.indexOf("self") !== -1 && event.target !== node) return;
@@ -253,6 +271,7 @@
   // Elements bound to an identifier that was registered again (or
   // removed) drop their old instance, so a newer class takes over.
   function disconnectEverywhere(identifier) {
+    identifier = normalizeIdentifier(identifier);
     document.querySelectorAll("[data-controller]").forEach(function (element) {
       var map = instances.get(element);
       if (map && map.has(identifier)) disconnectIdentifier(element, identifier);
@@ -278,6 +297,8 @@
   }
 
   function connectIdentifier(element, identifier) {
+    identifier = normalizeIdentifier(identifier);
+    if (!identifier) return;
     var map = instances.get(element);
     if (map && map.has(identifier)) return;
 
@@ -357,6 +378,7 @@
   var api = {
     Controller: Controller,
     register: function (identifier, ControllerClass) {
+      identifier = normalizeIdentifier(identifier);
       var previous = registry.get(identifier);
       registry.set(identifier, ControllerClass);
       if (previous && previous !== ControllerClass) disconnectEverywhere(identifier);
@@ -364,13 +386,14 @@
       return ControllerClass;
     },
     unregister: function (identifier) {
+      identifier = normalizeIdentifier(identifier);
       registry.delete(identifier);
       disconnectEverywhere(identifier);
       return api;
     },
     getControllerForElementAndIdentifier: function (element, identifier) {
       var map = instances.get(element);
-      return map ? map.get(identifier) : undefined;
+      return map ? map.get(normalizeIdentifier(identifier)) : undefined;
     },
     start: start,
     stop: stop,
