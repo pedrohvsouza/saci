@@ -289,47 +289,45 @@ module Saci
         end
       end
 
-      if body = request.body
+      raw = request.raw_body
+      unless raw.empty?
         content_type = request.headers["Content-Type"]? || ""
-        raw = body.gets_to_end
-        unless raw.empty?
-          if content_type.includes?("application/json")
-            begin
-              parsed = JSON.parse(raw)
-              if overlay = parsed.as_h?
-                deep_merge!(data, overlay)
-              end
-            rescue JSON::ParseException
-              # Invalid JSON -> ignore body, like Rails would 400 later.
-              # Keep query/path params only.
+        if content_type.includes?("application/json")
+          begin
+            parsed = JSON.parse(raw)
+            if overlay = parsed.as_h?
+              deep_merge!(data, overlay)
             end
-          elsif content_type.includes?("multipart/form-data")
-            if m = raw_content_boundary(content_type)
-              HTTP::FormData.parse(IO::Memory.new(raw), m) do |part|
-                fname = part.name
-                next if fname.nil? || fname.empty?
-                if fn = part.filename
-                  files[fname] = UploadedFile.new(
-                    fname, fn, part.body.gets_to_end,
-                    part.headers["Content-Type"]? || "application/octet-stream",
-                    part.headers
-                  )
-                  assign_nested(data, fname, fn)
-                else
-                  assign_nested(data, fname, part.body.gets_to_end)
-                end
+          rescue JSON::ParseException
+            # Invalid JSON -> ignore body, like Rails would 400 later.
+            # Keep query/path params only.
+          end
+        elsif content_type.includes?("multipart/form-data")
+          if m = raw_content_boundary(content_type)
+            HTTP::FormData.parse(IO::Memory.new(raw), m) do |part|
+              fname = part.name
+              next if fname.nil? || fname.empty?
+              if fn = part.filename
+                files[fname] = UploadedFile.new(
+                  fname, fn, part.body.gets_to_end,
+                  part.headers["Content-Type"]? || "application/octet-stream",
+                  part.headers
+                )
+                assign_nested(data, fname, fn)
+              else
+                assign_nested(data, fname, part.body.gets_to_end)
               end
             end
-          elsif content_type.includes?("application/x-www-form-urlencoded") || form_like?(content_type, raw)
-            # Form bodies, plus typeless bodies that look like forms
-            # (spec clients often omit the header).
-            begin
-              URI::Params.parse(raw).each do |key, value|
-                assign_nested(data, key, value)
-              end
-            rescue
-              # Not urlencoded (e.g. raw text) -> ignore body.
+          end
+        elsif content_type.includes?("application/x-www-form-urlencoded") || form_like?(content_type, raw)
+          # Form bodies, plus typeless bodies that look like forms
+          # (spec clients often omit the header).
+          begin
+            URI::Params.parse(raw).each do |key, value|
+              assign_nested(data, key, value)
             end
+          rescue
+            # Not urlencoded (e.g. raw text) -> ignore body.
           end
         end
       end

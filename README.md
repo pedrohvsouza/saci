@@ -454,6 +454,12 @@ end
   tree: `params.require(:post).permit(:title, tags: [] of String)`,
   `params.expect(...)`, `params.dig`, `params.array`, `params.file`.
   `wrap_parameters` nests JSON bodies under a root key.
+- Raw body and webhooks: `request.raw_body` / `raw_body` returns the exact
+  request body bytes buffered once before params parsing (within
+  `config.max_request_body`). `verify_hmac_signature(header:, secret:,
+  prefix: "sha256=", algorithm:)` checks a GitHub-style signature in
+  constant time; `header:` can be a header name or its value, and
+  `algorithm:` accepts an `OpenSSL::Algorithm`, symbol or name.
 - HTTP auth: `authenticate_or_request_with_http_basic`,
   `authenticate_with_http_token`, `http_basic_authenticate_with`.
 - Also available: `rate_limit to: 10, within: 1.minute`,

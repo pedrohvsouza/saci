@@ -1,5 +1,7 @@
 require "http/server"
 require "uri"
+require "crypto/subtle"
+require "openssl/hmac"
 
 # Rails-style request host helpers (`request.host`, `request.domain`,
 # `request.subdomain`, `request.port`, `request.host_with_port`,
@@ -11,6 +13,59 @@ require "uri"
 # so `domain`/`subdomain` use the Rails `tld_length:` approximation
 # (`example.co.uk` needs `tld_length: 2`).
 class HTTP::Request
+  @saci_raw_body : String?
+
+  def raw_body : String
+    if raw = @saci_raw_body
+      return raw
+    end
+    raw = if body = self.body
+            body.gets_to_end
+          else
+            ""
+          end
+    @saci_raw_body = raw
+    raw
+  end
+
+  def verify_hmac_signature(
+    *,
+    header : String?,
+    secret : String,
+    prefix : String = "sha256=",
+    algorithm : OpenSSL::Algorithm | Symbol | String = OpenSSL::Algorithm::SHA256,
+  ) : Bool
+    given = header
+    return false if given.nil? || given.empty?
+    signature = if headers.has_key?(given)
+                  headers[given]
+                elsif given.starts_with?(prefix)
+                  given
+                else
+                  return false
+                end
+    digest = OpenSSL::HMAC.hexdigest(normalize_hmac_algorithm(algorithm), secret, raw_body)
+    ::Crypto::Subtle.constant_time_compare(prefix + digest, signature)
+  end
+
+  private def normalize_hmac_algorithm(algorithm : OpenSSL::Algorithm) : OpenSSL::Algorithm
+    algorithm
+  end
+
+  private def normalize_hmac_algorithm(algorithm : Symbol | String) : OpenSSL::Algorithm
+    case algorithm.to_s.downcase.gsub(/[-_]/, "")
+    when "md4"       then OpenSSL::Algorithm::MD4
+    when "md5"       then OpenSSL::Algorithm::MD5
+    when "ripemd160" then OpenSSL::Algorithm::RIPEMD160
+    when "sha1"      then OpenSSL::Algorithm::SHA1
+    when "sha224"    then OpenSSL::Algorithm::SHA224
+    when "sha256"    then OpenSSL::Algorithm::SHA256
+    when "sha384"    then OpenSSL::Algorithm::SHA384
+    when "sha512"    then OpenSSL::Algorithm::SHA512
+    else                  raise ArgumentError.new("unsupported HMAC algorithm: #{algorithm}")
+    end
+  end
+
   # Authority without a port (`Host` header, else the request URI).
   def host : String
     raw = saci_host_header
