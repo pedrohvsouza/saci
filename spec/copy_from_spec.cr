@@ -43,6 +43,29 @@ private def copy_csv(rows : Int32) : IO::Memory
   io
 end
 
+{% if env("PG_URL") %}
+  private def with_copy_pg_tables(&)
+    Saci::Record.establish_connection("copy_pg", ENV["PG_URL"])
+    begin
+      Saci::Record.connected_to("copy_pg") do
+        conn = Saci::Record.connection
+        Saci::Record.exec_compat(conn, "DROP TABLE IF EXISTS copy_schools")
+        Saci::Record.exec_compat(conn, "DROP TABLE IF EXISTS copy_notes")
+        Saci::Record.exec_compat(conn, "CREATE TABLE copy_schools (id BIGSERIAL PRIMARY KEY, code TEXT, name TEXT, capacity INTEGER, area DOUBLE PRECISION, budget NUMERIC(12,2), public BOOLEAN, opened_at TIMESTAMP, tags TEXT[], status INTEGER, created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL)")
+        Saci::Record.exec_compat(conn, "CREATE TABLE copy_notes (id BIGSERIAL PRIMARY KEY, body TEXT, data BYTEA, n INTEGER CHECK (n < 100000))")
+        begin
+          yield conn
+        ensure
+          Saci::Record.exec_compat(conn, "DROP TABLE IF EXISTS copy_notes")
+          Saci::Record.exec_compat(conn, "DROP TABLE IF EXISTS copy_schools")
+        end
+      end
+    ensure
+      Saci::Record.remove_connection("copy_pg")
+    end
+  end
+{% end %}
+
 describe "Saci::Record.copy_from" do
   previous_primary = nil.as(DB::Database?)
 
@@ -184,89 +207,69 @@ describe "Saci::Record.copy_from" do
   {% if env("PG_URL") %}
     describe "on PostgreSQL (COPY FROM STDIN)" do
       it "streams CSV, text and rows through COPY with type round-trips" do
-        Saci::Record.establish_connection("copy_pg", ENV["PG_URL"])
-        begin
-          Saci::Record.connected_to("copy_pg") do
-            conn = Saci::Record.connection
-            Saci::Record.exec_compat(conn, "DROP TABLE IF EXISTS copy_schools")
-            Saci::Record.exec_compat(conn, "DROP TABLE IF EXISTS copy_notes")
-            Saci::Record.exec_compat(conn, "CREATE TABLE copy_schools (id BIGSERIAL PRIMARY KEY, code TEXT, name TEXT, capacity INTEGER, area DOUBLE PRECISION, budget NUMERIC(12,2), public BOOLEAN, opened_at TIMESTAMP, tags TEXT[], status INTEGER, created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL)")
-            Saci::Record.exec_compat(conn, "CREATE TABLE copy_notes (id BIGSERIAL PRIMARY KEY, body TEXT, data BYTEA, n INTEGER CHECK (n < 100000))")
-
-            seen = [] of String
-            sub = Saci::Notifications.subscribe("sql.saci") { |e| seen << e["sql"].to_s }
-            begin
-              Saci::Record.copy_from("copy_notes", %w[body], IO::Memory.new("body\nhello\n\"a,b\"\n\n\"\"\n"), header: true).should eq(4)
-            ensure
-              Saci::Notifications.unsubscribe(sub)
-            end
-            seen.should eq([%(COPY "copy_notes" ("body") FROM STDIN WITH (FORMAT csv, HEADER true))])
-            Saci::Record.select_values("SELECT body FROM copy_notes ORDER BY id").should eq(["hello", "a,b", nil, ""] of Saci::Record::Value)
-
-            Saci::Record.exec_compat(conn, "TRUNCATE copy_notes")
-            Saci::Record.copy_from("copy_notes", %w[body n], IO::Memory.new("x\\ty|1\n\\N|2\n"), format: :text, delimiter: '|').should eq(2)
-            Saci::Record.select_rows("SELECT body, n FROM copy_notes ORDER BY id").should eq([["x\ty", 1] of Saci::Record::Value, [nil, 2] of Saci::Record::Value])
-
-            Saci::Record.exec_compat(conn, "TRUNCATE copy_notes")
-            Saci::Record.copy_from("copy_notes", %w[body data n], [{"q\"uote", Bytes[0, 255, 10], 7}, {nil, nil, nil}]).should eq(2)
-            Saci::Record.select_rows("SELECT body, data, n FROM copy_notes ORDER BY id").should eq([["q\"uote", Bytes[0, 255, 10], 7] of Saci::Record::Value, [nil, nil, nil] of Saci::Record::Value])
-
-            CopySchool.copy_from([
-              {code: "1", name: "Central", capacity: "300", area: "2.5", budget: "1234.56", public: "t", opened_at: "2024-05-01 10:30:00.123456", tags: %w[a b,c "d"], status: "open"},
-              {code: "2", name: nil, capacity: 5, area: 1.0 / 3, budget: BigDecimal.new("0.10"), public: false, opened_at: Time.utc(2020, 1, 1), tags: [] of String, status: 0},
-            ]).should eq(2)
-            central, other = CopySchool.order(:code).to_a
-            central.capacity.should eq(300)
-            central.budget.should eq(BigDecimal.new("1234.56"))
-            central.public.should be_true
-            central.opened_at.should eq(Time.utc(2024, 5, 1, 10, 30, 0, nanosecond: 123_456_000))
-            central.tags.should eq(["a", "b,c", "\"d\""])
-            central.open?.should be_true
-            other.name.should be_nil
-            other.area.should eq(1.0 / 3)
-            other.opened_at.should eq(Time.utc(2020, 1, 1))
-            other.tags.should eq([] of String)
+        with_copy_pg_tables do |conn|
+          seen = [] of String
+          sub = Saci::Notifications.subscribe("sql.saci") { |e| seen << e["sql"].to_s }
+          begin
+            Saci::Record.copy_from("copy_notes", %w[body], IO::Memory.new("body\nhello\n\"a,b\"\n\n\"\"\n"), header: true).should eq(4)
+          ensure
+            Saci::Notifications.unsubscribe(sub)
           end
-        ensure
-          Saci::Record.remove_connection("copy_pg")
+          seen.should eq([%(COPY "copy_notes" ("body") FROM STDIN WITH (FORMAT csv, HEADER true))])
+          Saci::Record.select_values("SELECT body FROM copy_notes ORDER BY id").should eq(["hello", "a,b", nil, ""] of Saci::Record::Value)
+
+          Saci::Record.exec_compat(conn, "TRUNCATE copy_notes")
+          Saci::Record.copy_from("copy_notes", %w[body n], IO::Memory.new("x\\ty|1\n\\N|2\n"), format: :text, delimiter: '|').should eq(2)
+          Saci::Record.select_rows("SELECT body, n FROM copy_notes ORDER BY id").should eq([["x\ty", 1] of Saci::Record::Value, [nil, 2] of Saci::Record::Value])
+
+          Saci::Record.exec_compat(conn, "TRUNCATE copy_notes")
+          Saci::Record.copy_from("copy_notes", %w[body data n], [{"q\"uote", Bytes[0, 255, 10], 7}, {nil, nil, nil}]).should eq(2)
+          Saci::Record.select_rows("SELECT body, data, n FROM copy_notes ORDER BY id").should eq([["q\"uote", Bytes[0, 255, 10], 7] of Saci::Record::Value, [nil, nil, nil] of Saci::Record::Value])
+
+          CopySchool.copy_from([
+            {code: "1", name: "Central", capacity: "300", area: "2.5", budget: "1234.56", public: "t", opened_at: "2024-05-01 10:30:00.123456", tags: %w[a b,c "d"], status: "open"},
+            {code: "2", name: nil, capacity: 5, area: 1.0 / 3, budget: BigDecimal.new("0.10"), public: false, opened_at: Time.utc(2020, 1, 1), tags: [] of String, status: 0},
+          ]).should eq(2)
+          central, other = CopySchool.order(:code).to_a
+          central.capacity.should eq(300)
+          central.budget.should eq(BigDecimal.new("1234.56"))
+          central.public.should be_true
+          central.opened_at.should eq(Time.utc(2024, 5, 1, 10, 30, 0, nanosecond: 123_456_000))
+          central.tags.should eq(["a", "b,c", "\"d\""])
+          central.open?.should be_true
+          other.name.should be_nil
+          other.area.should eq(1.0 / 3)
+          other.opened_at.should eq(Time.utc(2020, 1, 1))
+          other.tags.should eq([] of String)
         end
       end
 
       it "loads tens of thousands of rows and stays usable after errors" do
-        Saci::Record.establish_connection("copy_pg", ENV["PG_URL"])
-        begin
-          Saci::Record.connected_to("copy_pg") do
-            conn = Saci::Record.connection
-            Saci::Record.exec_compat(conn, "TRUNCATE copy_schools")
-            CopySchool.copy_from(copy_csv(50_000), header: true).should eq(50_000)
-            Saci::Record.select_value("SELECT count(*) FROM copy_schools WHERE created_at IS NOT NULL").should eq(50_000)
-            CopySchool.find_by!(code: "49999").name.should eq("School, #49999")
+        with_copy_pg_tables do |conn|
+          CopySchool.copy_from(copy_csv(50_000), header: true).should eq(50_000)
+          Saci::Record.select_value("SELECT count(*) FROM copy_schools WHERE created_at IS NOT NULL").should eq(50_000)
+          CopySchool.find_by!(code: "49999").name.should eq("School, #49999")
 
-            Saci::Record.exec_compat(conn, "TRUNCATE copy_notes")
-            Saci::Record.copy_from("copy_notes", %w[n], (1..60_000).each.map { |i| {i} }).should eq(60_000)
-            Saci::Record.select_value("SELECT sum(n) FROM copy_notes").to_s.should eq((60_000_i64 * 60_001 // 2).to_s)
+          Saci::Record.exec_compat(conn, "TRUNCATE copy_notes")
+          Saci::Record.copy_from("copy_notes", %w[n], (1..60_000).each.map { |i| {i} }).should eq(60_000)
+          Saci::Record.select_value("SELECT sum(n) FROM copy_notes").to_s.should eq((60_000_i64 * 60_001 // 2).to_s)
 
-            Saci::Record.exec_compat(conn, "TRUNCATE copy_notes")
-            expect_raises(Exception, /copy_notes_n_check/) do
-              Saci::Record.copy_from("copy_notes", %w[n], (99_990..100_010).map { |i| [i] })
-            end
-            expect_raises(Exception, /boom/) do
-              Saci::Record.copy_from("copy_notes", %w[n], (1..10).each.map { |i| i == 5 ? raise("boom") : {i} })
-            end
-            Saci::Record.select_value("SELECT count(*) FROM copy_notes").should eq(0)
-            Saci::Record.select_value("SELECT 1").should eq(1)
-
-            Saci::Record.transaction do
-              Saci::Record.copy_from("copy_notes", %w[n], [{1}, {2}])
-              Saci::Record.select_value("SELECT count(*) FROM copy_notes").should eq(2)
-              raise DB::Rollback.new
-            end
-            Saci::Record.select_value("SELECT count(*) FROM copy_notes").should eq(0)
-            Saci::Record.exec_compat(conn, "DROP TABLE copy_notes")
-            Saci::Record.exec_compat(conn, "DROP TABLE copy_schools")
+          Saci::Record.exec_compat(conn, "TRUNCATE copy_notes")
+          expect_raises(Exception, /copy_notes_n_check/) do
+            Saci::Record.copy_from("copy_notes", %w[n], (99_990..100_010).map { |i| [i] })
           end
-        ensure
-          Saci::Record.remove_connection("copy_pg")
+          expect_raises(Exception, /boom/) do
+            Saci::Record.copy_from("copy_notes", %w[n], (1..10).each.map { |i| i == 5 ? raise("boom") : {i} })
+          end
+          Saci::Record.select_value("SELECT count(*) FROM copy_notes").should eq(0)
+          Saci::Record.select_value("SELECT 1").should eq(1)
+
+          Saci::Record.transaction do
+            Saci::Record.copy_from("copy_notes", %w[n], [{1}, {2}])
+            Saci::Record.select_value("SELECT count(*) FROM copy_notes").should eq(2)
+            raise DB::Rollback.new
+          end
+          Saci::Record.select_value("SELECT count(*) FROM copy_notes").should eq(0)
         end
       end
     end
