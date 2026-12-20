@@ -9,6 +9,7 @@ require "./server_urls"
 # runs outside the router and would otherwise only see a 500 status.
 class HTTP::Server::Context
   property saci_exception : Exception?
+  property saci_error_response : Bool = false
   property saci_config : Saci::Configuration?
 end
 

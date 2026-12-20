@@ -3,14 +3,15 @@ require "../exceptions"
 module Saci
   module Middleware
     # Applies `config.exceptions_app` (and, in production, the built-in error
-    # pages) to 400/404/422/500 responses produced downstream.
+    # pages) to 400/404/422/500 responses produced by an exception or router
+    # error.
     #
     # The router handles its own exceptions and writes a response, so a plain
     # rescue wrapper would never see an unhandled error. Buffering the body
-    # lets the middleware replace only those statuses while leaving successful
-    # and streaming responses untouched. It is disabled in development unless
-    # an explicit `exceptions_app` is configured, preserving the detailed
-    # router error page.
+    # lets the middleware replace only those statuses while leaving successful,
+    # streaming and controller-rendered error responses untouched. It is
+    # disabled in development unless an explicit `exceptions_app` is
+    # configured, preserving the detailed router error page.
     class ShowExceptions
       include HTTP::Handler
       include Conditional
@@ -53,30 +54,38 @@ module Saci
 
         if exception = downstream_exception
           response.status_code = 500
+          context.saci_exception = exception
           clear_error_headers(response)
           begin
             app.call(context, 500, exception)
           rescue
             Saci::Exceptions.render_default(context, 500)
+          ensure
+            context.saci_exception = nil
+            context.saci_error_response = false
           end
           return
         end
 
         status = response.status_code
-        unless STATUSES.includes?(status)
+        exception = context.saci_exception
+        framework_error = context.saci_error_response
+        unless STATUSES.includes?(status) && (exception || framework_error)
           buffer.rewind
           IO.copy(buffer, original_output)
+          context.saci_exception = nil
+          context.saci_error_response = false
           return
         end
 
         clear_error_headers(response)
-        exception = context.saci_exception
         begin
           app.call(context, status, exception)
         rescue
           Saci::Exceptions.render_default(context, status)
         ensure
           context.saci_exception = nil
+          context.saci_error_response = false
         end
       end
 

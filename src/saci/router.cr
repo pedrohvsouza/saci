@@ -993,6 +993,7 @@ module Saci
           end
         end
       rescue ex : ActionNotFound
+        ctx.saci_exception = ex
         ctx.response.status_code = 500
         ctx.response.content_type = "application/json"
         ctx.response.print({error: ex.message}.to_json)
@@ -1005,6 +1006,7 @@ module Saci
       # safe even after the action rendered).
       ctrl.persist_session!
       unless ctrl.performed?
+        ctx.saci_error_response = true
         ctx.response.status_code = 500
         ctx.response.content_type = "application/json"
         ctx.response.print({error: "No response from action #{controller}##{action} (missing render/redirect?)"}.to_json)
@@ -1352,6 +1354,7 @@ module Saci
     # the app's `public/404.html` (or a built-in page); everyone else keeps
     # the JSON body. `r.fallback Controller, :action` takes over entirely.
     private def render_not_found(context : HTTP::Server::Context, method : String, path : String) : Nil
+      context.saci_error_response = true
       response = context.response
       response.status_code = 404
       if Middleware.accepts_html?(context.request)
@@ -1378,20 +1381,24 @@ module Saci
       end
       case ex
       when ParameterMissing
+        context.saci_exception = ex
         context.response.status_code = 400
         context.response.content_type = "application/json"
         context.response.print({error: ex.message}.to_json)
       when InvalidAuthenticityToken
+        context.saci_exception = ex
         context.response.status_code = 422
         context.response.content_type = "application/json"
         context.response.print({error: ex.message}.to_json)
       when Controller::UnknownFormat
+        context.saci_exception = ex
         context.response.status_code = 406
         context.response.content_type = "application/json"
         context.response.print({error: ex.message}.to_json)
       when RoutingError
         # Rails renders `ActionController::RoutingError` (and the common
         # `not_found!` helper built on it) as 404, not 500.
+        context.saci_exception = ex
         context.response.status_code = 404
         context.response.content_type = "application/json"
         context.response.print({error: "Not Found"}.to_json)
@@ -1407,6 +1414,7 @@ module Saci
     # Status from `rescue_responses`. Server errors (5xx) keep the
     # exception message out of the body, like `render_server_error`.
     private def render_rescue_response(context : HTTP::Server::Context, status : Int32, ex : Exception) : Nil
+      context.saci_exception = ex
       Saci.logger.error(exception: ex) { "#{ex.class} rendered as #{status}" } if status >= 500
       response = context.response
       response.status_code = status

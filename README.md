@@ -1782,6 +1782,8 @@ user.signed_id(purpose: "login", expires_in: 15.minutes)
   generated 404, 422 and 500 pages) when it exists. Unknown routes answer
   browsers with that page and API clients with a JSON body; in production
   the exceptions app answers non-HTML clients with plain text instead.
+  Production error pages only replace responses produced by an exception or
+  router error; a controller's rendered 400/404/422 response keeps its body.
 - **HTTP basic auth**: `http_basic_authenticate_with credentials: "admin"`
   reads `admin.name` (or `admin.user`) and `admin.password` from encrypted
   credentials, and nil or empty values deny every request instead of
