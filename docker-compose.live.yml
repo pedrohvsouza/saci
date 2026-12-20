@@ -15,6 +15,7 @@ services:
       - /var/lib/postgresql/data
   saci-mysql:
     image: mysql:8
+    command: --mysql-native-password=ON
     environment:
       MYSQL_USER: saci
       MYSQL_PASSWORD: saci
