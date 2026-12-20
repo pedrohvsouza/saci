@@ -5,6 +5,7 @@ require "json"
 require "uri"
 
 require "./saci/version"
+require "./saci/dotenv"
 require "./saci/unit_of_work"
 require "./saci/backtrace_cleaner"
 require "./saci/gc_tuner"
@@ -85,3 +86,5 @@ end
 {% unless flag?(:saci_namespaced) %}
   include Saci
 {% end %}
+
+Saci::Dotenv.load!

@@ -441,6 +441,10 @@ module Saci
         interpolated (there is no runtime ERB). Delete any file and Saci falls
         back to its env-var defaults.
 
+        In development and test, `.env` and `.env.<APP_ENV>` in the app root
+        are loaded before config files, in both the CLI and app boot. Real
+        environment variables always win and production ignores `.env` files.
+
         ## Operations and deployment
 
         - **Graceful shutdown.** `src/#{name}.cr` calls
@@ -1031,12 +1035,12 @@ module Saci
         driver = db_driver_require(ndb)
         <<-CRYSTAL
         require "spec"
+        # Select the test environment before .env.test and the env files load:
+        # each one guards on `Saci.env`, and test settings (quiet logs, no
+        # request lines, bcrypt cost) must win under `crystal spec`.
+        ENV["APP_ENV"] = "test"
         #{driver}require "saci"
         #{geo_require(geo)}require "file_utils"
-        # Select the test environment before the env files load: each one
-        # guards on `Saci.env`, and test settings (quiet logs, no request
-        # lines, bcrypt cost) must win under `crystal spec`.
-        ENV["APP_ENV"] = "test"
         # Migrations run while this file loads, before the spec runner's
         # before_suite hook: send those logs to log/test.log too.
         Saci.setup_spec_logging(default_level: :warn) unless ENV["SACI_LOG_SETUP"]? == "0"

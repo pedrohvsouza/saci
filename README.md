@@ -2158,6 +2158,16 @@ fiber, and shared registries are mutex-guarded.
   `test`, `production`, `staging`). `Saci.env`, `Saci.production?` and
   `Saci.staging?` are available. Production and staging refuse to boot
   without a secret and never show detailed errors.
+- In development and test, `.env` and `.env.<APP_ENV>` are loaded from
+  the app root before any config file is read, both in the CLI and when
+  the app boots (`require "saci"`), so commands such as `saci serve`,
+  `saci runner` and `db:*` see the values. Real environment variables
+  always win; `.env.<APP_ENV>` overrides `.env` for keys that are not
+  already set. The files accept `KEY=value`, `export KEY=value`, single
+  and double quotes (double quotes support `\n`, `\r`, `\t`, `\"` and
+  `\\`), `#` comments and blank lines. Production and staging ignore
+  `.env` files. `Saci::Dotenv.parse` and `Saci::Dotenv.load!` are
+  available for custom loading.
 - `config/credentials.yml.enc` plus `config/master.key` (or
   `RAILS_MASTER_KEY`). Read values with
   `Credentials.dig("aws.access_key")` and edit them with

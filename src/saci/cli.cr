@@ -48,6 +48,8 @@ module Saci
     def self.run(argv : Array(String)) : Int32
       args = argv.dup
       cmd = args.shift?
+      env = cmd == "test" || cmd == "t" || cmd == "db:test:prepare" ? "test" : ENV.fetch("APP_ENV", "development")
+      Saci::Dotenv.load!(env: env)
       case cmd
       when nil, "-h", "--help", "help"
         puts help_text(args.first?)
