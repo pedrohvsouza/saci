@@ -191,3 +191,43 @@ already carries `Content-Encoding`.
 `render_geojson` takes a `FeatureCollection`, `Feature` or `Geometry`, or
 any enumerable of records (a `Query`, an array), and answers
 `application/geo+json` (`status:` as in `render`).
+
+## Map front end and CSP
+
+MapLibre GL's navigation and attribution controls draw their icons as
+`data:` SVG images, so the generated default policy (`default-src 'self'`)
+blocks them. The generated
+`config/initializers/content_security_policy.cr` carries a commented
+`img-src 'self' data:` line for this; uncomment it in apps that render a
+map.
+
+MapLibre GL also creates its tile worker from a `blob:` URL and the
+default bundle uses dynamic code, which a nonce-based policy without
+`'unsafe-eval'` rejects. Serve the CSP build instead: `maplibre-gl-csp.js`
+plus `maplibre-gl-csp-worker.js` from the `maplibre-gl` package (v6
+packages ship the same worker as `maplibre-gl-worker.mjs`). Copy both into
+the app's own assets or bundle them with Vite, so the worker is
+same-origin, and point MapLibre at it before creating the map:
+
+```js
+maplibregl.setWorkerUrl("/assets/maplibre-gl-csp-worker.js");
+```
+
+The CSP for that setup is:
+
+```
+default-src 'self'; script-src 'self' 'nonce';
+img-src 'self' data:; worker-src 'self'
+```
+
+- `img-src 'self' data:` allows local images and MapLibre's control icons.
+- `worker-src 'self'` allows only the same-origin worker that `setWorkerUrl`
+  registers (no `blob:`; `child-src 'self'` is the older fallback used by
+  browsers without `worker-src`).
+- Add tile, glyph, sprite or API origins to `connect-src` / `img-src` when
+  they are not served by this app; PMTiles and vector tiles served by Saci
+  are same-origin.
+
+The generated policy already has `script-src 'self' 'nonce'` for
+`importmap_tags`; the CSP build needs no `'unsafe-inline'`, `'unsafe-eval'`
+or `blob:` allowance.

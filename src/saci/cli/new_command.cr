@@ -2236,38 +2236,44 @@ module Saci
         # Content-Security-Policy sent with every controller response.
         #
         # This is Saci's default, written out so it is visible. It only allows
-        # files from this app: inline <style> and <script> tags, style="..."
-        # attributes and other origins (Google Fonts, CDNs, analytics) are all
-        # blocked by the browser, and the page renders without them. In
-        # development Saci logs a warning when a page contains markup the
-        # policy blocks.
+        # files from this app: inline <style> and <script> tags without Saci's
+        # nonce, style="..." attributes and other origins (Google Fonts, CDNs,
+        # analytics) are all blocked by the browser, and the page renders
+        # without them. In development Saci logs a warning when a page
+        # contains markup the policy blocks.
         #
-        # Prefer stylesheets and scripts under src/assets. `turbo_drive_tags`
-        # and `stimulus_tags` need nothing here: Saci serves their scripts as
-        # same-origin files (/saci/turbo_drive-<digest>.js, ...). When you
-        # need more:
+        # `turbo_drive_tags` and `stimulus_tags` need nothing here: Saci
+        # serves their scripts as same-origin files
+        # (/saci/turbo_drive-<digest>.js, ...). `importmap_tags` renders the
+        # map inline, so script-src carries 'nonce' by default; Saci replaces
+        # it with a per-request nonce and adds the matching nonce to its
+        # script tags. MapLibre GL's controls draw data: SVG images: uncomment
+        # img-src for maps and serve its CSP build (maplibre-gl-csp.js with a
+        # same-origin worker; see docs/geo.md).
+        #
+        # When you need more:
         #
         # * an external origin: add it to the matching directive, e.g. Google
         #   Fonts needs "style-src 'self' https://fonts.googleapis.com" and
         #   "font-src 'self' https://fonts.gstatic.com";
-        # * an inline <style>/<script>: add 'nonce' to style-src/script-src
-        #   (Saci replaces it with a per-request nonce) and render the tag as
-        #   <style nonce="<%= csp_nonce %>">. Saci's own inline tags
-        #   (`importmap_tags`, `pwa_tags`, `inline: true` Hotwire tags) add
-        #   the nonce by themselves once the policy has 'nonce'. A nonce
-        #   changes on every request, so avoid it on pages served with
-        #   ETag/stale? caching: a 304 brings a new nonce that no longer
-        #   matches the cached body.
+        # * an inline <style>/<script>: add 'nonce' to style-src and render the
+        #   tag as <style nonce="<%= csp_nonce %>">. Saci's own inline tags
+        #   (`importmap_tags`, `pwa_tags`, `inline: true` Hotwire tags) add the
+        #   nonce by themselves when the policy has 'nonce'. A nonce changes on
+        #   every request, so avoid it on pages served with ETag/stale? caching:
+        #   a 304 brings a new nonce that no longer matches the cached body.
         #   style="..." attributes cannot use nonces (only 'unsafe-inline' in
         #   style-src-attr allows them); move them into a stylesheet;
         # * per controller: `csp "..."` or `skip_csp` (see Saci::SecureHeaders).
         Saci::SecureHeaders.configure do |headers|
           headers["Content-Security-Policy"] = [
             "default-src 'self'",
+            "script-src 'self' 'nonce'",
             # "style-src 'self' https://fonts.googleapis.com",
             # "font-src 'self' https://fonts.gstatic.com",
-            # "script-src 'self' 'nonce'",
+            # MapLibre GL controls need data: SVG images:
             # "img-src 'self' data:",
+            # "worker-src 'self'",
           ].join("; ")
         end
         CRYSTAL

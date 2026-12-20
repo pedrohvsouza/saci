@@ -1744,7 +1744,10 @@ user.signed_id(purpose: "login", expires_in: 15.minutes)
   `Referrer-Policy`, CSP `default-src 'self'`), CSP nonces
   (`content_security_policy_nonce`), Permissions-Policy, and HSTS. Change
   them per action with `csp` / `skip_csp`. Generated apps keep the policy
-  in `config/initializers/content_security_policy.cr`.
+  in `config/initializers/content_security_policy.cr`, with
+  `script-src 'self' 'nonce'` enabled so `importmap_tags` and the other
+  Saci script tags work there by default; uncomment `img-src 'self' data:`
+  for MapLibre GL controls (see [docs/geo.md](docs/geo.md)).
 - **CSP warnings**: in development, each HTML response is checked against
   its policy, and anything the browser would block (inline `<style>`,
   `style=""` attributes, `on*` handlers, stylesheets, scripts, images or

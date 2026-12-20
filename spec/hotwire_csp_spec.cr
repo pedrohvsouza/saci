@@ -51,6 +51,10 @@ class HotwireLayoutController < Saci::Controller
     render html: layout(turbo_drive_tags(inline: true) + "\n" + stimulus_tags(inline: true))
   end
 
+  def importmap
+    render html: layout(importmap_tags)
+  end
+
   def everything
     render html: layout([importmap_tags, turbo_drive_tags, stimulus_tags,
                          turbo_drive_tags(inline: true), stimulus_tags(inline: true),
@@ -70,6 +74,7 @@ def hotwire_router : Saci::Router
   Saci::Router.new.draw do |r|
     r.get "/hotwire", HotwireLayoutController, :index
     r.get "/hotwire/inline", HotwireLayoutController, :inline
+    r.get "/importmap", HotwireLayoutController, :importmap
     r.get "/nonce", HotwireNonceController, :index
     r.get "/nonce/inline", HotwireNonceController, :inline
     r.get "/nonce/everything", HotwireNonceController, :everything
@@ -90,7 +95,7 @@ describe "Hotwire tags under the generated app's CSP" do
   end
 
   it "reads the default generated policy" do
-    generated_app_policy.should eq("default-src 'self'")
+    generated_app_policy.should eq("default-src 'self'; script-src 'self' 'nonce'")
   end
 
   it "loads Turbo Drive and Stimulus as same-origin files the default policy allows" do
@@ -100,20 +105,20 @@ describe "Hotwire tags under the generated app's CSP" do
     Saci::TestSession.serve(hotwire_router) do |app|
       resp = app.get("/hotwire")
       resp.status_code.should eq(200)
-      resp.headers["Content-Security-Policy"].should eq(policy)
+      header = resp.headers["Content-Security-Policy"]
+      nonce = header.match(/'nonce-([^']+)'/).not_nil![1]
+      header.should contain("script-src 'self' 'nonce-#{nonce}'")
       html = resp.body
       tags = hotwire_script_tags(html)
       tags.size.should eq(3)
       tags.select { |tag| hotwire_executable?(tag) }.each do |tag|
         src = hotwire_attr(tag, "src").should_not be_nil
         src.should start_with(Saci::FrameworkAssets::PREFIX)
+        hotwire_attr(tag, "nonce").should eq(nonce)
       end
       html.should_not contain("SaciTurboDrive")
-      Saci::SecureHeaders.csp_violations(policy, html).should be_empty
-      # No per-request value in the page: identical bodies, so ETag/304
-      # caching keeps working.
-      html.should_not contain("nonce=")
-      app.get("/hotwire").body.should eq(html)
+      html.should contain(%(<script type="application/json" data-stimulus-modules>))
+      Saci::SecureHeaders.csp_violations(header, html).should be_empty
 
       # The referenced files are served.
       tags.compact_map { |tag| hotwire_attr(tag, "src") }.each do |src|
@@ -124,13 +129,38 @@ describe "Hotwire tags under the generated app's CSP" do
     end
   end
 
-  it "flags the inline fallback under the default policy" do
+  it "allows the inline fallback with the generated policy and flags it without a nonce" do
     policy = generated_app_policy
     Saci::SecureHeaders.configure { |headers| headers["Content-Security-Policy"] = policy }
     Saci::TestSession.serve(hotwire_router) do |app|
+      resp = app.get("/hotwire/inline")
+      hotwire_script_tags(resp.body).size.should eq(2)
+      Saci::SecureHeaders.csp_violations(resp.headers["Content-Security-Policy"], resp.body).should be_empty
+    end
+
+    Saci::SecureHeaders.reset!
+    Saci::SecureHeaders.configure { |headers| headers["Content-Security-Policy"] = "default-src 'self'" }
+    Saci::TestSession.serve(hotwire_router) do |app|
       html = app.get("/hotwire/inline").body
       hotwire_script_tags(html).size.should eq(2)
-      Saci::SecureHeaders.csp_violations(policy, html).should_not be_empty
+      Saci::SecureHeaders.csp_violations("default-src 'self'", html).should_not be_empty
+    end
+  end
+
+  it "nonces the inline import map under the generated app policy" do
+    policy = generated_app_policy
+    policy.should contain("script-src 'self' 'nonce'")
+    Saci::SecureHeaders.configure { |headers| headers["Content-Security-Policy"] = policy }
+    Saci::Importmap.draw { |map| map.pin "application", to: "app/javascript/application.js" }
+    Saci::TestSession.serve(hotwire_router) do |app|
+      resp = app.get("/importmap")
+      resp.status_code.should eq(200)
+      header = resp.headers["Content-Security-Policy"]
+      nonce = header.match(/'nonce-([^']+)'/).not_nil![1]
+      tag = hotwire_script_tags(resp.body).find { |t| hotwire_attr(t, "type") == "importmap" }
+      tag.should_not be_nil
+      hotwire_attr(tag.not_nil!, "nonce").should eq(nonce)
+      Saci::SecureHeaders.csp_violations(header, resp.body).should be_empty
     end
   end
 
