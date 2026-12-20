@@ -206,13 +206,17 @@ module Saci
     # database (and pooled connections to their context database).
     def self.adapter_of(db : DB::Database | DB::Connection) : Adapter
       if db.is_a?(DB::Database)
-        if uri = db.saci_uri
-          adapter_for_url(uri.to_s)
+        found_name = @@databases_mutex.synchronize do
+          @@databases.each_key.find { |name| @@databases[name]? == db }
+        end
+        if found_name
+          adapter_for_name(found_name)
         else
-          found_name = @@databases_mutex.synchronize do
-            @@databases.each_key.find { |name| @@databases[name]? == db }
+          case db.saci_uri.try(&.scheme).try(&.downcase)
+          when "postgres", "postgresql" then :postgres
+          when "mysql"                  then :mysql
+          else                               :sqlite
           end
-          found_name ? adapter_for_name(found_name) : :sqlite
         end
       else
         owner = @@tx_mutex.synchronize do
