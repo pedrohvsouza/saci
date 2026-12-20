@@ -1059,7 +1059,11 @@ Record.connected_to("analytics") { Event.count }
 - **Your app owns the drivers.** Add `will/crystal-pg` or
   `crystal-lang/crystal-mysql` to your `shard.yml` and require them
   yourself; `saci new --db=...` does this for you. Saci never requires a
-  driver itself, so SQLite-only apps link nothing extra.
+  driver itself, so SQLite-only apps link nothing extra. The CLI detects
+  the adapter from `config/database.yml` (`adapter:` for `APP_ENV`), then
+  those `shard.yml` dependencies, then the entrypoint's driver require, so
+  moving the requires into another file keeps `db:*` tasks on the right
+  driver.
 - **PostgreSQL `search_path`** per connection: add
   `?search_path=staging,public` to the URL, or pass
   `Record.establish_connection("etl", url, search_path: ["staging",

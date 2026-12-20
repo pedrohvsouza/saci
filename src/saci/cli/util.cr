@@ -52,15 +52,48 @@ module Saci
         end
       end
 
-      # Database adapter picked by `saci new` (detected from the
-      # entrypoint's driver require). Falls back to SQLite.
-      def self.db_kind(name : String) : String
-        entry = File.join("src", "#{name}.cr")
-        return "sqlite" unless File.exists?(entry)
+      # Database adapter picked by `saci new`: config/database.yml for the
+      # current APP_ENV, then driver dependencies in shard.yml, then the
+      # entrypoint's require. Falls back to SQLite.
+      def self.db_kind(name : String, dir : String = Dir.current) : String
+        db_kind_from_database_yml(dir) || db_kind_from_shard(dir) || db_kind_from_entrypoint(name, dir) || "sqlite"
+      end
+
+      private def self.db_kind_from_database_yml(dir : String) : String?
+        env = ENV.fetch("APP_ENV", "development")
+        section = Saci::ConfigFile.config_for(:database, env: env, dir: File.join(dir, "config"))
+        adapter = section["adapter"]?.try(&.as_s?)
+        return nil unless adapter
+        case adapter.downcase
+        when "postgres", "postgresql", "postgis" then "postgres"
+        when "mysql", "mysql2", "trilogy"        then "mysql"
+        when "sqlite", "sqlite3"                 then "sqlite"
+        end
+      rescue Saci::ConfigFile::Error
+        nil
+      end
+
+      private def self.db_kind_from_shard(dir : String) : String?
+        path = File.join(dir, "shard.yml")
+        return nil unless File.file?(path)
+        data = YAML.parse(File.read(path))
+        deps = data["dependencies"]?.try(&.as_h?)
+        return nil unless deps
+        names = deps.keys.compact_map(&.as_s?)
+        return "postgres" if names.includes?("pg")
+        return "mysql" if names.includes?("mysql")
+        nil
+      rescue YAML::ParseException
+        nil
+      end
+
+      private def self.db_kind_from_entrypoint(name : String, dir : String) : String?
+        entry = File.join(dir, "src", "#{name}.cr")
+        return nil unless File.file?(entry)
         src = File.read(entry)
-        return "postgres" if src.includes?("require \"pg\"")
-        return "mysql" if src.includes?("require \"mysql\"")
-        "sqlite"
+        return "postgres" if src.matches?(/require\s+["']pg["']/)
+        return "mysql" if src.matches?(/require\s+["']mysql["']/)
+        nil
       end
 
       # Default database URL for an environment (same convention as the

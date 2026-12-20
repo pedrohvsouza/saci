@@ -349,12 +349,7 @@ module Saci
         end
 
         def self.db_kind(name : String) : String
-          entry = File.join("src", "#{name}.cr")
-          return "sqlite" unless File.exists?(entry)
-          src = File.read(entry)
-          return "postgres" if src.includes?("require \"pg\"")
-          return "mysql" if src.includes?("require \"mysql\"")
-          "sqlite"
+          Util.db_kind(name)
         end
 
         def self.db_default(name : String) : String

@@ -26,6 +26,18 @@ def with_tmp_app(name : String = "cli_test_app", & : String ->) : Nil
   end
 end
 
+def with_adapter_app(name : String = "adapter_app", & : String ->) : Nil
+  dir = File.join(SPEC_TMP, "saci-adapter-#{name}-#{Random.rand(1_000_000)}")
+  begin
+    Dir.mkdir_p(File.join(dir, "src"))
+    File.write(File.join(dir, "shard.yml"), "name: #{name}\n")
+    File.write(File.join(dir, "src", "#{name}.cr"), "require \"saci\"\n")
+    yield dir
+  ensure
+    FileUtils.rm_rf(dir)
+  end
+end
+
 describe "Saci::CLI::Util" do
   it "validates app names" do
     Saci::CLI::Util.check_app_name!("blog").should eq("blog")
@@ -42,6 +54,117 @@ describe "Saci::CLI::Util" do
     Saci::CLI::Generate.parse_fields(["title:string", "n:integer"]).should eq([{"title", "string"}, {"n", "integer"}])
     expect_raises(Saci::CLI::Error) { Saci::CLI::Generate.parse_fields(["title"]) }
     expect_raises(Saci::CLI::Error) { Saci::CLI::Generate.parse_fields(["title:uuid"]) }
+  end
+end
+
+describe "database adapter detection" do
+  it "reads the current env adapter from config/database.yml" do
+    with_adapter_app("adapter_yml") do |dir|
+      Dir.cd(dir) do
+        Dir.mkdir_p("config")
+        File.write("config/database.yml", <<-YAML)
+          default: &default
+            adapter: sqlite3
+            pool: 5
+          development:
+            <<: *default
+          test:
+            <<: *default
+            adapter: postgres
+          production:
+            adapter: mysql
+          YAML
+        previous = ENV["APP_ENV"]?
+        begin
+          ENV.delete("APP_ENV")
+          Saci::CLI::Util.db_kind("adapter_yml").should eq("sqlite")
+          ENV["APP_ENV"] = "test"
+          Saci::CLI::Util.db_kind("adapter_yml").should eq("postgres")
+          ENV["APP_ENV"] = "production"
+          Saci::CLI::Util.db_kind("adapter_yml").should eq("mysql")
+        ensure
+          if previous
+            ENV["APP_ENV"] = previous
+          else
+            ENV.delete("APP_ENV")
+          end
+        end
+      end
+    end
+  end
+
+  it "reads driver dependencies from shard.yml" do
+    with_adapter_app("adapter_shard") do |dir|
+      Dir.cd(dir) do
+        File.write("shard.yml", <<-YAML)
+          name: adapter_shard
+          dependencies:
+            saci:
+              github: pedrohvsouza/saci
+            pg:
+              github: will/crystal-pg
+          YAML
+        Saci::CLI::Util.db_kind("adapter_shard").should eq("postgres")
+        File.write("shard.yml", <<-YAML)
+          name: adapter_shard
+          dependencies:
+            mysql:
+              github: crystal-lang/crystal-mysql
+          YAML
+        Saci::CLI::Util.db_kind("adapter_shard").should eq("mysql")
+        File.write("shard.yml", <<-YAML)
+          name: adapter_shard
+          dependencies:
+            saci:
+              github: pedrohvsouza/saci
+            # pg:
+            #   github: will/crystal-pg
+            # mysql:
+            #   github: crystal-lang/crystal-mysql
+          YAML
+        Saci::CLI::Util.db_kind("adapter_shard").should eq("sqlite")
+      end
+    end
+  end
+
+  it "falls back to the entrypoint's driver require" do
+    with_adapter_app("adapter_entry") do |dir|
+      Dir.cd(dir) do
+        File.write("src/adapter_entry.cr", "require \"pg\"\nrequire \"saci\"\n")
+        Saci::CLI::Util.db_kind("adapter_entry").should eq("postgres")
+        File.write("src/adapter_entry.cr", "require \"mysql\"\nrequire \"saci\"\n")
+        Saci::CLI::Util.db_kind("adapter_entry").should eq("mysql")
+        File.write("src/adapter_entry.cr", "require \"saci\"\n")
+        Saci::CLI::Util.db_kind("adapter_entry").should eq("sqlite")
+      end
+    end
+  end
+
+  it "prefers database.yml over shard.yml and the entrypoint" do
+    with_adapter_app("adapter_order") do |dir|
+      Dir.cd(dir) do
+        Dir.mkdir_p("config")
+        File.write("src/adapter_order.cr", "require \"pg\"\n")
+        File.write("shard.yml", "name: adapter_order\ndependencies:\n  mysql:\n    github: crystal-lang/crystal-mysql\n")
+        File.write("config/database.yml", "development:\n  adapter: sqlite3\n")
+        Saci::CLI::Util.db_kind("adapter_order").should eq("sqlite")
+        File.delete("config/database.yml")
+        Saci::CLI::Util.db_kind("adapter_order").should eq("mysql")
+        File.write("shard.yml", "name: adapter_order\n")
+        Saci::CLI::Util.db_kind("adapter_order").should eq("postgres")
+      end
+    end
+  end
+
+  it "uses the shared detection in generated runners" do
+    with_adapter_app("adapter_inspect") do |dir|
+      Dir.cd(dir) do
+        File.write("shard.yml", "name: adapter_inspect\ndependencies:\n  pg:\n    github: will/crystal-pg\n")
+        Saci::CLI::Inspect::Runner.db_kind("adapter_inspect").should eq("postgres")
+        Saci::CLI::Inspect::Runner.driver_require_line("adapter_inspect").should contain("require \"pg\"")
+        Saci::CLI::Inspect::Runner.db_default("adapter_inspect").should start_with("postgres://localhost/adapter_inspect_")
+      end
+    end
   end
 end
 
