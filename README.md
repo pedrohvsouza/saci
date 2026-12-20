@@ -1204,8 +1204,11 @@ end
   reads `src/views/shared/header.ecr` (Rails would look for `_header`).
 - Forms: `form_with`, `fields_for`, `collection_select`, the `*_tag`
   helpers, HTML5 input types, CSRF tokens, and `_method` overrides.
-  `link_to(..., method: :delete)` renders a small form, so it works
-  without JavaScript.
+  `link_to(..., method: :delete)` renders a small form with class
+  `saci-inline-form` instead of an inline `style` attribute, so it works
+  without JavaScript under the default CSP. The generated `application.css`
+  includes `.saci-inline-form{display:inline}`; add that rule to a custom
+  stylesheet to keep the form inline.
 - Text and number helpers: `truncate`, `simple_format`, `sanitize`,
   `strip_tags`, `highlight`, `pluralize`, `number_to_currency`,
   `number_with_delimiter`, `distance_of_time_in_words`, `markdown`

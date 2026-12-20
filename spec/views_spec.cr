@@ -20,7 +20,7 @@ class ViewsDemoController < Saci::Controller
   end
 
   def link_demo
-    render html: link_to("Home", "/") + link_to("Delete", "/things/1", method: :delete)
+    render html: link_to("Home", "/") + link_to("Delete", "/things/1", method: :delete) + link_to("Sair", "/logout", method: :post)
   end
 
   def cached
@@ -81,12 +81,17 @@ describe "views" do
     end
   end
 
-  it "builds links and standalone delete forms" do
+  it "builds links and standalone forms without inline styles" do
     Saci::TestSession.serve(views_router) do |app|
       resp = app.get("/links")
+      resp.status_code.should eq(200)
       resp.body.should contain(%(<a href="/">Home</a>))
+      resp.body.should contain(%(<form action="/things/1" method="post" class="saci-inline-form">))
+      resp.body.should contain(%(<form action="/logout" method="post" class="saci-inline-form">))
       resp.body.should contain(%(name="_method" value="DELETE"))
       resp.body.should contain(%(name="authenticity_token"))
+      resp.body.should_not contain("style=")
+      Saci::SecureHeaders.csp_violations("default-src 'self'", resp.body).should be_empty
     end
   end
 

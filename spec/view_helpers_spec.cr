@@ -282,6 +282,7 @@ describe "tag builders" do
       body.should contain(%(name="_method" value="DELETE"))
       body.should contain(%(name="authenticity_token"))
       body.should contain(%(<button type="submit" class="danger">Delete</button></form>))
+      body.should_not contain("style=")
       body.should contain(%(<div id="new_view_helper_author" class="view_helper_author"><span>inside</span></div>))
     end
   end

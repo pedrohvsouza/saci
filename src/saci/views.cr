@@ -635,7 +635,7 @@ module Saci
       if verb = method
         token = form_authenticity_token
         String.build do |io|
-          io << %(<form action=") << HTML.escape(url) << %(" method="post" style="display:inline">)
+          io << %(<form action=") << HTML.escape(url) << %(" method="post" class="saci-inline-form">)
           io << %(<input type="hidden" name="_method" value=") << HTML.escape(verb.to_s.upcase) << %(">)
           io << %(<input type="hidden" name="authenticity_token" value=") << HTML.escape(token) << %(">)
           io << %(<button type="submit">) << HTML.escape(text) << %(</button></form>)

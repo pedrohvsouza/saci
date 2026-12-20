@@ -2232,6 +2232,7 @@ module Saci
           padding: 0 1rem;
           line-height: 1.5;
         }
+        .saci-inline-form{display:inline}
         CSS
       end
 

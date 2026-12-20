@@ -308,7 +308,9 @@ describe "saci new scaffold" do
 
   it "sets up src/assets with a stylesheet the layout links" do
     with_new_app("newassets") do |dir|
-      read_file(dir, "src", "assets", "application.css").should contain("body")
+      css = read_file(dir, "src", "assets", "application.css")
+      css.should contain("body")
+      css.should contain(".saci-inline-form{display:inline}")
       layout = read_file(dir, "src", "views", "layouts", "application.ecr")
       layout.should contain(%(<%= stylesheet_link_tag("application.css") %>))
       layout.should contain("<%= content_for(:head) %>")
