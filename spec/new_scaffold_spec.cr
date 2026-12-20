@@ -1,5 +1,6 @@
 require "spec"
 require "file_utils"
+require "socket"
 require "yaml"
 require "../src/saci"
 require "../src/saci/cli/util"
@@ -7,10 +8,10 @@ require "../src/saci/cli/generate_command"
 require "../src/saci/cli/new_command"
 require "./support/spec_tmp"
 
-private def with_new_app(name : String, db : String = "sqlite", frontend : String? = nil, & : String ->) : Nil
+private def with_new_app(name : String, db : String = "sqlite", frontend : String? = nil, geo : Bool = false, & : String ->) : Nil
   dir = File.join(SPEC_TMP, "saci-new-#{name}-#{Random.rand(1_000_000)}")
   begin
-    Saci::CLI::New.create(name, dir: dir, skip_shards: true, skip_git: true, db: db, frontend: frontend)
+    Saci::CLI::New.create(name, dir: dir, skip_shards: true, skip_git: true, db: db, frontend: frontend, geo: geo)
     yield dir
   ensure
     FileUtils.rm_rf(dir)
@@ -103,6 +104,7 @@ describe "saci new scaffold" do
         manifest.should contain("SACI_MIGRATIONS = [EnablePostgis] of Saci::Record::Migration.class")
         read_file(dir, "README.md").should contain("## Maps and PostGIS")
         read_file(dir, "config", "deploy.yml").should contain("image: postgis/postgis:16-3.4")
+        read_file(dir, "docker-compose.yml").should contain("image: postgis/postgis:16-3.4")
         if ENV["SACI_SCAFFOLD_COMPILE"]? == "1"
           link_dependencies!(dir)
           File.symlink(File.join(Saci::CLI::New::SACI_ROOT, "lib", "pg"), File.join(dir, "lib", "pg"))
@@ -128,6 +130,57 @@ describe "saci new scaffold" do
       opts[:db].should eq("sqlite")
       opts[:skip_shards].should be_true
       opts[:skip_git].should be_true
+    end
+  end
+
+  it "generates a local PostgreSQL compose service and matching database defaults" do
+    with_new_app("newpg", db: "postgres") do |dir|
+      compose = YAML.parse(read_file(dir, "docker-compose.yml"))
+      service = compose["services"]["db"]
+      service["image"].as_s.should eq("postgres:16")
+      ports = service["ports"].as_a.map(&.as_s)
+      ports.size.should eq(1)
+      match = ports.first.match(/\A127\.0\.0\.1:(\d+):5432\z/).not_nil!
+      port = match[1].to_i
+      port.should_not eq(5432)
+      server = TCPServer.new("127.0.0.1", port)
+      server.close
+
+      env = service["environment"]
+      env["POSTGRES_USER"].as_s.should eq("newpg")
+      env["POSTGRES_PASSWORD"].as_s.should eq("newpg_password")
+      env["POSTGRES_DB"].as_s.should eq("newpg_development")
+
+      database = read_file(dir, "config", "database.yml")
+      database.should contain(%(host: <%= ENV.fetch("DB_HOST", "127.0.0.1") %>))
+      database.should contain(%(port: <%= ENV.fetch("DB_PORT", "#{port}") %>))
+      database.should contain(%(username: <%= ENV.fetch("DB_USERNAME", "newpg") %>))
+      database.should contain(%(password: <%= ENV.fetch("DB_PASSWORD", "newpg_password") %>))
+      url = Saci::ConfigFile.database_url("development", path: File.join(dir, "config", "database.yml"))
+      url.should eq("postgres://newpg:newpg_password@127.0.0.1:#{port}/newpg_development")
+
+      setup = read_file(dir, "bin", "setup")
+      setup.should contain("command -v docker")
+      setup.should contain("docker compose up -d --wait db\n")
+      setup.index!("command -v docker").should be < setup.index!("shards install")
+      read_file(dir, "README.md").should contain("## Local database")
+      read_file(dir, "README.md").should contain("127.0.0.1:#{port}")
+    end
+  end
+
+  it "uses the PostGIS image in compose with --geo" do
+    with_new_app("newpggeo", db: "postgres", geo: true) do |dir|
+      compose = YAML.parse(read_file(dir, "docker-compose.yml"))
+      compose["services"]["db"]["image"].as_s.should eq("postgis/postgis:16-3.4")
+    end
+  end
+
+  it "leaves compose out of SQLite and MySQL apps" do
+    {"sqlite" => "newsqlitecompose", "mysql" => "newmysqlcompose"}.each do |db, name|
+      with_new_app(name, db: db) do |dir|
+        File.exists?(File.join(dir, "docker-compose.yml")).should be_false
+        read_file(dir, "bin", "setup").should_not contain("docker compose")
+      end
     end
   end
 

@@ -104,7 +104,7 @@ built from, so freshly generated apps compile right away.
 ## Quick start
 
 ```sh
-saci new blog                     # --db=postgres|mysql, --devcontainer
+saci new blog                     # --db=postgres|mysql, --geo, --devcontainer
 cd blog
 saci generate scaffold Post title:string body:text published:boolean
 saci db:migrate
@@ -2143,6 +2143,11 @@ fiber, and shared registries are mutex-guarded.
   GitHub Actions workflow, `config/server.yml`, public error pages and an
   optional devcontainer. `bin/thrust` documents the proxy setup; Saci
   does not bundle an HTTP/2 proxy.
+- `saci new --db=postgres` (and `--geo`, which uses `postgis/postgis`)
+  writes a `docker-compose.yml` database service on a free non-default
+  `127.0.0.1` port, points the `config/database.yml` `DB_*` defaults at
+  it, and makes `bin/setup` start it with `docker compose up -d --wait db`
+  when Docker is available.
 - The generated image builds on the same Ubuntu release as the Crystal
   image (so the binaries find their glibc), precompiles assets, runs as a
   non-root `saci` user and reads `RAILS_MASTER_KEY`. `config/deploy.yml`

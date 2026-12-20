@@ -1,3 +1,5 @@
+require "socket"
+
 module Saci
   module CLI
     # `saci new blog` — generates a runnable app skeleton.
@@ -93,10 +95,11 @@ module Saci
         Dir.mkdir_p(dir)
 
         local_saci = !saci_path.nil?
+        pg_port = db == "postgres" ? postgres_dev_port(name) : nil
         write(File.join(dir, "shard.yml"), shard_yml(name, saci_path, db))
         write(File.join(dir, ".gitignore"), gitignore(name) + (frontend ? gitignore_frontend : ""))
         write(File.join(dir, ".tool-versions"), "crystal #{Crystal::VERSION}\n")
-        write(File.join(dir, "README.md"), readme(name, devcontainer, local_saci, geo))
+        write(File.join(dir, "README.md"), readme(name, devcontainer, local_saci, geo, db, pg_port))
         write(File.join(dir, "src", "#{name}.cr"), entrypoint(name, db, geo))
         write(File.join(dir, "src", "controllers", "application_controller.cr"), application_controller)
         write(File.join(dir, "src", "controllers", "home_controller.cr"), home_controller)
@@ -141,7 +144,10 @@ module Saci
         # Declarative per-environment YAML (G147/G148). Saci's env-var defaults
         # still work when these are deleted; the files document the supported
         # keys and are read with `Saci.config_for(:name)`.
-        write(File.join(dir, "config", "database.yml"), database_yml(name, db))
+        write(File.join(dir, "config", "database.yml"), database_yml(name, db, port: pg_port))
+        if port = pg_port
+          write(File.join(dir, "docker-compose.yml"), docker_compose_yml(name, geo: geo, port: port))
+        end
         write(File.join(dir, "config", "cache.yml"), cache_yml(name))
         write(File.join(dir, "config", "queue.yml"), queue_yml)
         write(File.join(dir, "config", "cable.yml"), cable_yml(name))
@@ -176,7 +182,7 @@ module Saci
         write(File.join(dir, "script", ".gitkeep"), "")
 
         write_executable(File.join(dir, "bin", "saci"), bin_saci)
-        write_executable(File.join(dir, "bin", "setup"), bin_setup)
+        write_executable(File.join(dir, "bin", "setup"), bin_setup(db))
         write_executable(File.join(dir, "bin", "dev"), bin_dev)
         write_executable(File.join(dir, "bin", "ci"), bin_ci)
         write_executable(File.join(dir, "bin", "docker-entrypoint"), bin_docker_entrypoint)
@@ -331,9 +337,27 @@ module Saci
         IGNORE
       end
 
-      def self.readme(name : String, devcontainer : Bool = false, local_saci : Bool = false, geo : Bool = false) : String
+      def self.readme(name : String, devcontainer : Bool = false, local_saci : Bool = false, geo : Bool = false, db : String = "sqlite", port : Int32? = nil) : String
         app = Util.class_name(name)
         geo_note = geo ? "\n" + geo_readme_section + "\n" : ""
+        local_database_note = if normalize_db(db) == "postgres"
+                                image = geo ? "PostGIS (`postgis/postgis:16-3.4`)" : "PostgreSQL (`postgres:16`)"
+                                local_port = port || postgres_dev_port(name)
+                                <<-MD
+
+                                ## Local database
+
+                                This app runs #{image} in `docker-compose.yml` as user
+                                `#{name}` (password `#{name}_password`, database
+                                `#{name}_development`) on `127.0.0.1:#{local_port}`.
+                                `bin/setup` starts it with `docker compose up -d --wait db`
+                                when Docker is available, and `config/database.yml` points at
+                                it by default. Override `DB_HOST`, `DB_PORT`, `DB_USERNAME`,
+                                `DB_PASSWORD` or `DATABASE_URL` to use another server.
+                                MD
+                              else
+                                ""
+                              end
         container_note = if devcontainer
                            <<-MD
 
@@ -362,7 +386,7 @@ module Saci
         ```
 
         The health endpoint answers `GET /up` with `200 OK`; point container
-        and load-balancer probes at it.
+        and load-balancer probes at it.#{local_database_note}
 
         ## Everyday commands
 
@@ -538,6 +562,51 @@ module Saci
         end
       end
 
+      # A non-default host port currently free on 127.0.0.1 for the local
+      # PostgreSQL compose service. The same port is written to
+      # `docker-compose.yml` and `config/database.yml`.
+      def self.postgres_dev_port(name : String) : Int32
+        candidate = 15432 + (name.bytes.sum(0) % 500)
+        (0...500).each do
+          begin
+            server = TCPServer.new("127.0.0.1", candidate)
+            server.close
+            return candidate
+          rescue Socket::Error
+            candidate += 1
+          end
+        end
+        raise Error.new("No free local PostgreSQL port found for #{name}.")
+      end
+
+      def self.docker_compose_yml(name : String, geo : Bool = false, port : Int32? = nil) : String
+        local_port = port || postgres_dev_port(name)
+        image = geo ? "postgis/postgis:16-3.4" : "postgres:16"
+        <<-YAML
+        # Local PostgreSQL#{geo ? " with PostGIS" : ""} for development and test.
+        # `bin/setup` starts it with `docker compose up -d --wait db` when
+        # Docker is available; config/database.yml points here by default.
+        services:
+          db:
+            image: #{image}
+            environment:
+              POSTGRES_USER: #{name}
+              POSTGRES_PASSWORD: #{name}_password
+              POSTGRES_DB: #{name}_development
+            ports:
+              - "127.0.0.1:#{local_port}:5432"
+            volumes:
+              - #{name}_db:/var/lib/postgresql/data
+            healthcheck:
+              test: ["CMD-SHELL", "pg_isready -U #{name} -d #{name}_development"]
+              interval: 2s
+              timeout: 5s
+              retries: 30
+        volumes:
+          #{name}_db:
+        YAML
+      end
+
       # `require "saci/geo"` line for apps generated with `--geo`.
       def self.geo_require(geo : Bool) : String
         geo ? "require \"saci/geo\"\n" : ""
@@ -561,7 +630,8 @@ module Saci
         This app was generated with `--geo`: it requires `saci/geo` (next to
         `saci`) and its first migration runs `enable_extension :postgis`, so
         the database server needs PostGIS installed (for example the
-        `postgis/postgis` Docker image, which `config/deploy.yml` uses).
+        `postgis/postgis` Docker image, which `docker-compose.yml` and
+        `config/deploy.yml` use).
 
         ```crystal
         # db/migrate/..._create_sectors.cr
@@ -1047,10 +1117,17 @@ module Saci
         SH
       end
 
-      def self.bin_setup : String
+      def self.bin_setup(db : String = "sqlite") : String
+        compose = if normalize_db(db) == "postgres"
+                    "if command -v docker >/dev/null 2>&1; then\n" \
+                    "  docker compose up -d --wait db\n" \
+                    "fi\n\n"
+                  else
+                    ""
+                  end
         <<-SH
         #!/usr/bin/env bash
-        # First-run setup: dependencies, schema, seed data.
+        # First-run setup: dependencies, database, schema, seed data.
         set -euo pipefail
         cd "$(dirname "$0")/.."
 
@@ -1059,7 +1136,7 @@ module Saci
           exit 1
         fi
 
-        shards install
+        #{compose}shards install
         "${SACI_BIN:-saci}" db:migrate
 
         if [ "${SKIP_SEED:-0}" != "1" ]; then
@@ -1221,7 +1298,7 @@ module Saci
       # (`sqlite3`, `postgres`, `mysql`). The `default:` anchor keeps the four
       # env sections small; `Saci::ConfigFile` interpolates `<%= ENV[...] %>`
       # before YAML parsing.
-      def self.database_yml(name : String, db : String = "sqlite") : String
+      def self.database_yml(name : String, db : String = "sqlite", *, port : Int32? = nil) : String
         ndb = normalize_db(db)
         adapter = case ndb
                   when "postgres" then "postgres"
@@ -1248,10 +1325,11 @@ module Saci
         ]
         case ndb
         when "postgres"
-          lines << "  host: <%= ENV.fetch(\"DB_HOST\", \"localhost\") %>"
-          lines << "  port: <%= ENV.fetch(\"DB_PORT\", \"5432\") %>"
-          lines << "  username: <%= ENV.fetch(\"DB_USERNAME\", \"postgres\") %>"
-          lines << "  password: <%= ENV[\"DB_PASSWORD\"] %>"
+          local_port = port || postgres_dev_port(name)
+          lines << "  host: <%= ENV.fetch(\"DB_HOST\", \"127.0.0.1\") %>"
+          lines << "  port: <%= ENV.fetch(\"DB_PORT\", \"#{local_port}\") %>"
+          lines << "  username: <%= ENV.fetch(\"DB_USERNAME\", \"#{name}\") %>"
+          lines << "  password: <%= ENV.fetch(\"DB_PASSWORD\", \"#{name}_password\") %>"
         when "mysql"
           lines << "  host: <%= ENV.fetch(\"DB_HOST\", \"localhost\") %>"
           lines << "  port: <%= ENV.fetch(\"DB_PORT\", \"3306\") %>"

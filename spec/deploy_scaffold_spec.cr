@@ -1,5 +1,6 @@
 require "spec"
 require "file_utils"
+require "socket"
 require "json"
 require "yaml"
 require "../src/saci"
@@ -53,7 +54,9 @@ describe "deployment/config scaffold" do
       end
       with_deploy_app("dbpostgres", db: "postgres") do |dir|
         url = Saci::ConfigFile.database_url("test", path: File.join(dir, "config", "database.yml"))
-        url.should eq("postgres://postgres@localhost:5432/dbpostgres_test")
+        url.should match(%r{\Apostgres://dbpostgres:dbpostgres_password@127\.0\.0\.1:\d+/dbpostgres_test\z})
+        port = url.not_nil!.split(':').last.split('/').first
+        port.should_not eq("5432")
       end
       with_deploy_app("dbmysql", db: "mysql") do |dir|
         url = Saci::ConfigFile.database_url("test", path: File.join(dir, "config", "database.yml"))
