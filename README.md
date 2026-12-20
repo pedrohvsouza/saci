@@ -291,7 +291,10 @@ end
 
 A middleware is a plain `HTTP::Handler`. Built-in handlers can be disabled
 at runtime and still work as `insert_before` / `insert_after` / `swap`
-targets. `saci middleware` prints the resolved chain.
+targets. `saci middleware` prints the resolved chain. The built-in health
+check (`config.healthcheck_path`, `/up` by default) answers only when the
+router has no route for that path; an app route, such as the generated
+`HealthController`, takes precedence.
 
 Static files and `send_file` answer single byte ranges (`bytes=a-b`,
 `bytes=a-`, `bytes=-n`) with `206 Partial Content` and `Content-Range`,

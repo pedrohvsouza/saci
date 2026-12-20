@@ -29,6 +29,13 @@ class MiddlewareEchoController < Saci::Controller
   end
 end
 
+class MiddlewareHealthRouteController < Saci::Controller
+  def show
+    response.headers["X-Health"] = "route"
+    render plain: "app route", status: 200
+  end
+end
+
 class MiddlewareRecorder
   include HTTP::Handler
 
@@ -554,6 +561,23 @@ describe Saci::Middleware::HealthCheck do
 
       head = app.head("/up")
       head.status_code.should eq(200)
+      head.body.should be_empty
+    end
+  end
+
+  it "lets an app route for the health path win" do
+    router = Saci::Router.new.draw do |r|
+      r.get "/up", MiddlewareHealthRouteController, :show
+    end
+    Saci::TestSession.serve(router, config: Saci::Configuration.new) do |app|
+      response = app.get("/up")
+      response.status_code.should eq(200)
+      response.body.should eq("app route")
+      response.headers["X-Health"].should eq("route")
+
+      head = app.head("/up")
+      head.status_code.should eq(200)
+      head.headers["X-Health"].should eq("route")
       head.body.should be_empty
     end
   end

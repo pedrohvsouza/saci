@@ -698,8 +698,9 @@ module Saci
       end
 
       # Dependency-free liveness/readiness endpoint (Rails' `GET /up`).
-      # Kept as an explicit route so it works even when the framework build
-      # has no health middleware.
+      # Registered as an explicit route so it works even when the framework
+      # build has no health middleware, and the built-in middleware yields to
+      # this route when it is present.
       def self.health_controller : String
         <<-CRYSTAL
         class HealthController < ApplicationController

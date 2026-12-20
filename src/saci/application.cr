@@ -51,6 +51,9 @@ module Saci
     end
 
     def initialize(@router : Router, @config : Configuration = Saci.config)
+      @config.middleware.each do |entry|
+        entry.router = @router if entry.is_a?(Middleware::HealthCheck)
+      end
     end
 
     # `saci routes --boot` runs the app with this set: once booted, the

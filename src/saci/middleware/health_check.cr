@@ -1,8 +1,8 @@
 module Saci
   module Middleware
     # Built-in liveness endpoint (`GET /up` by default, Rails 8's generated
-    # route). It answers before the router and therefore works for apps with no
-    # `/up` route.
+    # route). It answers before the router when the router has no route for
+    # the path; an app route for the same path wins.
     #
     # ```
     # Saci.configure do |config|
@@ -16,6 +16,8 @@ module Saci
     class HealthCheck
       include HTTP::Handler
       include Conditional
+
+      property router : Router? = nil
 
       def initialize(@config : Configuration)
         @path = nil
@@ -54,6 +56,9 @@ module Saci
         request = context.request
         return call_next(context) unless request.method.in?("GET", "HEAD")
         return call_next(context) unless request.path == configured_path
+        if router = @router
+          return call_next(context) if router.find(request.method, configured_path)
+        end
 
         unless silence?
           Saci.logger.info { "Health check: #{request.method} #{configured_path}" }
