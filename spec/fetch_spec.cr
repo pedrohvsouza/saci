@@ -1,6 +1,8 @@
 require "spec"
 require "socket"
 require "file_utils"
+require "http/server"
+require "openssl"
 require "../src/saci"
 
 alias FetchHandler = Proc(HTTP::Request, IO, Int32, Nil)
@@ -89,6 +91,52 @@ def fetch_file_handler(etag : String, truncate_first : Int32? = nil) : FetchHand
     end
     nil
   end
+end
+
+def with_http_fetch_server(handler : HTTP::Server::Context ->, &)
+  server = HTTP::Server.new { |context| handler.call(context) }
+  address = server.bind_tcp("127.0.0.1", 0)
+  spawn { server.listen }
+  begin
+    yield "http://127.0.0.1:#{address.port}"
+  ensure
+    server.close rescue nil
+  end
+end
+
+def run_openssl!(args : Array(String)) : Nil
+  error = IO::Memory.new
+  status = Process.run("openssl", args, output: IO::Memory.new, error: error)
+  raise "openssl #{args.first} failed: #{error}" unless status.success?
+end
+
+def generate_tls_certs(dir : String) : {String, String, String}
+  Dir.mkdir_p(dir)
+  root_key = File.join(dir, "root.key")
+  root_cert = File.join(dir, "root.pem")
+  inter_key = File.join(dir, "intermediate.key")
+  inter_csr = File.join(dir, "intermediate.csr")
+  inter_cert = File.join(dir, "intermediate.pem")
+  inter_ext = File.join(dir, "intermediate.ext")
+  server_key = File.join(dir, "server.key")
+  server_csr = File.join(dir, "server.csr")
+  server_cert = File.join(dir, "server.pem")
+  server_ext = File.join(dir, "server.ext")
+
+  run_openssl!(["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", root_key, "-out", root_cert,
+                "-days", "2", "-subj", "/CN=Saci Fetch Test Root",
+                "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign,cRLSign"])
+  File.write(inter_ext, "basicConstraints=critical,CA:TRUE,pathlen:0\nkeyUsage=critical,keyCertSign,cRLSign\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid,issuer\n")
+  run_openssl!(["req", "-newkey", "rsa:2048", "-nodes", "-keyout", inter_key, "-out", inter_csr,
+                "-subj", "/CN=Saci Fetch Test Intermediate"])
+  run_openssl!(["x509", "-req", "-in", inter_csr, "-CA", root_cert, "-CAkey", root_key, "-CAcreateserial",
+                "-out", inter_cert, "-days", "2", "-sha256", "-extfile", inter_ext])
+  File.write(server_ext, "basicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=IP:127.0.0.1,DNS:localhost\n")
+  run_openssl!(["req", "-newkey", "rsa:2048", "-nodes", "-keyout", server_key, "-out", server_csr,
+                "-subj", "/CN=127.0.0.1"])
+  run_openssl!(["x509", "-req", "-in", server_csr, "-CA", inter_cert, "-CAkey", inter_key, "-CAcreateserial",
+                "-out", server_cert, "-days", "2", "-sha256", "-extfile", server_ext])
+  {inter_cert, server_cert, server_key}
 end
 
 describe Saci::Fetch do
@@ -379,6 +427,241 @@ describe Saci::Fetch do
     with_fetch_server(chunked) do |server|
       expect_raises(Saci::Fetch::TooLarge) { fetch_client(max_bytes: 2500).get(server.url("/")) }
       fetch_client(max_bytes: 5000).get(server.url("/")).bytes.should eq(5000)
+    end
+  end
+
+  it "reads file:// URLs into memory and copies downloads atomically" do
+    source = File.join(FETCH_TMP, "source.csv")
+    content = "a,b\n1,2\n"
+    File.write(source, content)
+    url = "file://#{source}"
+
+    result = Saci::Fetch.get(url)
+    result.status.should eq(200)
+    result.url.should eq(url)
+    result.body.should eq(content)
+    result.path.should be_nil
+    result.sha256.should eq(Digest::SHA256.hexdigest(content))
+    result.bytes.should eq(content.bytesize)
+    result.content_length.should eq(content.bytesize)
+    result.etag.should be_nil
+    result.last_modified.should be_nil
+    result.attempts.should eq(1)
+    result.not_modified?.should be_false
+
+    target = File.join(FETCH_TMP, "copy.csv")
+    copy = Saci::Fetch.download(url, to: target)
+    copy.status.should eq(200)
+    copy.path.should eq(target)
+    copy.body.should be_nil
+    copy.sha256.should eq(result.sha256)
+    copy.bytes.should eq(content.bytesize)
+    File.read(target).should eq(content)
+    File.exists?("#{target}.part").should be_false
+
+    big_target = File.join(FETCH_TMP, "too-big.csv")
+    expect_raises(Saci::Fetch::TooLarge) { Saci::Fetch.download(url, to: big_target, max_bytes: 4) }
+    File.exists?(big_target).should be_false
+    File.exists?("#{big_target}.part").should be_false
+
+    expect_raises(Saci::Fetch::Error, /GET file:/) do
+      Saci::Fetch.get("file://#{File.join(FETCH_TMP, "missing.csv")}")
+    end
+  end
+
+  it "sends HEAD requests with the same retries and redirects" do
+    requests = [] of String
+    handler = ->(ctx : HTTP::Server::Context) do
+      requests << "#{ctx.request.method} #{ctx.request.path}"
+      case ctx.request.path
+      when "/start"
+        ctx.response.status_code = 302
+        ctx.response.headers["Location"] = "/retry"
+      when "/retry"
+        if requests.count { |r| r == "HEAD /retry" } == 1
+          ctx.response.status_code = 503
+          ctx.response.headers["Retry-After"] = "2"
+        else
+          ctx.response.headers["ETag"] = %("h1")
+          ctx.response.headers["Last-Modified"] = "Wed, 09 Dec 2026 10:00:00 GMT"
+          ctx.response.headers["Content-Length"] = "12345"
+        end
+      when "/loop"
+        ctx.response.status_code = 307
+        ctx.response.headers["Location"] = "/loop"
+      else
+        ctx.response.status_code = 404
+      end
+    end
+    with_http_fetch_server(handler) do |base|
+      sleeps = [] of Time::Span
+      result = fetch_client(sleeps).head(base + "/start")
+      result.status.should eq(200)
+      result.etag.should eq(%("h1"))
+      result.last_modified.should eq("Wed, 09 Dec 2026 10:00:00 GMT")
+      result.content_length.should eq(12345)
+      result.url.should eq(base + "/retry")
+      result.body.should be_nil
+      result.bytes.should eq(0)
+      result.attempts.should eq(2)
+      result.redirects.should eq([base + "/retry"])
+      requests.should eq(["HEAD /start", "HEAD /retry", "HEAD /start", "HEAD /retry"])
+      sleeps.should eq([2.seconds])
+
+      expect_raises(Saci::Fetch::TooManyRedirects) { fetch_client(max_redirects: 2).head(base + "/loop") }
+    end
+  end
+
+  it "sends explicit validators to a missing destination and leaves it untouched on 304" do
+    last_modified = "Wed, 09 Dec 2026 10:00:00 GMT"
+    seen = [] of HTTP::Headers
+    handler = ->(ctx : HTTP::Server::Context) do
+      seen << ctx.request.headers.dup
+      if ctx.request.headers["If-None-Match"]? == %("v1") &&
+         ctx.request.headers["If-Modified-Since"]? == last_modified
+        ctx.response.status_code = 304
+      else
+        ctx.response.print "fresh"
+      end
+    end
+    with_http_fetch_server(handler) do |base|
+      target = File.join(FETCH_TMP, "release.csv")
+      result = Saci::Fetch.download(base + "/release.csv", to: target,
+        etag: %("v1"), last_modified: last_modified)
+      seen.last["If-None-Match"].should eq(%("v1"))
+      seen.last["If-Modified-Since"].should eq(last_modified)
+      result.not_modified?.should be_true
+      result.status.should eq(304)
+      result.path.should be_nil
+      result.etag.should eq(%("v1"))
+      result.last_modified.should eq(last_modified)
+      File.exists?(target).should be_false
+      File.exists?("#{target}.part").should be_false
+
+      File.write(target, "old copy")
+      existing = Saci::Fetch.download(base + "/release.csv", to: target,
+        etag: %("v1"), last_modified: last_modified)
+      existing.not_modified?.should be_true
+      existing.path.should eq(target)
+      existing.sha256.should eq(Digest::SHA256.hexdigest("old copy"))
+      File.read(target).should eq("old copy")
+
+      fresh_target = File.join(FETCH_TMP, "fresh.csv")
+      fresh = Saci::Fetch.download(base + "/release.csv", to: fresh_target, etag: %("v1"))
+      fresh.not_modified?.should be_false
+      File.read(fresh_target).should eq("fresh")
+    end
+  end
+
+  it "requests with form, body and cookies shared across calls" do
+    seen = [] of {String, String, HTTP::Headers, String}
+    handler = ->(ctx : HTTP::Server::Context) do
+      body = ctx.request.body.try(&.gets_to_end) || ""
+      seen << {ctx.request.method, ctx.request.path, ctx.request.headers.dup, body}
+      case ctx.request.path
+      when "/login"
+        ctx.response.headers.add("Set-Cookie", "sid=abc; Path=/; HttpOnly")
+        ctx.response.print "logged in"
+      when "/submit"
+        if ctx.request.headers["Cookie"]? == "sid=abc"
+          ctx.response.print "ok #{body}"
+        else
+          ctx.response.status_code = 401
+          ctx.response.print "no cookie"
+        end
+      when "/raw"
+        ctx.response.print "#{ctx.request.method} #{ctx.request.headers["Content-Type"]?} #{body}"
+      when "/redirect"
+        ctx.response.status_code = 303
+        ctx.response.headers["Location"] = "/submit"
+      when "/retry"
+        if seen.count { |r| r[0] == "POST" && r[1] == "/retry" } == 1
+          ctx.response.status_code = 502
+          ctx.response.print "busy"
+        else
+          ctx.response.print "retried"
+        end
+      else
+        ctx.response.status_code = 404
+      end
+    end
+    with_http_fetch_server(handler) do |base|
+      jar = HTTP::Cookies.new
+      login = Saci::Fetch.request("GET", base + "/login", cookies: jar)
+      login.body.should eq("logged in")
+      jar["sid"]?.not_nil!.value.should eq("abc")
+
+      submit = Saci::Fetch.request(:post, base + "/submit", form: {"name" => "Ada"}, cookies: jar)
+      submit.status.should eq(200)
+      submit.body.should eq("ok name=Ada")
+      seen.last[2]["Content-Type"]?.should eq("application/x-www-form-urlencoded")
+      seen.last[2]["Cookie"]?.should eq("sid=abc")
+
+      raw = Saci::Fetch.request("PUT", base + "/raw", body: "payload",
+        headers: HTTP::Headers{"Content-Type" => "text/plain"})
+      raw.body.should eq("PUT text/plain payload")
+      raw.sha256.should eq(Digest::SHA256.hexdigest("PUT text/plain payload"))
+
+      redirected = Saci::Fetch.request("POST", base + "/redirect", form: {"a" => "1"}, cookies: jar)
+      redirected.status.should eq(200)
+      redirected.body.should eq("ok ")
+      seen.last[0].should eq("GET")
+      seen.last[2]["Cookie"]?.should eq("sid=abc")
+
+      sleeps = [] of Time::Span
+      retried = fetch_client(sleeps).request("POST", base + "/retry", form: {"x" => "1"})
+      retried.body.should eq("retried")
+      retried.attempts.should eq(2)
+      sleeps.size.should eq(1)
+    end
+  end
+
+  it "verifies TLS servers with tls: and ca_file:" do
+    pending!("openssl CLI is not available") unless Process.find_executable("openssl")
+    cert_dir = File.join(FETCH_TMP, "tls")
+    intermediate, server_cert, server_key = generate_tls_certs(cert_dir)
+    context = OpenSSL::SSL::Context::Server.new
+    context.certificate_chain = server_cert
+    context.private_key = server_key
+    seen = [] of String
+    server = HTTP::Server.new do |ctx|
+      seen << "#{ctx.request.method} #{ctx.request.path}"
+      ctx.response.print(ctx.request.path == "/download" ? FETCH_DATA : "secure")
+    end
+    address = server.bind_tls("127.0.0.1", 0, context)
+    spawn { server.listen }
+    begin
+      base = "https://127.0.0.1:#{address.port}"
+      default_client = Saci::Fetch::Client.new(retries: 0)
+      error = expect_raises(Saci::Fetch::NetworkError) { default_client.get(base + "/") }
+      error.cause.should_not be_nil
+
+      ok = Saci::Fetch.get(base + "/", ca_file: intermediate)
+      ok.status.should eq(200)
+      ok.body.should eq("secure")
+
+      client_context = OpenSSL::SSL::Context::Client.new
+      client_context.ca_certificates = intermediate
+      client_context.add_x509_verify_flags(OpenSSL::SSL::X509VerifyFlags::PARTIAL_CHAIN)
+      via_tls = Saci::Fetch.get(base + "/", tls: client_context)
+      via_tls.body.should eq("secure")
+
+      target = File.join(FETCH_TMP, "tls-download.csv")
+      download = Saci::Fetch.download(base + "/download", to: target, ca_file: intermediate)
+      download.sha256.should eq(FETCH_SHA)
+      File.read(target).should eq(FETCH_DATA)
+
+      head = Saci::Fetch.head(base + "/", ca_file: intermediate)
+      head.status.should eq(200)
+      head.content_length.should eq(6)
+
+      jar = HTTP::Cookies.new
+      post = Saci::Fetch.request("POST", base + "/", form: {"a" => "1"}, ca_file: intermediate, cookies: jar)
+      post.body.should eq("secure")
+      seen.should contain("HEAD /")
+      seen.should contain("POST /")
+    ensure
+      server.close rescue nil
     end
   end
 end

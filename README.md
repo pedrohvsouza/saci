@@ -1921,6 +1921,16 @@ result.sha256   # => "9f86d0..."
 result.bytes    # => 1834
 result.fetched_at
 
+head = Saci::Fetch.head("https://example.org/census.zip")
+head.status          # => 200
+head.etag
+head.last_modified
+head.content_length  # => 734003200 (nil when the server omits it)
+head.url             # => final URL after redirects
+
+local = Saci::Fetch.get("file:///srv/mirror/data.json")
+Saci::Fetch.download("file:///srv/mirror/census.csv", to: "data/raw/census.csv")
+
 cache = Saci::Fetch::FileCache.new("tmp/fetch")       # or MemoryCache.new
 census = Saci::Fetch.download("https://example.org/census.zip",
   to: "data/raw/census.zip", cache: cache, max_bytes: 2_000_000_000)
@@ -1929,6 +1939,17 @@ census.not_modified?  # => true when the server answered 304 (the file is kept)
 
 # Conditional GET with validators kept elsewhere (e.g. a raw-data table):
 Saci::Fetch.get(url, etag: row.etag, last_modified: row.last_modified).not_modified?
+
+# Other methods, form bodies and a cookie jar shared across calls:
+jar = HTTP::Cookies.new
+Saci::Fetch.request("GET", "https://example.org/login", cookies: jar)
+page = Saci::Fetch.request("POST", "https://example.org/export",
+  form: {"year" => "2026"}, cookies: jar)
+Saci::Fetch.request("PUT", api_url, body: payload,
+  headers: HTTP::Headers{"Content-Type" => "application/json"})
+
+# Servers with a private CA or an omitted intermediate certificate:
+Saci::Fetch.get("https://example.org/data.json", ca_file: "cert/intermediate.pem")
 ```
 
 - **Retries**: network errors, timeouts, truncated bodies, 5xx and 429 are
@@ -1941,16 +1962,27 @@ Saci::Fetch.get(url, etag: row.etag, last_modified: row.last_modified).not_modif
 - **Timeouts**: `connect_timeout:` (10 s) and `read_timeout:` (60 s).
 - **Redirects**: followed up to `max_redirects:` (5), then
   `Saci::Fetch::TooManyRedirects`. `Authorization` and `Cookie` are not
-  sent to another origin, and non-HTTP locations are refused.
+  sent to another origin, and redirects to non-HTTP locations are refused.
 - **Conditional GET**: with a cache (or explicit `etag:` /
   `last_modified:`) the request sends `If-None-Match` /
-  `If-Modified-Since`. A 304 returns the cached body or file, with
-  `not_modified?` set.
+  `If-Modified-Since`; explicit validators are sent even when a download's
+  `to:` file does not exist yet. A 304 returns the cached body or file, with
+  `not_modified?` set, and leaves `to:` untouched.
 - **Downloads**: `to:` streams the body into `<to>.part` and hashes it
   while writing. The file is renamed into place when it is complete. After
   a dropped connection, in the same call or a later one, the download
   resumes with `Range` and `If-Range` (strong `ETag` or `Last-Modified`).
-  If the file changed on the server, it starts over.
+  If the file changed on the server, it starts over. `file://` URLs are
+  copied through the same `<to>.part` path with the same SHA-256 result.
+- **Other requests**: `Saci::Fetch.request(method, url, form:, body:,
+  headers:, cookies:)` shares the retries, timeouts and redirects. `form:`
+  is URL-encoded and sets `Content-Type: application/x-www-form-urlencoded`.
+  Pass an `HTTP::Cookies` jar as `cookies:` to keep `Set-Cookie` values across
+  calls and send them back on later requests.
+- **TLS**: every call (and `Saci::Fetch::Client.new`) accepts `tls:` with an
+  `OpenSSL::SSL::Context::Client`, or `ca_file:` pointing at a PEM file with
+  extra trusted CA certificates, including an intermediate the server does
+  not send.
 - **Size limit**: `max_bytes:` checks `Content-Length` and the streamed
   size and raises `Saci::Fetch::TooLarge`, deleting the partial file.
 
