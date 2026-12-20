@@ -1650,6 +1650,11 @@ def show
 end
 ```
 
+- `stale?` and `fresh_when` emit weak ETags (`W/"<hash>"`) by default;
+  pass `strong: true` (`stale?(etag: digest, strong: true)`) for a strong
+  `"<hash>"` validator, as CDNs and range requests expect. `If-None-Match`
+  is still compared weakly for GET and HEAD. `weak_etag(fragment)` and
+  `strong_etag(fragment)` format an ETag directly.
 - Stores: `MemoryStore` (LRU, with stampede protection through
   `race_condition_ttl:`), `RedisStore`, and `DbStore` (one portable table;
   `trim` and `prune_expired` handle cleanup).

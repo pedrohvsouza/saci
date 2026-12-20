@@ -23,6 +23,26 @@ class CacheItemController < Saci::Controller
     return unless stale?(rec)
     render text: "record"
   end
+
+  def strongly_etagged
+    return unless stale?(etag: "abc", strong: true)
+    render text: "strong-body"
+  end
+
+  def strong_fresh
+    fresh_when(etag: "z9", strong: true)
+    render text: "strong-fresh-body" unless performed?
+  end
+
+  def strong_record
+    rec = CacheWidget.new(id: 5_i64, updated_at: Time.unix(1000))
+    return unless stale?(rec, strong: true)
+    render text: "strong-record-body"
+  end
+
+  def etag_helpers
+    render text: strong_etag("abc") + "|" + weak_etag("abc")
+  end
 end
 
 class CacheWidget < Saci::Record::Base
@@ -36,6 +56,10 @@ def caching_router : Saci::Router
     r.get "/expiring", CacheItemController, :expiring
     r.get "/fresh", CacheItemController, :fresh
     r.get "/widget", CacheItemController, :with_record
+    r.get "/strong", CacheItemController, :strongly_etagged
+    r.get "/strong-fresh", CacheItemController, :strong_fresh
+    r.get "/strong-record", CacheItemController, :strong_record
+    r.get "/etag-helpers", CacheItemController, :etag_helpers
   end
 end
 
@@ -47,6 +71,7 @@ describe "HTTP caching" do
       first.body.should eq("body")
       etag = first.headers["ETag"]?
       etag.should_not be_nil
+      etag.not_nil!.should start_with("W/")
       first.headers["Last-Modified"]?.should_not be_nil
 
       second = app.get("/etagged", HTTP::Headers{"If-None-Match" => etag.not_nil!})
@@ -54,6 +79,39 @@ describe "HTTP caching" do
 
       third = app.get("/etagged", HTTP::Headers{"If-None-Match" => %("something-else")})
       third.status_code.should eq(200)
+    end
+  end
+
+  it "emits strong ETags and still 304s with weak If-None-Match comparison" do
+    Saci::TestSession.serve(caching_router) do |app|
+      digest = Saci.etag_digest("abc")
+
+      first = app.get("/strong")
+      first.status_code.should eq(200)
+      first.body.should eq("strong-body")
+      etag = first.headers["ETag"].not_nil!
+      etag.should eq(%("#{digest}"))
+      etag.should_not start_with("W/")
+
+      app.get("/strong", HTTP::Headers{"If-None-Match" => etag}).status_code.should eq(304)
+      app.get("/strong", HTTP::Headers{"If-None-Match" => "W/#{etag}"}).status_code.should eq(304)
+      app.head("/strong", HTTP::Headers{"If-None-Match" => "W/#{etag}"}).status_code.should eq(304)
+      app.get("/strong", HTTP::Headers{"If-None-Match" => %("other")}).status_code.should eq(200)
+
+      fresh = app.get("/strong-fresh")
+      fresh.status_code.should eq(200)
+      fresh_etag = fresh.headers["ETag"].not_nil!
+      fresh_etag.should eq(%("#{Saci.etag_digest("z9")}"))
+      fresh_etag.should_not start_with("W/")
+      app.get("/strong-fresh", HTTP::Headers{"If-None-Match" => fresh_etag}).status_code.should eq(304)
+
+      record = app.get("/strong-record")
+      record.status_code.should eq(200)
+      record_etag = record.headers["ETag"].not_nil!
+      record_etag.should_not start_with("W/")
+      app.get("/strong-record", HTTP::Headers{"If-None-Match" => record_etag}).status_code.should eq(304)
+
+      app.get("/etag-helpers").body.should eq("\"#{digest}\"|W/\"#{digest}\"")
     end
   end
 

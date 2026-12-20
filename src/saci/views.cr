@@ -730,12 +730,15 @@ module Saci
     #
     # Sets validators, replies 304 when the client copy is fresh, and returns
     # false in that case (so the `return unless` idiom skips rendering).
-    def stale?(etag : String? = nil, last_modified : Time? = nil) : Bool
-      response.headers["ETag"] = weak_etag(etag) if etag
+    # The ETag is weak by default; pass `strong: true` for `"<hash>"`.
+    # `If-None-Match` is compared weakly for GET/HEAD either way.
+    def stale?(etag : String? = nil, last_modified : Time? = nil, strong : Bool = false) : Bool
+      validator = etag.try { |tag| strong ? strong_etag(tag) : weak_etag(tag) }
+      response.headers["ETag"] = validator if validator
       if time = last_modified
         response.headers["Last-Modified"] = time.to_utc.to_s("%a, %d %b %Y %H:%M:%S GMT")
       end
-      if cache_fresh?(etag, last_modified)
+      if cache_fresh?(validator, last_modified)
         head :not_modified
         false
       else
@@ -745,21 +748,21 @@ module Saci
 
     # Record overload: etag from table/id/updated_at, last-modified from
     # `updated_at` when the column exists.
-    def stale?(record : Saci::Record::Base) : Bool
+    def stale?(record : Saci::Record::Base, strong : Bool = false) : Bool
       pk = record.class.primary_key_name
       id_value = record.__saci_get_attr(pk)
       updated = record.__saci_get_attr("updated_at")
       tag = updated.is_a?(Time) ? "#{record.class.table_name}/#{id_value}-#{updated.to_unix}" : "#{record.class.table_name}/#{id_value}"
-      stale?(etag: tag, last_modified: updated.is_a?(Time) ? updated : nil)
+      stale?(etag: tag, last_modified: updated.is_a?(Time) ? updated : nil, strong: strong)
     end
 
     # Same as `stale?` without the boolean (use, then render unconditionally).
-    def fresh_when(etag : String? = nil, last_modified : Time? = nil) : Nil
-      stale?(etag: etag, last_modified: last_modified)
+    def fresh_when(etag : String? = nil, last_modified : Time? = nil, strong : Bool = false) : Nil
+      stale?(etag: etag, last_modified: last_modified, strong: strong)
     end
 
-    def fresh_when(record : Saci::Record::Base) : Nil
-      stale?(record)
+    def fresh_when(record : Saci::Record::Base, strong : Bool = false) : Nil
+      stale?(record, strong: strong)
     end
 
     # `Cache-Control: max-age=N, public|private`.
@@ -768,16 +771,26 @@ module Saci
       response.headers["Cache-Control"] = "max-age=#{duration.total_seconds.to_i}, #{scope}"
     end
 
-    private def weak_etag(fragment : String) : String
+    # Formats `fragment` as a weak ETag (`W/"<hash>"`); an ETag passed in
+    # already is returned unchanged.
+    def weak_etag(fragment : String) : String
       return fragment if fragment.starts_with?("W/") || (fragment.starts_with?("\"") && fragment.ends_with?("\""))
       "W/\"#{Saci.etag_digest(fragment)}\""
+    end
+
+    # Formats `fragment` as a strong ETag (`"<hash>"`), dropping `W/` from
+    # an ETag passed in already.
+    def strong_etag(fragment : String) : String
+      fragment = fragment[2..] if fragment.starts_with?("W/")
+      return fragment if fragment.starts_with?("\"") && fragment.ends_with?("\"")
+      "\"#{Saci.etag_digest(fragment)}\""
     end
 
     private def cache_fresh?(etag : String?, last_modified : Time?) : Bool
       if inm = request.headers["If-None-Match"]?
         return true if inm.strip == "*"
         if tag = etag
-          ours = normalize_etag(weak_etag(tag))
+          ours = normalize_etag(tag)
           return true if inm.split(",").any? { |candidate| normalize_etag(candidate) == ours }
         end
       end
