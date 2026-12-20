@@ -42,6 +42,25 @@ describe "database adapters" do
     end
   end
 
+  it "infers the adapter of an unregistered DB.open from its URI" do
+    path = "#{SPEC_TMP}/saci_adapter_uri_probe.db"
+    File.delete(path) if File.exists?(path)
+    db = DB.open("sqlite3://#{path}")
+    begin
+      Saci::Record.adapter_of(db).should eq(:sqlite)
+      db.saci_uri = URI.parse("postgres://localhost/app")
+      Saci::Record.adapter_of(db).should eq(:postgres)
+      db.saci_uri = URI.parse("postgresql://localhost/app")
+      Saci::Record.adapter_of(db).should eq(:postgres)
+      db.saci_uri = URI.parse("mysql://root@localhost/app")
+      Saci::Record.adapter_of(db).should eq(:mysql)
+      db.using_connection { |conn| Saci::Record.adapter_of(conn).should eq(:mysql) }
+    ensure
+      db.close
+      File.delete(path) if File.exists?(path)
+    end
+  end
+
   it "quotes identifiers per adapter" do
     Saci::Record.quote("users", :sqlite).should eq(%("users"))
     Saci::Record.quote("users", :postgres).should eq(%("users"))
@@ -822,5 +841,67 @@ end
 {% else %}
   pending "live MySQL enum/array/precision (set MYSQL_URL at compile time, e.g. mysql://saci:saci@127.0.0.1:53306/saci_test)" do
     raise "needs MYSQL_URL"
+  end
+{% end %}
+
+{% if env("PG_URL") %}
+  describe "adapter inference live (PostgreSQL)" do
+    it "detects unregistered DB.open handles from postgres and postgresql URLs" do
+      url = ENV["PG_URL"]?
+      next if url.nil?
+      db : DB::Database? = nil
+      begin
+        db = DB.open(url)
+      rescue
+        next
+      end
+      db = db.as(DB::Database)
+      begin
+        Saci::Record.adapter_of(db).should eq(:postgres)
+      ensure
+        db.close
+      end
+
+      alt = url.sub(/\Apostgres(ql)?:/, "postgresql:")
+      db2 : DB::Database? = nil
+      begin
+        db2 = DB.open(alt)
+      rescue
+        next
+      end
+      db2 = db2.as(DB::Database)
+      begin
+        Saci::Record.adapter_of(db2).should eq(:postgres)
+      ensure
+        db2.close
+      end
+    end
+  end
+{% else %}
+  pending "live PostgreSQL adapter inference (set PG_URL at compile time)" do
+  end
+{% end %}
+
+{% if env("MYSQL_URL") %}
+  describe "adapter inference live (MySQL)" do
+    it "detects unregistered DB.open handles from their URL" do
+      url = ENV["MYSQL_URL"]?
+      next if url.nil?
+      db : DB::Database? = nil
+      begin
+        db = DB.open(url)
+      rescue
+        next
+      end
+      db = db.as(DB::Database)
+      begin
+        Saci::Record.adapter_of(db).should eq(:mysql)
+      ensure
+        db.close
+      end
+    end
+  end
+{% else %}
+  pending "live MySQL adapter inference (set MYSQL_URL at compile time)" do
   end
 {% end %}

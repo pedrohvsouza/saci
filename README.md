@@ -1092,6 +1092,12 @@ Record.connected_to("analytics") { Event.count }
   `GET_LOCK`, both on one pinned connection; SQLite uses a row in
   `saci_advisory_locks`, polled while waiting, and reclaims rows left by
   dead processes on the same host. Nested calls for the same key re-enter.
+  Handles opened directly with `DB.open(url)` are detected from the URL
+  scheme even when not registered with `Record`; pass `adapter:` to either
+  helper for a connection whose adapter cannot be inferred.
+- `saci db:create` creates missing databases and reports an existing one as
+  `already exists` with exit status 0 on SQLite, PostgreSQL and MySQL, so
+  setup scripts can run it more than once.
 - **Statement timeouts**: `Record.with_statement_timeout(2.seconds) { ... }`
   runs the block in a transaction where any slower statement is cancelled
   and raises `StatementTimeout` (PostgreSQL `statement_timeout`; MySQL

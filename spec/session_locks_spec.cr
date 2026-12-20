@@ -186,6 +186,48 @@ describe "advisory locks and statement timeouts" do
         end
       end
 
+      it "uses unregistered DB.open handles and explicit adapter overrides" do
+        url = ENV["PG_URL"]?
+        next if url.nil?
+        db : DB::Database? = nil
+        begin
+          db = DB.open(url)
+        rescue
+          next
+        end
+        db = db.as(DB::Database)
+        begin
+          Saci::Record.adapter_of(db).should eq(:postgres)
+          key = Random.rand(1_000_000_000) + 1
+          Saci::Record.try_advisory_lock(key, db: db) do
+            Saci::Record.select_value("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objid = #{key}", db: db).should eq(1)
+          end.should be_true
+          Saci::Record.select_value("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objid = #{key}", db: db).should eq(0)
+        ensure
+          db.close
+        end
+
+        conn : DB::Connection? = nil
+        begin
+          conn = DB.connect(url)
+        rescue
+          next
+        end
+        conn = conn.as(DB::Connection)
+        begin
+          key1 = Random.rand(1_000_000_000) + 1
+          Saci::Record.with_advisory_lock(key1, db: conn, adapter: :postgres) do
+            Saci::Record.select_value("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objid = #{key1}", db: conn).should eq(1)
+          end
+          key2 = Random.rand(1_000_000_000) + 1
+          Saci::Record.try_advisory_lock(key2, db: conn, adapter: :postgres) do
+            Saci::Record.select_value("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objid = #{key2}", db: conn).should eq(1)
+          end.should be_true
+        ensure
+          conn.close
+        end
+      end
+
       it "cancels slow statements, restores the setting and maps the error" do
         db = Saci::Record.establish_connection("locks_pg", ENV["PG_URL"])
         begin

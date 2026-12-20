@@ -200,21 +200,33 @@ module Saci
       url ? adapter_for_url(url) : :sqlite
     end
 
-    # Adapter behind a live handle (transaction connections resolve to
-    # their owning database via this fiber's transaction stack).
+    # Adapter behind a live handle. Registered connections use their
+    # recorded URL; an unregistered `DB.open(url)` is detected from the URI
+    # it was opened with; transaction connections resolve to their owning
+    # database (and pooled connections to their context database).
     def self.adapter_of(db : DB::Database | DB::Connection) : Adapter
       if db.is_a?(DB::Database)
-        found_name = @@databases_mutex.synchronize do
-          @@databases.each_key.find { |name| @@databases[name]? == db }
+        if uri = db.saci_uri
+          adapter_for_url(uri.to_s)
+        else
+          found_name = @@databases_mutex.synchronize do
+            @@databases.each_key.find { |name| @@databases[name]? == db }
+          end
+          found_name ? adapter_for_name(found_name) : :sqlite
         end
-        found_name ? adapter_for_name(found_name) : :sqlite
       else
         owner = @@tx_mutex.synchronize do
           @@tx_stacks[Fiber.current.object_id]?.try do |stack|
             stack.find { |(_, conn)| conn == db }.try(&.[0])
           end
         end
-        owner ? adapter_of(owner) : adapter_for_name(current_database_name)
+        if owner
+          adapter_of(owner)
+        elsif (context = db.context).is_a?(DB::Database)
+          adapter_of(context)
+        else
+          adapter_for_name(current_database_name)
+        end
       end
     end
 

@@ -31,13 +31,13 @@ module Saci
     # use) plays the lock, polled every 50ms while waiting; a row left by a
     # dead process on the same host is reclaimed. Nested calls for the same
     # key on the same fiber re-enter without waiting. Returns the block's
-    # value.
-    def self.with_advisory_lock(key : String | Int, *, timeout : Time::Span? = nil, db : DB::Database | DB::Connection = connection, &)
+    # value. `adapter:` overrides adapter detection for raw handles.
+    def self.with_advisory_lock(key : String | Int, *, timeout : Time::Span? = nil, db : DB::Database | DB::Connection = connection, adapter : Adapter? = nil, &)
       name = key.to_s
       token = advisory_token(db, name)
       return yield if advisory_held_by_current?(token)
-      ad = adapter_of(db)
-      advisory_session(db) do |conn|
+      ad = adapter || adapter_of(db)
+      advisory_session(db, ad) do |conn|
         acquire_advisory_lock(conn, ad, key, timeout)
         advisory_hold(token)
         begin
@@ -53,15 +53,15 @@ module Saci
     # Like `with_advisory_lock`, but never waits: returns false without
     # running the block when another session holds the lock, true after
     # running it.
-    def self.try_advisory_lock(key : String | Int, *, db : DB::Database | DB::Connection = connection, &) : Bool
+    def self.try_advisory_lock(key : String | Int, *, db : DB::Database | DB::Connection = connection, adapter : Adapter? = nil, &) : Bool
       name = key.to_s
       token = advisory_token(db, name)
       if advisory_held_by_current?(token)
         yield
         return true
       end
-      ad = adapter_of(db)
-      advisory_session(db) do |conn|
+      ad = adapter || adapter_of(db)
+      advisory_session(db, ad) do |conn|
         return false unless try_acquire_advisory_lock(conn, ad, key)
         advisory_hold(token)
         begin
@@ -86,12 +86,12 @@ module Saci
       hash.unsafe_as(Int64)
     end
 
-    private def self.advisory_session(db : DB::Database | DB::Connection, &)
+    private def self.advisory_session(db : DB::Database | DB::Connection, ad : Adapter, &)
       if db.is_a?(DB::Connection)
         yield db
       elsif tx = tx_for_database(db)
         yield tx
-      elsif adapter_of(db) == :sqlite
+      elsif ad == :sqlite
         yield db
       else
         db.using_connection { |conn| yield conn }
