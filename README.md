@@ -1928,8 +1928,8 @@ head.last_modified
 head.content_length  # => 734003200 (nil when the server omits it)
 head.url             # => final URL after redirects
 
-local = Saci::Fetch.get("file:///srv/mirror/data.json")
-Saci::Fetch.download("file:///srv/mirror/census.csv", to: "data/raw/census.csv")
+local = Saci::Fetch.get("file:///srv/mirror/data.json", allow_file_urls: true)
+Saci::Fetch.download("file:///srv/mirror/census.csv", to: "data/raw/census.csv", allow_file_urls: true)
 
 cache = Saci::Fetch::FileCache.new("tmp/fetch")       # or MemoryCache.new
 census = Saci::Fetch.download("https://example.org/census.zip",
@@ -1973,7 +1973,9 @@ Saci::Fetch.get("https://example.org/data.json", ca_file: "cert/intermediate.pem
   a dropped connection, in the same call or a later one, the download
   resumes with `Range` and `If-Range` (strong `ETag` or `Last-Modified`).
   If the file changed on the server, it starts over. `file://` URLs are
-  copied through the same `<to>.part` path with the same SHA-256 result.
+  copied through the same `<to>.part` path with the same SHA-256 result;
+  they need `allow_file_urls: true`, so a URL that comes from a user can
+  never read local files.
 - **Other requests**: `Saci::Fetch.request(method, url, form:, body:,
   headers:, cookies:)` shares the retries, timeouts and redirects. `form:`
   is URL-encoded and sets `Content-Type: application/x-www-form-urlencoded`.

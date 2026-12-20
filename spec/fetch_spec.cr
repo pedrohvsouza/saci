@@ -436,7 +436,9 @@ describe Saci::Fetch do
     File.write(source, content)
     url = "file://#{source}"
 
-    result = Saci::Fetch.get(url)
+    expect_raises(Saci::Fetch::Error, /allow_file_urls/) { Saci::Fetch.get(url) }
+
+    result = Saci::Fetch.get(url, allow_file_urls: true)
     result.status.should eq(200)
     result.url.should eq(url)
     result.body.should eq(content)
@@ -450,7 +452,7 @@ describe Saci::Fetch do
     result.not_modified?.should be_false
 
     target = File.join(FETCH_TMP, "copy.csv")
-    copy = Saci::Fetch.download(url, to: target)
+    copy = Saci::Fetch.download(url, to: target, allow_file_urls: true)
     copy.status.should eq(200)
     copy.path.should eq(target)
     copy.body.should be_nil
@@ -460,12 +462,12 @@ describe Saci::Fetch do
     File.exists?("#{target}.part").should be_false
 
     big_target = File.join(FETCH_TMP, "too-big.csv")
-    expect_raises(Saci::Fetch::TooLarge) { Saci::Fetch.download(url, to: big_target, max_bytes: 4) }
+    expect_raises(Saci::Fetch::TooLarge) { Saci::Fetch.download(url, to: big_target, max_bytes: 4, allow_file_urls: true) }
     File.exists?(big_target).should be_false
     File.exists?("#{big_target}.part").should be_false
 
     expect_raises(Saci::Fetch::Error, /GET file:/) do
-      Saci::Fetch.get("file://#{File.join(FETCH_TMP, "missing.csv")}")
+      Saci::Fetch.get("file://#{File.join(FETCH_TMP, "missing.csv")}", allow_file_urls: true)
     end
   end
 

@@ -225,6 +225,7 @@ module Saci
       property headers : HTTP::Headers
       property cache : Cache?
       property? raise_on_error : Bool
+      property? allow_file_urls : Bool
       property tls : HTTP::Client::TLSContext
       property ca_file : String?
       property cookies : HTTP::Cookies?
@@ -235,7 +236,7 @@ module Saci
                      @connect_timeout : Time::Span = 10.seconds, @read_timeout : Time::Span = 60.seconds,
                      @max_redirects : Int32 = 5, max_bytes : Int? = nil,
                      headers : HTTP::Headers? = nil, @cache : Cache? = nil,
-                     @raise_on_error : Bool = true, user_agent : String = "Saci::Fetch/#{Saci::VERSION}",
+                     @raise_on_error : Bool = true, @allow_file_urls : Bool = false, user_agent : String = "Saci::Fetch/#{Saci::VERSION}",
                      @tls : HTTP::Client::TLSContext = nil, @ca_file : String? = nil,
                      @cookies : HTTP::Cookies? = nil)
         @max_bytes = max_bytes.try(&.to_i64)
@@ -664,9 +665,15 @@ module Saci
       end
 
       private def file_url?(url : String) : Bool
-        URI.parse(url).scheme.try(&.downcase) == "file"
-      rescue URI::Error
-        false
+        file = begin
+          URI.parse(url).scheme.try(&.downcase) == "file"
+        rescue URI::Error
+          false
+        end
+        if file && !@allow_file_urls
+          raise Error.new("#{url}: file:// URLs need allow_file_urls: true")
+        end
+        file
       end
 
       private def file_path(url : String) : String
