@@ -298,8 +298,8 @@ module Saci
         begin
           db.exec("CREATE DATABASE #{quote_identifier(name, adapter)}")
           true
-        rescue ex : DB::Error
-          return false if already_exists?(ex.message)
+        rescue ex
+          return false if already_exists?(ex)
           raise ex
         end
       end
@@ -322,9 +322,15 @@ module Saci
       end
     end
 
-    private def self.already_exists?(message : String?) : Bool
-      text = message || ""
-      text.includes?("already exists") || text.includes?("Duplicate database name")
+    private def self.already_exists?(ex : Exception) : Bool
+      {% if @top_level.has_constant?("PQ") %}
+        if error = ex.as?(PQ::PQError)
+          return error.field_message(:code) == "42P04"
+        end
+      {% end %}
+      text = ex.message || ""
+      text.includes?("already exists") || text.includes?("Duplicate database name") ||
+        (text.includes?("Can't create database") && text.includes?("database exists"))
     end
   end
 end
