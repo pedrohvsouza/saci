@@ -886,20 +886,31 @@ describe "saci runner" do
         File.write("src/etl/sources/census.cr", "module Census; end\n")
         Dir.mkdir_p("src/services")
         File.write("src/services/greeter.cr", "module Greeter; end\n")
+        Dir.mkdir_p("src/helpers")
+        File.write("src/helpers/view_helpers.cr", "module ViewHelpers; end\n")
+        Dir.mkdir_p("src/lib")
+        File.write("src/lib/tool.cr", "module Tool; end\n")
         File.write("src/routes.cr", "module AppRoutes; end\n")
         paths = Saci::CLI::Util.load_paths
         paths.should contain("src/etl")
         paths.should contain("src/views")
         paths.should_not contain("src/cli_load_paths.cr")
         paths.should_not contain("src/routes.cr")
+        paths.index("src/helpers").not_nil!.should be < paths.index("src/services").not_nil!
         paths.index("src/services").not_nil!.should be < paths.index("src/models").not_nil!
         paths.index("src/mailers").not_nil!.should be < paths.index("src/assets").not_nil!
 
         requires = Saci::CLI::Util.load_path_requires
         requires.should contain(%(require "../src/etl/**"\n))
+        requires.should contain(%(require "../src/helpers/**"\n))
+        requires.should contain(%(require "../src/lib/**"\n))
         requires.should_not contain("src/views")
         requires.should_not contain("src/assets")
         requires.should_not contain("cli_load_paths")
+        base = requires.index("../src/models/application_record").not_nil!
+        {"../src/helpers/**", "../src/services/**", "../src/etl/**", "../src/lib/**"}.each do |path|
+          requires.index(path).not_nil!.should be < base
+        end
         requires.index("../src/controllers/application_controller").not_nil!.should be < requires.index("../src/models/**").not_nil!
 
         File.write("db/seed.cr", "puts 1\n")
@@ -926,7 +937,7 @@ describe "saci runner" do
         File.write("config/application.yml", "load_paths:\n  - src/models\n  - src/etl/\n  - lib/geo/reader\n")
         Saci::CLI::Util.load_paths.should eq(["src/models", "src/etl", "lib/geo/reader.cr"])
         requires = Saci::CLI::Util.load_path_requires
-        requires.should eq(%(require "../src/models/application_record"\nrequire "../src/models/**"\nrequire "../src/etl/**"\nrequire "../lib/geo/reader"\n))
+        requires.should eq(%(require "../src/etl/**"\nrequire "../lib/geo/reader"\nrequire "../src/models/application_record"\nrequire "../src/models/**"\n))
 
         File.write("config/application.yml", "load_paths:\n  - src/**\n")
         paths = Saci::CLI::Util.load_paths

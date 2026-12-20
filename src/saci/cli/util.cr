@@ -233,10 +233,10 @@ module Saci
         end
       end
 
-      # Requires for `load_paths` from a runner in `from_dir` (`tmp/`): base
-      # classes (`application_record`, ...) first, then each directory with
-      # `**` and each file, in order. Directories without `.cr` files (views,
-      # assets) are skipped.
+      # Requires for `load_paths` from a runner in `from_dir` (`tmp/`):
+      # helper-like paths (no base class) first, then base classes
+      # (`application_record`, ...) followed by each directory with `**` and
+      # each file. Directories without `.cr` files (views, assets) are skipped.
       def self.load_path_requires(dir : String = Dir.current, from_dir : String = "tmp") : String
         paths = load_paths(dir)
         from = File.expand_path(from_dir, dir)
@@ -244,14 +244,19 @@ module Saci
           rel = relative_path(from, File.expand_path(path, dir))
           rel.starts_with?(".") ? rel : "./#{rel}"
         }
-        String.build do |io|
-          paths.each do |path|
-            next unless Dir.exists?(File.join(dir, path))
-            next unless base = APP_BASES[File.basename(path)]?
-            next unless File.exists?(File.join(dir, path, "#{base}.cr"))
-            io << "require \"" << target.call(File.join(path, base)) << "\"\n"
+        base_paths = [] of Tuple(String, String)
+        other_paths = [] of String
+        paths.each do |path|
+          full = File.join(dir, path)
+          base = APP_BASES[File.basename(path)]?
+          if Dir.exists?(full) && base && File.exists?(File.join(full, "#{base}.cr"))
+            base_paths << {path, base}
+          else
+            other_paths << path
           end
-          paths.each do |path|
+        end
+        String.build do |io|
+          other_paths.each do |path|
             full = File.join(dir, path)
             if Dir.exists?(full)
               next if Dir.glob(File.join(full, "**", "*.cr")).empty?
@@ -259,6 +264,12 @@ module Saci
             else
               io << "require \"" << target.call(path.rchop(".cr")) << "\"\n"
             end
+          end
+          base_paths.each do |(path, base)|
+            io << "require \"" << target.call(File.join(path, base)) << "\"\n"
+          end
+          base_paths.each do |(path, _base)|
+            io << "require \"" << target.call(path) << "/**\"\n"
           end
         end
       end
