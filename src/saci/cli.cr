@@ -326,7 +326,7 @@ module Saci
           destroy KIND NAME ...     remove generator output (see `saci help destroy`)
           serve (s)                 run the app (see `saci help serve`)
           test (t)                  run the spec suite (see `saci help test`)
-          task:list / task NAME     list/run lib/tasks/*.cr user tasks
+          task:list / task NAME     list/run lib/tasks/**/*.cr user tasks
           runner -e CODE|FILE       run code/file in app context (no boot)
           console [-e CODE]         minimal console (per-line compile; `exit` quits)
           db:migrate|rollback       run/roll back migrations (--all for every DB)

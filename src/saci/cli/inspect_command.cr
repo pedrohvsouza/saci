@@ -325,7 +325,7 @@ module Saci
             io << "require \"../config/environments/*\"\n" if Dir.exists?("config/environments")
             io << initializers_require_line
             io << Util.load_path_requires
-            io << "require \"../lib/tasks/*\"\n" if tasks_present
+            io << "require \"../lib/tasks/**\"\n" if tasks_present
             io << "\nenv_name = ENV.fetch(\"APP_ENV\", \"development\")\n"
             io << connect_app_line(db_default(name))
             io << "Saci::I18n.reload!\n"

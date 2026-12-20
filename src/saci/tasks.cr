@@ -88,7 +88,7 @@ module Saci
       definition = find?(name)
       unless definition
         available = names
-        hint = available.empty? ? "No tasks were loaded (expected lib/tasks/*.cr)." : "Available: #{available.join(", ")}."
+        hint = available.empty? ? "No tasks were loaded (expected lib/tasks/**/*.cr)." : "Available: #{available.join(", ")}."
         raise NotFound.new("Unknown task '#{name}'. #{hint}")
       end
       Saci::UnitOfWork.run(:task, name) { definition.block.call }
@@ -108,7 +108,7 @@ module Saci
   end
 end
 
-# Top-level DSL used by `lib/tasks/*.cr` (Rails/Rake-style). These are
+# Top-level DSL used by `lib/tasks/**/*.cr` (Rails/Rake-style). These are
 # private Object methods, so task files can call them without a namespace.
 def task(name : String, description : String = "", &block : -> Nil) : Nil
   Saci::Task.define(name, description, &block)

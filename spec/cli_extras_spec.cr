@@ -584,7 +584,31 @@ describe "saci task" do
         Saci::CLI.run(["task", "spec:marker"]).should eq(0)
         File.read("task_marker.txt").should eq("ran")
 
-        Saci::CLI::Inspect::Runner.wrapper_source(code_body: "1").should contain("../lib/tasks/*")
+        Saci::CLI::Inspect::Runner.wrapper_source(code_body: "1").should contain("../lib/tasks/**")
+      end
+    end
+  end
+
+  it "lists and runs tasks in subdirectories of lib/tasks" do
+    with_extras_app(name: "task_nested") do |dir|
+      Dir.cd(dir) do
+        link_framework_lib!
+        Dir.mkdir_p("lib/tasks/reports")
+        File.write("lib/tasks/reports/daily.cr", <<-CRYSTAL)
+          task "reports:daily", "Daily report" do
+            File.write("nested_task.txt", "ran")
+          end
+          CRYSTAL
+
+        entries = Saci::CLI::TaskCommand.scan
+        entry = entries.find { |e| e.name == "reports:daily" }
+        entry.should_not be_nil
+        entry.not_nil!.description.should eq("Daily report")
+        entry.not_nil!.path.should eq("lib/tasks/reports/daily.cr")
+        Saci::CLI::TaskCommand.runner_source("reports:daily").should contain(%(require "../lib/tasks/**"\n))
+        Saci::CLI::Inspect::Runner.wrapper_source(code_body: "1").should contain(%(require "../lib/tasks/**"\n))
+        Saci::CLI.run(["task", "reports:daily"]).should eq(0)
+        File.read("nested_task.txt").should eq("ran")
       end
     end
   end

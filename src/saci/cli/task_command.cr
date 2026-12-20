@@ -126,7 +126,7 @@ module Saci
           io << "require \"../config/environments/*\"\n" if Dir.exists?("config/environments")
           io << Inspect::Runner.initializers_require_line
           io << Util.load_path_requires
-          io << "require \"../lib/tasks/*\"\n"
+          io << "require \"../lib/tasks/**\"\n"
           io << "\nenv_name = ENV.fetch(\"APP_ENV\", \"development\")\n"
           io << Inspect::Runner.connect_app_line(Inspect::Runner.db_default(app))
           io << "Saci::I18n.reload!\n"
