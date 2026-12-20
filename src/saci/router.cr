@@ -1299,6 +1299,7 @@ module Saci
       context.response.headers["X-Request-Id"] = request_id
       log = Saci.log_requests
       logged_params = EMPTY_LOGGED_PARAMS
+      logged_path_params = EMPTY_LOGGED_PARAMS
       if Throttle.blocked?(context)
         context.response.status_code = 403
         context.response.content_type = "application/json"
@@ -1316,7 +1317,10 @@ module Saci
       elsif path_match = (find(request.method, path) || find_path(path))
         _, path_params = path_match
         params = Params.build(request, path_params)
-        logged_params = params.to_h if log
+        if log
+          logged_params = params.to_h
+          logged_path_params = path_params
+        end
         method = override_method(request, params) || request.method
         # Reuse the first lookup unless `_method` changed the verb.
         found = path_match[0].http_method == method.upcase ? path_match : find(method, path)
@@ -1341,7 +1345,7 @@ module Saci
       else
         render_not_found(context, request.method, path)
       end
-      log_request(context, request, path, started, logged_params, request_id)
+      log_request(context, request, path, started, logged_params, logged_path_params, request_id)
     end
 
     # Unmatched route (no `fallback`). Browsers (`Accept: text/html`) get
@@ -1446,10 +1450,10 @@ module Saci
       {"localhost", "127.0.0.1", "::1"}.includes?(host)
     end
 
-    private def log_request(context : HTTP::Server::Context, request : HTTP::Request, path : String, started : Time::Instant, params : Hash(String, String), request_id : String) : Nil
+    private def log_request(context : HTTP::Server::Context, request : HTTP::Request, path : String, started : Time::Instant, params : Hash(String, String), path_params : Hash(String, String), request_id : String) : Nil
       return unless Saci.log_requests
       elapsed = (Time.instant - started).total_milliseconds
-      Saci.logger.info { Saci.request_log_line(request.method, path, context.response.status_code, elapsed, params, request_id) }
+      Saci.logger.info { Saci.request_log_line(request.method, path, context.response.status_code, elapsed, params, request_id, path_params) }
     end
 
     # Human/CLI-oriented table. Helper names are appended when registered so

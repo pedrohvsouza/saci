@@ -137,12 +137,26 @@ module Saci
       value
     end
 
-    def filter_parameters : Array(String)
+    def filter_parameters : Array(String | Regex)
       Saci.filter_parameters
     end
 
     def filter_parameters=(keys : Array(String)) : Array(String)
       Saci.filter_parameters = keys
+      keys
+    end
+
+    def filter_parameters=(keys : Array(String | Regex)) : Array(String | Regex)
+      Saci.filter_parameters = keys
+      keys
+    end
+
+    def unfiltered_path_parameters : Array(String)
+      Saci.unfiltered_path_parameters
+    end
+
+    def unfiltered_path_parameters=(keys : Array(String)) : Array(String)
+      Saci.unfiltered_path_parameters = keys
       keys
     end
 

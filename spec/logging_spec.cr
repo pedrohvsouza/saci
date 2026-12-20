@@ -14,6 +14,70 @@ describe "logging" do
     )
   end
 
+  it "matches exact keys and Regex entries besides substrings" do
+    previous = Saci.filter_parameters
+    begin
+      Saci.filter_parameters = ["passw", "=code", /^secret_/]
+      Saci.filter_params({
+        "password"      => "x",
+        "code"          => "123456",
+        "CODE"          => "654321",
+        "postal_code"   => "13000",
+        "secret_key"    => "s",
+        "my_secret_key" => "keep",
+      }).should eq({
+        "password"      => "[FILTERED]",
+        "code"          => "[FILTERED]",
+        "CODE"          => "[FILTERED]",
+        "postal_code"   => "13000",
+        "secret_key"    => "[FILTERED]",
+        "my_secret_key" => "keep",
+      })
+    ensure
+      Saci.filter_parameters = previous
+    end
+  end
+
+  it "keeps allowlisted route path params unfiltered while filtering form fields" do
+    previous_filters = Saci.filter_parameters
+    previous_unfiltered = Saci.unfiltered_path_parameters
+    previous_logger = Saci.logger
+    backend = ::Log::MemoryBackend.new
+    begin
+      Saci.filter_parameters = ["=code"]
+      Saci.unfiltered_path_parameters = ["code"]
+      Saci.filter_params({"code" => "123456"}, {"code" => "123456"}).should eq(
+        {"code" => "123456"}
+      )
+      Saci.logger = ::Log.new("saci", backend, ::Log::Severity::Debug)
+      router = Saci::Router.new.draw do |r|
+        r.get("/sectors/:code") { |ctx, _params| ctx.response.print("sector") }
+        r.post("/login") { |ctx, _params| ctx.response.print("login") }
+      end
+      Saci::TestSession.serve(router) do |app|
+        app.get("/sectors/4512506").status_code.should eq(200)
+        headers = HTTP::Headers{"Content-Type" => "application/x-www-form-urlencoded"}
+        app.post("/login", headers: headers, body: "code=123456").status_code.should eq(200)
+      end
+      messages = backend.entries.map(&.message)
+      sector_line = messages.find!(&.includes?("GET /sectors/4512506"))
+      sector_line.should contain(%("code" => "4512506"))
+      sector_line.should_not contain("[FILTERED]")
+      login_line = messages.find!(&.includes?("POST /login"))
+      login_line.should contain(%("code" => "[FILTERED]"))
+      login_line.should_not contain("123456")
+
+      Saci.unfiltered_path_parameters = [] of String
+      Saci.filter_params({"code" => "123456"}, {"code" => "123456"}).should eq(
+        {"code" => "[FILTERED]"}
+      )
+    ensure
+      Saci.logger = previous_logger
+      Saci.filter_parameters = previous_filters
+      Saci.unfiltered_path_parameters = previous_unfiltered
+    end
+  end
+
   it "builds request log lines" do
     line = Saci.request_log_line("GET", "/posts", 200, 3.24, {"a" => "1"}, "abc123")
     line.should contain("Completed 200")

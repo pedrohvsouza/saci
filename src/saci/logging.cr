@@ -59,27 +59,64 @@ module Saci
     @@log_requests_mutex.synchronize { @@log_requests = value }
   end
 
-  # Parameter keys filtered from request logs (substring match). Defaults
-  # match Rails' 12 keys (`passw` covers password/password_confirmation).
+  # Parameter keys filtered from request logs. Strings are case-insensitive
+  # substring matches (`passw` covers password/password_confirmation); a
+  # leading `=` matches the key exactly (`"=code"`), and Regexes match as
+  # given. Defaults match Rails' 12 keys.
   DEFAULT_FILTER_PARAMETERS = [
     "passw", "email", "secret", "token", "_key", "crypt",
     "salt", "certificate", "otp", "ssn", "cvv", "cvc",
   ]
-  @@filter_parameters : Array(String) = DEFAULT_FILTER_PARAMETERS.dup
+  @@filter_parameters : Array(String | Regex) = DEFAULT_FILTER_PARAMETERS.map { |key| key.as(String | Regex) }
+  @@unfiltered_path_parameters : Array(String) = [] of String
   @@filter_mutex = Mutex.new
 
-  def self.filter_parameters : Array(String)
+  def self.filter_parameters : Array(String | Regex)
     @@filter_mutex.synchronize { @@filter_parameters.dup }
   end
 
   def self.filter_parameters=(keys : Array(String)) : Nil
+    @@filter_mutex.synchronize { @@filter_parameters = keys.map { |key| key.as(String | Regex) } }
+  end
+
+  def self.filter_parameters=(keys : Array(String | Regex)) : Nil
     @@filter_mutex.synchronize { @@filter_parameters = keys }
   end
 
-  def self.filter_params(values : Hash(String, String)) : Hash(String, String)
-    filters = filter_parameters.map(&.downcase)
+  # Route path parameter names whose value is still logged when a filter
+  # matches the name (form and query parameters with that name stay
+  # filtered). Empty by default; for example `["code"]` keeps `/sectors/:code`
+  # debuggable while exact-filtering a `code` form field.
+  def self.unfiltered_path_parameters : Array(String)
+    @@filter_mutex.synchronize { @@unfiltered_path_parameters.dup }
+  end
+
+  def self.unfiltered_path_parameters=(keys : Array(String)) : Nil
+    @@filter_mutex.synchronize { @@unfiltered_path_parameters = keys }
+  end
+
+  def self.filter_params(values : Hash(String, String), path_params : Hash(String, String)? = nil) : Hash(String, String)
+    filters = filter_parameters
+    unfiltered = unfiltered_path_parameters
     values.to_h do |key, value|
-      {key, filters.any? { |f| key.downcase.includes?(f) } ? "[FILTERED]" : value}
+      kept_path = path_params && path_params.has_key?(key) && unfiltered.includes?(key)
+      {key, kept_path || !filter_parameter_key?(key, filters) ? value : "[FILTERED]"}
+    end
+  end
+
+  private def self.filter_parameter_key?(key : String, filters : Array(String | Regex)) : Bool
+    downcased = key.downcase
+    filters.any? do |filter|
+      case filter
+      when Regex
+        filter.matches?(key)
+      else
+        if filter.starts_with?("=")
+          downcased == filter[1..].downcase
+        else
+          downcased.includes?(filter.downcase)
+        end
+      end
     end
   end
 
@@ -235,8 +272,8 @@ module Saci
 
   # Pure log-line builder (unit-tested; `Router#call` fills it in). Honors
   # `SACI_LOG_FORMAT=json` and the fiber-local tag stack.
-  def self.request_log_line(method : String, path : String, status : Int32, elapsed_ms : Float64, params : Hash(String, String), request_id : String) : String
-    filtered = filter_params(params)
+  def self.request_log_line(method : String, path : String, status : Int32, elapsed_ms : Float64, params : Hash(String, String), request_id : String, path_params : Hash(String, String)? = nil) : String
+    filtered = filter_params(params, path_params)
     if log_json?
       {
         "time"        => Time.utc.to_rfc3339,

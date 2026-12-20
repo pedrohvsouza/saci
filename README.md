@@ -1995,14 +1995,21 @@ and the `Accept-Language` header. Durations, calendar helpers, a small
 
 ```crystal
 Saci.logger.info { "booted" }
-Saci.filter_parameters += ["token"]
+Saci.filter_parameters += ["token", /^secret_/, "=code"]
+Saci.unfiltered_path_parameters = ["code"]
 Saci.tagged("worker-1") { ... }
 
 r.get "/metrics", Metrics::Controller, :index    # JSON, or Prometheus with ?format=prom
 ```
 
 Every request logs one line with the status, duration, method, path,
-filtered params and request id, and every SQL statement logs one line
+filtered params and request id. Filter entries are case-insensitive
+substring matches, `Regex` entries match the key as given, and a leading
+`=` matches the whole key (`"=code"` filters `code` without hiding
+`postal_code`). `unfiltered_path_parameters` lists route parameter names
+whose path value stays visible (for example `/sectors/:code`) while a
+form or query field with the same name remains filtered. Every SQL
+statement logs one line
 with its duration (source `saci.sql`; turn it off with
 `Saci.log_queries = false` or `SACI_LOG_QUERIES=0`). Text lines start with
 the local time as `2026/11/14 03:15:02.494236` and are colored on a
