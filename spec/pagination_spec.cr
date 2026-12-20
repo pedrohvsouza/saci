@@ -143,6 +143,25 @@ describe "Saci::Pagination.paginate" do
     page.records.size.should eq(5)
   end
 
+  it "allows raising the cap with max_per_page" do
+    seed_paginate_items(500)
+    page = Saci::Pagination.paginate(PaginateItem.order(:id), page: 1, per_page: 500, max_per_page: 500)
+    page.total_count.should eq(500_i64)
+    page.per_page.should eq(500)
+    page.total_pages.should eq(1)
+    page.records.size.should eq(500)
+    page.records.first.title.should eq("item-000")
+    page.records.last.title.should eq("item-499")
+
+    capped = Saci::Pagination.paginate(PaginateItem.order(:id), page: 1, per_page: 600, max_per_page: 500)
+    capped.per_page.should eq(500)
+    capped.records.size.should eq(500)
+
+    lower = Saci::Pagination.paginate(PaginateItem.order(:id), page: 1, per_page: 50, max_per_page: 10)
+    lower.per_page.should eq(10)
+    lower.records.size.should eq(10)
+  end
+
   it "falls back to the default per_page for zero/negative values (pinned)" do
     seed_paginate_items(5)
     Saci::Pagination.paginate(PaginateItem.all, page: 1, per_page: 0).per_page.should eq(25)

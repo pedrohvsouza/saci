@@ -18,8 +18,8 @@ module Saci
   # `paginate` accepts `Int` only — non-numeric input is the caller's job
   # (`params.int("page", 1) || 1` returns the fallback for missing or
   # non-numeric values). Out-of-range pages clamp to the last page;
-  # `per_page` clamps to `1..MAX_PER_PAGE` (values below 1 fall back to
-  # `DEFAULT_PER_PAGE`).
+  # `per_page` clamps to `1..max_per_page` (default `MAX_PER_PAGE`, 100;
+  # values below 1 fall back to `DEFAULT_PER_PAGE`).
   #
   # Exactly two queries run per call: one `COUNT(*)` (filters/joins apply,
   # `ORDER`/`LIMIT`/`OFFSET` do not — same as `Query#count`) and one page
@@ -49,8 +49,8 @@ module Saci
       end
     end
 
-    def self.paginate(query : Record::Query(T), page : Int = 1, per_page : Int = 25) : Page(T) forall T
-      pp = sanitize_per_page(per_page)
+    def self.paginate(query : Record::Query(T), page : Int = 1, per_page : Int = DEFAULT_PER_PAGE, max_per_page : Int = MAX_PER_PAGE) : Page(T) forall T
+      pp = sanitize_per_page(per_page, max_per_page)
       total = query.count
       total_pages = total <= 0 ? 0_i32 : ((total + pp - 1) // pp).to_i32
       current = sanitize_page(page, total_pages)
@@ -136,10 +136,12 @@ module Saci
       end
     end
 
-    private def self.sanitize_per_page(per_page : Int) : Int32
-      return DEFAULT_PER_PAGE if per_page < 1
-      return MAX_PER_PAGE if per_page > MAX_PER_PAGE
-      per_page.to_i32
+    private def self.sanitize_per_page(per_page : Int, max_per_page : Int) : Int32
+      value = per_page < 1 ? DEFAULT_PER_PAGE.to_i64 : per_page.to_i64
+      limit = max_per_page < 1 ? MAX_PER_PAGE.to_i64 : max_per_page.to_i64
+      limit = Int32::MAX.to_i64 if limit > Int32::MAX
+      return limit.to_i32 if value > limit
+      value.to_i32
     end
 
     private def self.sanitize_page(page : Int, total_pages : Int32) : Int32

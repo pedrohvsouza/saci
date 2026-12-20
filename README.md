@@ -1228,8 +1228,9 @@ end
   A file under `public/` answers before the router, so in development
   the server warns at boot about each parameterless GET route that a
   file shadows (`Application#shadowed_routes` lists them).
-- Pagination: `Pagination.paginate(query, page:, per_page:)` returns
-  a page object, and `paginate_nav` renders windowed links. Its labels come
+- Pagination: `Pagination.paginate(query, page:, per_page:, max_per_page:)`
+  returns a page object, and `paginate_nav` renders windowed links.
+  `per_page` is capped at `max_per_page` (default 100). Its labels come
   from I18n: `saci.pagination.prev`, `saci.pagination.next`,
   `saci.pagination.gap` and `saci.pagination.label` (the `aria-label`).
 
