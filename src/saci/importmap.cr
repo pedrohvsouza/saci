@@ -72,33 +72,73 @@ module Saci
 
       # Pins every `.js` file under `dir` recursively. `under` prefixes the
       # logical names (`controllers/hello_controller`) and `to` optionally
-      # prefixes the source path used for resolution. Returns `self` so calls
-      # can be chained.
+      # prefixes the source path used for resolution. When the source
+      # directory is not on disk (a release binary), pins are read from the
+      # precompiled asset manifest instead. Returns `self` so calls can be
+      # chained.
       def pin_all_from(dir : String, under : String? = nil, to : String? = nil, preload : Bool = false) : self
         stripped = dir.rstrip('/')
         relative_dir = Importmap.relative_to_root(stripped)
         root = stripped.starts_with?("/") ? stripped : File.join(Assets.root, relative_dir)
-        return self unless Dir.exists?(root)
+        if Dir.exists?(root)
+          Dir.glob(File.join(root, "**", "*.js")).sort.each do |file|
+            next unless File.file?(file)
+            relative = file[(root.size + 1)..]
+            next if relative.empty? || relative.starts_with?(".")
 
-        Dir.glob(File.join(root, "**", "*.js")).sort.each do |file|
-          next unless File.file?(file)
-          relative = file[(root.size + 1)..]
-          next if relative.empty? || relative.starts_with?(".")
-
-          name = relative[0...-3]
-          next if name.empty?
-          if prefix = under.try(&.strip('/'))
-            name = "#{prefix}/#{name}" unless prefix.empty?
+            source = if target_prefix = to.try(&.rstrip('/'))
+                       target_prefix.empty? ? relative : "#{target_prefix}/#{relative}"
+                     else
+                       Importmap.relative_to_root(file)
+                     end
+            pin_js(relative, source, under, preload)
           end
+        else
+          pin_all_from_manifest(relative_dir, under, to, preload)
+        end
+        self
+      end
+
+      private def pin_all_from_manifest(relative_dir : String, under : String?, to : String?, preload : Bool) : Nil
+        dir_key = if target_prefix = to.try(&.rstrip('/'))
+                    target_prefix.sub(/\A\.\//, "").lstrip('/')
+                  else
+                    key = relative_dir.sub(/\A\.\//, "")
+                    Importmap::MODULE_ROOTS.each do |module_root|
+                      prefix = "#{module_root}/"
+                      if key.starts_with?(prefix)
+                        key = key[prefix.size..]
+                        break
+                      end
+                    end
+                    key.lstrip('/')
+                  end
+        key_prefix = dir_key.rstrip('/')
+        key_prefix = "#{key_prefix}/" unless key_prefix.empty?
+        source_prefix = relative_dir.rstrip('/')
+
+        Assets.manifest.keys.sort.each do |asset_key|
+          next unless asset_key.ends_with?(".js")
+          next unless asset_key.starts_with?(key_prefix)
+          relative = asset_key[key_prefix.size..]
+          next if relative.empty? || relative.split('/').any?(&.starts_with?("."))
 
           source = if target_prefix = to.try(&.rstrip('/'))
                      target_prefix.empty? ? relative : "#{target_prefix}/#{relative}"
                    else
-                     Importmap.relative_to_root(file)
+                     source_prefix.empty? ? relative : "#{source_prefix}/#{relative}"
                    end
-          pin(name, to: source, preload: preload)
+          pin_js(relative, source, under, preload)
         end
-        self
+      end
+
+      private def pin_js(relative : String, source : String, under : String?, preload : Bool) : Nil
+        name = relative[0...-3]
+        return if name.empty?
+        if prefix = under.try(&.strip('/'))
+          name = "#{prefix}/#{name}" unless prefix.empty?
+        end
+        pin(name, to: source, preload: preload)
       end
 
       def empty? : Bool

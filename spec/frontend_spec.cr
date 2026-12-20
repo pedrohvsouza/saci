@@ -99,6 +99,41 @@ describe "Saci::Importmap" do
     end
   end
 
+  it "pins from the precompiled manifest when the source directory is gone" do
+    frontend_tmp_dir("pin-all-precompiled") do |dir|
+      source = File.join(dir, "app/javascript")
+      Dir.mkdir_p(File.join(source, "controllers/nested"))
+      File.write(File.join(source, "controllers/hello_controller.js"), "export default class {}\n")
+      File.write(File.join(source, "controllers/nested/inner.js"), "export default 1\n")
+      File.write(File.join(source, "controllers/README.md"), "not a controller\n")
+
+      with_frontend_assets_root(dir) do
+        Saci::Assets.build_manifest(source, File.join(dir, "public/assets"))
+        FileUtils.rm_rf(source)
+        Saci::Importmap.reset!
+        manifest = Saci::Importmap.draw do |map|
+          map.pin_all_from "app/javascript/controllers", under: "controllers", preload: true
+        end
+
+        manifest.pins.map(&.name).should eq([
+          "controllers/hello_controller",
+          "controllers/nested/inner",
+        ])
+        imports = JSON.parse(manifest.to_json)["imports"]
+        imports["controllers/hello_controller"].as_s.should match(
+          %r{\A/assets/controllers/hello_controller-[0-9a-f]{64}\.js\z}
+        )
+        imports["controllers/nested/inner"].as_s.should match(
+          %r{\A/assets/controllers/nested/inner-[0-9a-f]{64}\.js\z}
+        )
+        manifest.preloads.map(&.name).should eq([
+          "controllers/hello_controller",
+          "controllers/nested/inner",
+        ])
+      end
+    end
+  end
+
   it "escapes inline JSON so pin names cannot close the script element" do
     Saci::Importmap.reset!
     Saci::Importmap.pin(%(evil</script><!--<script>alert(1)</script>), to: "/assets/evil.js")
