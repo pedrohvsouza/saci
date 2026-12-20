@@ -296,6 +296,20 @@ check (`config.healthcheck_path`, `/up` by default) answers only when the
 router has no route for that path; an app route, such as the generated
 `HealthController`, takes precedence.
 
+With `force_ssl` on, plain-HTTP requests other than loopback hosts redirect
+to HTTPS. `config.healthcheck_path` is excluded automatically, and
+`ssl_options.redirect_exclude` adds more paths or a proc:
+
+```crystal
+Saci.configure do |config|
+  config.ssl_options.redirect_exclude = ["/health", "/metrics"]
+end
+# or
+config.ssl_options.redirect_exclude = ->(request : HTTP::Request) {
+  request.path.starts_with?("/webhooks/")
+}
+```
+
 Static files and `send_file` answer single byte ranges (`bytes=a-b`,
 `bytes=a-`, `bytes=-n`) with `206 Partial Content` and `Content-Range`,
 and ranges past the end with `416`. Both send `Accept-Ranges: bytes`, a

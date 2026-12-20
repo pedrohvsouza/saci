@@ -9,6 +9,7 @@ require "./server_urls"
 # runs outside the router and would otherwise only see a 500 status.
 class HTTP::Server::Context
   property saci_exception : Exception?
+  property saci_config : Saci::Configuration?
 end
 
 module Saci
@@ -144,7 +145,7 @@ module Saci
       chain = [ws.as(HTTP::Handler)]
       chain.concat(@config.middleware.handlers(skip_disabled: true))
       chain.concat(@@pre_router_handlers)
-      chain << Handler.new(@router).as(HTTP::Handler)
+      chain << Handler.new(@router, @config).as(HTTP::Handler)
       chain
     end
 
@@ -193,10 +194,11 @@ module Saci
   class Handler
     include HTTP::Handler
 
-    def initialize(@router : Router)
+    def initialize(@router : Router, @config : Configuration? = nil)
     end
 
     def call(context : HTTP::Server::Context) : Nil
+      context.saci_config = @config
       @router.call(context)
     end
   end

@@ -3,7 +3,8 @@ module Saci
     # TLS-related request normalisation and response headers.
     #
     # This middleware does not terminate TLS and does not redirect — the
-    # existing `Saci.force_ssl` redirect stays in `Router#call`. It:
+    # existing `Saci.force_ssl` redirect and its `ssl_options.redirect_exclude`
+    # exclusions stay in `Router#call`. It:
     # * implements `config.assume_ssl` by treating requests as HTTPS (useful
     #   behind a proxy that terminates TLS but does not forward
     #   `X-Forwarded-Proto`);
@@ -23,7 +24,40 @@ module Saci
         property hsts_preload : Bool = false
         property secure_cookies : Bool = true
 
+        @redirect_exclude : Array(String) = [] of String
+        @redirect_exclude_proc : Proc(HTTP::Request, Bool)? = nil
+
         def initialize
+        end
+
+        def redirect_exclude : Array(String)
+          @redirect_exclude
+        end
+
+        def redirect_exclude=(paths : Array(String)) : Array(String)
+          @redirect_exclude = paths
+        end
+
+        def redirect_exclude=(proc : Proc(HTTP::Request, Bool)) : Proc(HTTP::Request, Bool)
+          @redirect_exclude_proc = proc
+        end
+
+        def redirect_exclude_proc : Proc(HTTP::Request, Bool)?
+          @redirect_exclude_proc
+        end
+
+        def redirect_exclude_proc=(proc : Proc(HTTP::Request, Bool)?) : Proc(HTTP::Request, Bool)?
+          @redirect_exclude_proc = proc
+        end
+
+        def redirect_excluded?(request : HTTP::Request, healthcheck_path : String? = nil) : Bool
+          path = request.path || "/"
+          return true if healthcheck_path && path == healthcheck_path
+          return true if @redirect_exclude.includes?(path)
+          if proc = @redirect_exclude_proc
+            return true if proc.call(request)
+          end
+          false
         end
       end
 

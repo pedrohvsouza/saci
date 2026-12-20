@@ -1309,7 +1309,7 @@ module Saci
         context.response.content_type = "application/json"
         context.response.headers["Retry-After"] = retry_after.to_s
         context.response.print({error: "Too many requests"}.to_json)
-      elsif Saci.force_ssl && !https_request?(request) && !local_request?(request)
+      elsif Saci.force_ssl && !https_request?(request) && !local_request?(request) && !ssl_redirect_excluded?(context, request)
         host = request.headers["Host"]? || "localhost"
         query = request.query.try { |q| "?#{q}" } || ""
         context.response.status_code = 301
@@ -1448,6 +1448,11 @@ module Saci
     private def local_request?(request : HTTP::Request) : Bool
       host = (request.headers["Host"]? || "").split(":").first.downcase
       {"localhost", "127.0.0.1", "::1"}.includes?(host)
+    end
+
+    private def ssl_redirect_excluded?(context : HTTP::Server::Context, request : HTTP::Request) : Bool
+      config = context.saci_config || Saci.config
+      config.ssl_options.redirect_excluded?(request, config.healthcheck_path)
     end
 
     private def log_request(context : HTTP::Server::Context, request : HTTP::Request, path : String, started : Time::Instant, params : Hash(String, String), path_params : Hash(String, String), request_id : String) : Nil
