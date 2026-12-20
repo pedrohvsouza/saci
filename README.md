@@ -268,6 +268,10 @@ Generators: `model`, `controller`, `migration`, `scaffold`,
 - `ci` runs the steps declared in `config/ci.cr` with `CI.step` and
   `CI.run`. `app:update` re-applies the scaffold, prompting before
   it changes any file you edited.
+- Inside an app, commands read `shard.lock` and print a one-line warning
+  on stderr when its `saci` version differs from the CLI's own version,
+  suggesting the app's own CLI (`crystal run lib/saci/src/cli.cr -- ...`)
+  or installing the locked version.
 
 ## Configuration and middleware
 

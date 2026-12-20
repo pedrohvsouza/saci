@@ -52,6 +52,34 @@ module Saci
         end
       end
 
+      # Version of the `saci` dependency locked in the app's shard.lock.
+      # Nil outside an app, when there is no lock, or when the lock has no
+      # saci entry.
+      def self.locked_saci_version(dir : String = Dir.current) : String?
+        return nil unless File.file?(File.join(dir, "shard.yml"))
+        lock = File.join(dir, "shard.lock")
+        return nil unless File.file?(lock)
+        data = YAML.parse(File.read(lock))
+        shards = data["shards"]?
+        return nil unless shards
+        entry = shards["saci"]?
+        return nil unless entry
+        version = entry["version"]?
+        raw = version.try(&.as_s?)
+        raw.try(&.strip.lchop("v").split('+').first)
+      rescue ex : YAML::ParseException | File::Error
+        nil
+      end
+
+      # One-line warning when the app's locked saci version differs from
+      # this CLI's version; nil when there is nothing to warn about.
+      def self.version_warning(dir : String = Dir.current, current : String = Saci::VERSION) : String?
+        locked = locked_saci_version(dir)
+        return nil if locked.nil? || locked == current
+        "warning: saci CLI #{current} does not match this app's saci #{locked} (shard.lock); " \
+        "run the app's CLI with `crystal run lib/saci/src/cli.cr -- <command>` or install saci #{locked}."
+      end
+
       # Database adapter picked by `saci new`: config/database.yml for the
       # current APP_ENV, then driver dependencies in shard.yml, then the
       # entrypoint's require. Falls back to SQLite.

@@ -45,11 +45,14 @@ module Saci
   # :nodoc:
   # Command-line interface (`saci new/generate/serve/db:migrate/...`).
   module CLI
-    def self.run(argv : Array(String)) : Int32
+    def self.run(argv : Array(String), error : IO = STDERR) : Int32
       args = argv.dup
       cmd = args.shift?
       env = cmd == "test" || cmd == "t" || cmd == "db:test:prepare" ? "test" : ENV.fetch("APP_ENV", "development")
       Saci::Dotenv.load!(env: env)
+      if warning = Util.version_warning
+        error.puts warning
+      end
       case cmd
       when nil, "-h", "--help", "help"
         puts help_text(args.first?)
@@ -164,12 +167,12 @@ module Saci
       when "credentials:unset"
         Credentials.run(args, "unset")
       else
-        STDERR.puts "Unknown command '#{cmd}'.\n"
+        error.puts "Unknown command '#{cmd}'.\n"
         puts help_text(nil)
         1
       end
     rescue ex : Error
-      STDERR.puts "error: #{ex.message}"
+      error.puts "error: #{ex.message}"
       1
     end
 
