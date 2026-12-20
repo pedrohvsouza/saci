@@ -204,8 +204,7 @@ map.
 MapLibre GL also creates its tile worker from a `blob:` URL and the
 default bundle uses dynamic code, which a nonce-based policy without
 `'unsafe-eval'` rejects. Serve the CSP build instead: `maplibre-gl-csp.js`
-plus `maplibre-gl-csp-worker.js` from the `maplibre-gl` package (v6
-packages ship the same worker as `maplibre-gl-worker.mjs`). Copy both into
+plus `maplibre-gl-csp-worker.js` from the `maplibre-gl` package. Copy both into
 the app's own assets or bundle them with Vite, so the worker is
 same-origin, and point MapLibre at it before creating the map:
 
