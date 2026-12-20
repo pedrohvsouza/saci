@@ -1,5 +1,70 @@
 # Changelog
 
+## 0.13.0 — 2026-12-19
+
+Fixes for building and running a real app: the CLI loads apps the way
+they are laid out, generated apps work in production out of the box, and
+`Saci::Fetch`, the request pipeline, OTP and the front end gain what
+government-style data apps need.
+
+**Behavior changes:**
+- In production, `ShowExceptions` replaces a response body only for
+  raised exceptions and Saci's own error responses. A 400, 404 or 422
+  the controller rendered itself (a form with errors, a JSON error) keeps
+  its body instead of becoming the generic error page.
+- The default module path of a Stimulus controller uses underscores
+  (`controllers/spike_map_controller` for `spike-map`), and controllers
+  in subdirectories get `--` identifiers (`admin--users`), like
+  stimulus-rails.
+- `.env` and `.env.<APP_ENV>` are loaded in development and test, by the
+  app and by the CLI. Real environment variables always win.
+- An app route on the health check path (`/up`) takes precedence over the
+  built-in health check.
+- The CLI runners load `helpers`, `concerns` and `lib` before the base
+  classes, and every other directory after them.
+
+- **CLI.** The database adapter is read from `config/database.yml`, then
+  the drivers in `shard.yml`, then the entrypoint's require. Tasks in
+  subdirectories of `lib/tasks` are compiled. The CLI warns when its
+  version differs from the saci locked in the app's `shard.lock`.
+  `saci generate otp` / `saci destroy otp` write and remove the OTP
+  table migration.
+- **Generated apps.** `--db=postgres` writes a `docker-compose.yml`
+  (`postgres:16`, or `postgis/postgis:16-3.4` with `--geo`) on a port
+  derived from the app name, and `database.yml` points at it. The
+  `.gitignore` ignores only the built binary instead of all of `bin/`.
+  The CSP initializer enables `script-src 'self'` with nonces.
+  `link_to` with `method:` renders a form with the `saci-inline-form`
+  class instead of an inline style, and the app stylesheet styles it.
+  docs/geo.md covers MapLibre and the CSP.
+- **`db:create` is idempotent on PostgreSQL and MySQL**: an existing
+  database is reported, not raised.
+- **Advisory locks and raw handles.** `Record.adapter_of` reads the
+  scheme of an unregistered `DB.open` handle, and `with_advisory_lock` /
+  `try_advisory_lock` accept `adapter:`.
+- **`Saci::Fetch`.** `head`, `request(method, url, form:, body:,
+  cookies:)`, explicit `etag:`/`last_modified:` validators, request
+  cookies, and `tls:`/`ca_file:` for servers with private CAs or partial
+  chains. `file://` URLs work with `allow_file_urls: true`.
+- **Request pipeline.** `ssl_options.redirect_exclude` (paths or a proc)
+  keeps chosen paths off the `force_ssl` redirect; the health check path
+  is excluded by default. `request.raw_body` and
+  `verify_hmac_signature(header:, secret:)` check webhook signatures.
+  `context.saci_config` gives middleware the app config.
+- **Logging.** `filter_parameters` takes `"=key"` for an exact match and
+  `Regex` entries. `Saci.unfiltered_path_parameters` keeps chosen path
+  params visible in request logs.
+- **OTP.** Verifications are limited per phone (`verify_phone_limit`,
+  20 per hour by default). `OTP.auto_create_table = false` forbids
+  runtime DDL and raises `OTP::MissingTableError` when the table is
+  missing.
+- **Front end.** `pin_all_from` falls back to the precompiled asset
+  manifest when the source directory is not shipped. Pins and Stimulus
+  controllers take `group:`, and `importmap_tags` / `stimulus_tags` take
+  `groups:` to load page-specific code only where it is used.
+- **Views.** `stale?` and `fresh_when` take `strong: true`, and
+  `strong_etag` is public. `paginate` takes `max_per_page:`.
+
 ## 0.12.1 — 2026-12-18
 
 - **Registering a Stimulus controller again takes over its elements.**
