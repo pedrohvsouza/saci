@@ -254,6 +254,16 @@ describe "saci new scaffold" do
     end
   end
 
+  it "ignores only build output in bin/ so new binstubs stay tracked" do
+    with_new_app("newignore") do |dir|
+      ignore = read_file(dir, ".gitignore")
+      ignore.should contain("/bin/newignore")
+      ignore.should_not contain("/bin/*")
+      ignore.lines.map(&.strip).should_not contain("!/bin/setup")
+      ignore.lines.map(&.strip).should_not contain("!/bin/saci")
+    end
+  end
+
   it "generates a /up health route with no framework dependency beyond render" do
     with_new_app("newhealth") do |dir|
       entry = read_file(dir, "src", "newhealth.cr")

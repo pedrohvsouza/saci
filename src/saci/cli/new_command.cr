@@ -94,7 +94,7 @@ module Saci
 
         local_saci = !saci_path.nil?
         write(File.join(dir, "shard.yml"), shard_yml(name, saci_path, db))
-        write(File.join(dir, ".gitignore"), gitignore + (frontend ? gitignore_frontend : ""))
+        write(File.join(dir, ".gitignore"), gitignore(name) + (frontend ? gitignore_frontend : ""))
         write(File.join(dir, ".tool-versions"), "crystal #{Crystal::VERSION}\n")
         write(File.join(dir, "README.md"), readme(name, devcontainer, local_saci, geo))
         write(File.join(dir, "src", "#{name}.cr"), entrypoint(name, db, geo))
@@ -299,23 +299,15 @@ module Saci
         lines.join('\n')
       end
 
-      # `/bin/*` ignores release binaries but re-includes the project
-      # binstubs, which are part of the scaffold and must be committed.
-      def self.gitignore : String
+      # Ignore only the app's compiled binary, not the whole bin directory:
+      # binstubs added later must stay visible to Git.
+      def self.gitignore(name : String) : String
         <<-IGNORE
         /.crystal/
         /.shards/
         /lib/
-        /bin/*
-        !/bin/saci
-        !/bin/setup
-        !/bin/dev
-        !/bin/ci
-        !/bin/docker-entrypoint
-        !/bin/thrust
-        !/bin/doctor
-        !/bin/kamal
-        !/bin/systemd
+        # Local release binary (sources live in src/).
+        /bin/#{name}
         /tmp/*
         !/tmp/.gitkeep
         !/tmp/pids/
