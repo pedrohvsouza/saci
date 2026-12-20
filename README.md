@@ -1286,6 +1286,10 @@ Importmap.draw do |map|
 end
 ```
 
+`pin_all_from` also reads the precompiled asset manifest when the source
+directory is not on disk, so its pins keep resolving in a release binary
+built without `src/`.
+
 In a layout: `<%= importmap_tags %>`, `<%= turbo_drive_tags %>`,
 `<%= stimulus_tags %>`, `<%= pwa_tags %>`. Turbo Drive and Stimulus ship
 as small vendored, dependency-free subsets of the Hotwire libraries. For
@@ -1308,6 +1312,25 @@ Stimulus controller identifiers follow the Stimulus conventions:
 (`admin/spike_map_controller.js` is `admin--spike-map`). The loader treats
 `-` and `_` as equivalent when matching the manifest, registered classes
 and `data-controller` values.
+
+Pins and Stimulus controllers can be assigned to a group:
+
+```crystal
+Importmap.draw do |map|
+  map.pin "admin", to: "app/javascript/admin.js", group: :admin, preload: true
+  map.pin_all_from "app/javascript/admin", under: "admin", group: :admin
+end
+
+Stimulus.draw do |map|
+  map.controller "admin_panel", path: "controllers/admin_panel_controller", group: :admin
+end
+```
+
+`<%= importmap_tags(groups: [:admin]) %>` and
+`<%= stimulus_tags(groups: [:admin]) %>` include the default group plus the
+requested groups. Without the group, the admin pins and controllers leave no
+trace in the HTML. The controller helpers and `Saci::Views` accept the same
+`groups:` keyword.
 
 ### Vite and islands
 

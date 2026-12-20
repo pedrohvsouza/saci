@@ -64,13 +64,13 @@ module Saci
     end
 
     # Import map + modulepreload links (see `Saci::Importmap`).
-    def self.importmap_tags(manifest : Importmap::Manifest = Importmap.default, preload : Bool = true, *, nonce : String? = nil) : String
-      Importmap.importmap_tags(manifest, preload: preload, nonce: nonce)
+    def self.importmap_tags(manifest : Importmap::Manifest = Importmap.default, preload : Bool = true, *, groups : Enumerable(Symbol) = [] of Symbol, nonce : String? = nil) : String
+      Importmap.importmap_tags(manifest, preload: preload, groups: groups, nonce: nonce)
     end
 
     # Rails-compatible alias for `importmap_tags`.
-    def self.javascript_importmap_tags(manifest : Importmap::Manifest = Importmap.default, preload : Bool = true, *, nonce : String? = nil) : String
-      Importmap.importmap_tags(manifest, preload: preload, nonce: nonce)
+    def self.javascript_importmap_tags(manifest : Importmap::Manifest = Importmap.default, preload : Bool = true, *, groups : Enumerable(Symbol) = [] of Symbol, nonce : String? = nil) : String
+      Importmap.importmap_tags(manifest, preload: preload, groups: groups, nonce: nonce)
     end
 
     # External `/saci/turbo_drive-<sha256>.js` by default; see
@@ -81,8 +81,8 @@ module Saci
 
     # External `/saci/stimulus-<sha256>.js` by default; see
     # `Saci::Stimulus` for `nonce:` and `inline:`.
-    def self.stimulus_tags(manifest : Stimulus::Manifest = Stimulus.manifest, *, nonce : String? = nil, inline : Bool = false) : String
-      Stimulus.stimulus_tags(manifest, nonce: nonce, inline: inline)
+    def self.stimulus_tags(manifest : Stimulus::Manifest = Stimulus.manifest, *, groups : Enumerable(Symbol) = [] of Symbol, nonce : String? = nil, inline : Bool = false) : String
+      Stimulus.stimulus_tags(manifest, groups: groups, nonce: nonce, inline: inline)
     end
 
     def self.pwa_tags(manifest_path : String = "/manifest.json",
@@ -117,20 +117,20 @@ module Saci
   # and none otherwise: a nonce nothing checks would only put a
   # per-request value into every page, defeating ETag/304 caching.
   class Controller
-    def importmap_tags(manifest : Importmap::Manifest = Importmap.default, preload : Bool = true) : String
-      Views.importmap_tags(manifest, preload, nonce: SecureHeaders.policy_nonce(response))
+    def importmap_tags(manifest : Importmap::Manifest = Importmap.default, preload : Bool = true, *, groups : Enumerable(Symbol) = [] of Symbol) : String
+      Views.importmap_tags(manifest, preload, groups: groups, nonce: SecureHeaders.policy_nonce(response))
     end
 
-    def javascript_importmap_tags(manifest : Importmap::Manifest = Importmap.default, preload : Bool = true) : String
-      importmap_tags(manifest, preload)
+    def javascript_importmap_tags(manifest : Importmap::Manifest = Importmap.default, preload : Bool = true, *, groups : Enumerable(Symbol) = [] of Symbol) : String
+      importmap_tags(manifest, preload, groups: groups)
     end
 
     def turbo_drive_tags(enabled : Bool? = nil, *, inline : Bool = false) : String
       Views.turbo_drive_tags(enabled, nonce: SecureHeaders.policy_nonce(response), inline: inline)
     end
 
-    def stimulus_tags(manifest : Stimulus::Manifest = Stimulus.manifest, *, inline : Bool = false) : String
-      Views.stimulus_tags(manifest, nonce: SecureHeaders.policy_nonce(response), inline: inline)
+    def stimulus_tags(manifest : Stimulus::Manifest = Stimulus.manifest, *, groups : Enumerable(Symbol) = [] of Symbol, inline : Bool = false) : String
+      Views.stimulus_tags(manifest, groups: groups, nonce: SecureHeaders.policy_nonce(response), inline: inline)
     end
 
     def pwa_tags(manifest_path : String = "/manifest.json",

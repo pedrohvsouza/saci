@@ -134,6 +134,50 @@ describe "Saci::Importmap" do
     end
   end
 
+  it "filters pins by group and always includes the default group" do
+    Saci::Importmap.reset!
+    manifest = Saci::Importmap.draw do |map|
+      map.pin "application", to: "app/javascript/application.js", preload: true
+      map.pin "admin", to: "app/javascript/admin.js", preload: true, group: :admin
+      map.pin "report", to: "app/javascript/report.js", group: :reports
+    end
+
+    default_tags = Saci::Importmap.importmap_tags(manifest)
+    default_tags.should contain(%("/assets/application.js"))
+    default_tags.should contain(%(<link rel="modulepreload" href="/assets/application.js">))
+    default_tags.should_not contain("/assets/admin.js")
+    default_tags.should_not contain("/assets/report.js")
+
+    admin_tags = Saci::Importmap.importmap_tags(manifest, groups: [:admin])
+    admin_tags.should contain(%("/assets/application.js"))
+    admin_tags.should contain(%("/assets/admin.js"))
+    admin_tags.should contain(%(<link rel="modulepreload" href="/assets/admin.js">))
+    admin_tags.should_not contain("/assets/report.js")
+
+    imports = JSON.parse(manifest.to_json(groups: [:admin]))["imports"].as_h
+    imports.keys.sort.should eq(["admin", "application"])
+    manifest.pins_for([:reports]).map(&.name).should eq(["application", "report"])
+    manifest.preloads(groups: [:admin]).map(&.name).should eq(["application", "admin"])
+  end
+
+  it "assigns groups to pins from pin_all_from" do
+    frontend_tmp_dir("pin-group") do |dir|
+      Dir.mkdir_p(File.join(dir, "app/javascript/admin"))
+      File.write(File.join(dir, "app/javascript/admin/chart.js"), "export default 1\n")
+
+      with_frontend_assets_root(dir) do
+        Saci::Importmap.reset!
+        manifest = Saci::Importmap.draw do |map|
+          map.pin_all_from "app/javascript/admin", under: "admin", group: :admin
+        end
+
+        manifest.pins.map { |pin| {pin.name, pin.group} }.should eq([{"admin/chart", :admin}])
+        Saci::Importmap.importmap_tags(manifest).should_not contain("admin/chart")
+        Saci::Importmap.importmap_tags(manifest, groups: [:admin]).should contain("admin/chart")
+      end
+    end
+  end
+
   it "escapes inline JSON so pin names cannot close the script element" do
     Saci::Importmap.reset!
     Saci::Importmap.pin(%(evil</script><!--<script>alert(1)</script>), to: "/assets/evil.js")
@@ -254,6 +298,30 @@ describe "Saci::Stimulus" do
     js.should contain("function disconnectEverywhere(identifier)")
   end
 
+  it "filters controllers by group and always includes the default group" do
+    Saci::Stimulus.reset!
+    manifest = Saci::Stimulus.draw do |map|
+      map.controller "hello"
+      map.controller "admin_panel", path: "controllers/admin_panel_controller", group: :admin
+    end
+
+    tags = Saci::Stimulus.stimulus_tags(manifest)
+    tags.should contain("hello")
+    tags.should_not contain("admin-panel")
+    tags.should_not contain("admin_panel")
+    inline = Saci::Stimulus.stimulus_tags(manifest, inline: true)
+    inline.should contain(%({"hello":"controllers/hello_controller"}))
+    inline.should_not contain("admin-panel")
+
+    admin = Saci::Stimulus.stimulus_tags(manifest, groups: [:admin])
+    admin.should contain(%(<meta name="stimulus-controllers" content="hello admin-panel">))
+    admin.should contain(%({"hello":"controllers/hello_controller","admin-panel":"controllers/admin_panel_controller"}))
+    inline_admin = Saci::Stimulus.stimulus_tags(manifest, groups: [:admin], inline: true)
+    inline_admin.should contain("admin-panel")
+    manifest.to_h(groups: [:admin]).keys.sort.should eq(["admin-panel", "hello"])
+    manifest.to_h.keys.sort.should eq(["admin-panel", "hello"])
+  end
+
   it "normalizes manifest identifiers, module paths and nested controllers" do
     Saci::Stimulus.reset!
     manifest = Saci::Stimulus.draw do |map|
@@ -372,11 +440,16 @@ class FrontendDemoController < Saci::Controller
     ].join("\n")
     render html: html
   end
+
+  def grouped
+    render html: [importmap_tags(groups: [:admin]), stimulus_tags(groups: [:admin], inline: true)].join("\n")
+  end
 end
 
 def frontend_router : Saci::Router
   Saci::Router.new.draw do |r|
     r.get "/frontend", FrontendDemoController, :index
+    r.get "/frontend/groups", FrontendDemoController, :grouped
   end
 end
 
@@ -394,6 +467,27 @@ describe "frontend tag helpers" do
       response.body.should contain(%(<turbo-cable-stream-source channel="Saci::Turbo::StreamsChannel" stream="room:1">))
       response.body.should contain(%(<turbo-stream action="append" target="msgs"><template><p>hi</p></template></turbo-stream>))
       response.body.should contain(%(<turbo-frame id="profile"><p>x</p></turbo-frame>))
+    end
+  end
+
+  it "forwards groups from the controller helpers" do
+    Saci::Importmap.draw do |map|
+      map.pin "application", to: "app/javascript/application.js"
+      map.pin "admin", to: "app/javascript/admin.js", group: :admin
+    end
+    Saci::Stimulus.draw do |map|
+      map.controller "hello"
+      map.controller "admin_panel", group: :admin
+    end
+    Saci::TestSession.serve(frontend_router) do |app|
+      plain = app.get("/frontend").body
+      plain.should contain("/assets/application.js")
+      plain.should_not contain("/assets/admin.js")
+      plain.should_not contain("admin-panel")
+      grouped = app.get("/frontend/groups").body
+      grouped.should contain("/assets/application.js")
+      grouped.should contain("/assets/admin.js")
+      grouped.should contain("admin-panel")
     end
   end
 

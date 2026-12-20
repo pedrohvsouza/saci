@@ -43,8 +43,9 @@ module Saci
       getter name : String
       getter to : String?
       getter preload : Bool
+      getter group : Symbol
 
-      def initialize(@name : String, @to : String? = nil, @preload : Bool = false)
+      def initialize(@name : String, @to : String? = nil, @preload : Bool = false, @group : Symbol = :default)
         raise ArgumentError.new("importmap pin name cannot be empty") if @name.empty?
       end
 
@@ -63,9 +64,9 @@ module Saci
     class Manifest
       getter pins : Array(Pin) = [] of Pin
 
-      def pin(name : String, to : String? = nil, preload : Bool = false) : Pin
+      def pin(name : String, to : String? = nil, preload : Bool = false, group : Symbol = :default) : Pin
         @pins.reject! { |existing| existing.name == name }
-        entry = Pin.new(name, to, preload)
+        entry = Pin.new(name, to, preload, group)
         @pins << entry
         entry
       end
@@ -76,7 +77,7 @@ module Saci
       # directory is not on disk (a release binary), pins are read from the
       # precompiled asset manifest instead. Returns `self` so calls can be
       # chained.
-      def pin_all_from(dir : String, under : String? = nil, to : String? = nil, preload : Bool = false) : self
+      def pin_all_from(dir : String, under : String? = nil, to : String? = nil, preload : Bool = false, group : Symbol = :default) : self
         stripped = dir.rstrip('/')
         relative_dir = Importmap.relative_to_root(stripped)
         root = stripped.starts_with?("/") ? stripped : File.join(Assets.root, relative_dir)
@@ -91,15 +92,15 @@ module Saci
                      else
                        Importmap.relative_to_root(file)
                      end
-            pin_js(relative, source, under, preload)
+            pin_js(relative, source, under, preload, group)
           end
         else
-          pin_all_from_manifest(relative_dir, under, to, preload)
+          pin_all_from_manifest(relative_dir, under, to, preload, group)
         end
         self
       end
 
-      private def pin_all_from_manifest(relative_dir : String, under : String?, to : String?, preload : Bool) : Nil
+      private def pin_all_from_manifest(relative_dir : String, under : String?, to : String?, preload : Bool, group : Symbol) : Nil
         dir_key = if target_prefix = to.try(&.rstrip('/'))
                     target_prefix.sub(/\A\.\//, "").lstrip('/')
                   else
@@ -128,39 +129,46 @@ module Saci
                    else
                      source_prefix.empty? ? relative : "#{source_prefix}/#{relative}"
                    end
-          pin_js(relative, source, under, preload)
+          pin_js(relative, source, under, preload, group)
         end
       end
 
-      private def pin_js(relative : String, source : String, under : String?, preload : Bool) : Nil
+      private def pin_js(relative : String, source : String, under : String?, preload : Bool, group : Symbol) : Nil
         name = relative[0...-3]
         return if name.empty?
         if prefix = under.try(&.strip('/'))
           name = "#{prefix}/#{name}" unless prefix.empty?
         end
-        pin(name, to: source, preload: preload)
+        pin(name, to: source, preload: preload, group: group)
       end
 
       def empty? : Bool
         @pins.empty?
       end
 
-      def imports : Hash(String, String)
+      def pins_for(groups : Enumerable(Symbol) = [] of Symbol) : Array(Pin)
+        @pins.select { |entry| entry.group == :default || groups.includes?(entry.group) }
+      end
+
+      def imports(*, groups : Enumerable(Symbol)? = nil) : Hash(String, String)
+        entries = groups ? pins_for(groups) : @pins
         result = {} of String => String
-        @pins.each { |entry| result[entry.name] = Importmap.resolve(entry) }
+        entries.each { |entry| result[entry.name] = Importmap.resolve(entry) }
         result
       end
 
-      def preloads : Array(Pin)
-        @pins.select(&.preload)
+      def preloads(*, groups : Enumerable(Symbol)? = nil) : Array(Pin)
+        entries = groups ? pins_for(groups) : @pins
+        entries.select(&.preload)
       end
 
-      def to_json : String
+      def to_json(*, groups : Enumerable(Symbol)? = nil) : String
+        entries = groups ? pins_for(groups) : @pins
         JSON.build do |json|
           json.object do
             json.field "imports" do
               json.object do
-                @pins.each do |entry|
+                entries.each do |entry|
                   json.field entry.name, Importmap.resolve(entry)
                 end
               end
@@ -190,12 +198,12 @@ module Saci
       manifest
     end
 
-    def self.pin(name : String, to : String? = nil, preload : Bool = false) : Pin
-      default.pin(name, to: to, preload: preload)
+    def self.pin(name : String, to : String? = nil, preload : Bool = false, group : Symbol = :default) : Pin
+      default.pin(name, to: to, preload: preload, group: group)
     end
 
-    def self.pin_all_from(dir : String, under : String? = nil, to : String? = nil, preload : Bool = false) : Manifest
-      default.pin_all_from(dir, under: under, to: to, preload: preload)
+    def self.pin_all_from(dir : String, under : String? = nil, to : String? = nil, preload : Bool = false, group : Symbol = :default) : Manifest
+      default.pin_all_from(dir, under: under, to: to, preload: preload, group: group)
     end
 
     def self.to_json : String
@@ -242,15 +250,15 @@ module Saci
     # `'unsafe-inline'` needs `script-src 'self' 'nonce'` and `nonce:` (the
     # controller helper passes the request's nonce when the policy uses
     # one); the preload links carry it too, as in Rails.
-    def self.importmap_tags(manifest : Manifest = default, preload : Bool = true, *, nonce : String? = nil) : String
+    def self.importmap_tags(manifest : Manifest = default, preload : Bool = true, *, groups : Enumerable(Symbol) = [] of Symbol, nonce : String? = nil) : String
       String.build do |io|
         io << %(<script type="importmap")
         Saci.nonce_attribute(io, nonce)
         io << '>'
-        io << escape_json_for_script(manifest.to_json)
+        io << escape_json_for_script(manifest.to_json(groups: groups))
         io << %(</script>)
         if preload
-          manifest.preloads.each do |entry|
+          manifest.preloads(groups: groups).each do |entry|
             io << %(\n<link rel="modulepreload" href=") << HTML.escape(resolve(entry)) << '"'
             Saci.nonce_attribute(io, nonce)
             io << '>'

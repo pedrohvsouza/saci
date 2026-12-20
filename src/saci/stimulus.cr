@@ -45,8 +45,9 @@ module Saci
     class ControllerEntry
       getter identifier : String
       getter path : String?
+      getter group : Symbol
 
-      def initialize(identifier : String, @path : String? = nil)
+      def initialize(identifier : String, @path : String? = nil, @group : Symbol = :default)
         @identifier = Stimulus.normalize_identifier(identifier)
         raise ArgumentError.new("stimulus controller identifier cannot be empty") if @identifier.empty?
       end
@@ -61,11 +62,11 @@ module Saci
     class Manifest
       getter controllers : Array(ControllerEntry) = [] of ControllerEntry
 
-      def controller(identifier : String, path : String? = nil) : ControllerEntry
+      def controller(identifier : String, path : String? = nil, group : Symbol = :default) : ControllerEntry
         normalized = Stimulus.normalize_identifier(identifier)
         raise ArgumentError.new("stimulus controller identifier cannot be empty") if normalized.empty?
         @controllers.reject! { |entry| entry.identifier == normalized }
-        entry = ControllerEntry.new(normalized, path)
+        entry = ControllerEntry.new(normalized, path, group)
         @controllers << entry
         entry
       end
@@ -74,13 +75,18 @@ module Saci
         @controllers
       end
 
+      def controllers_for(groups : Enumerable(Symbol) = [] of Symbol) : Array(ControllerEntry)
+        @controllers.select { |entry| entry.group == :default || groups.includes?(entry.group) }
+      end
+
       def empty? : Bool
         @controllers.empty?
       end
 
-      def to_h : Hash(String, String)
+      def to_h(*, groups : Enumerable(Symbol)? = nil) : Hash(String, String)
+        entries = groups ? controllers_for(groups) : @controllers
         result = {} of String => String
-        @controllers.each { |entry| result[entry.identifier] = entry.module_path }
+        entries.each { |entry| result[entry.identifier] = entry.module_path }
         result
       end
     end
@@ -107,8 +113,8 @@ module Saci
       manifest
     end
 
-    def self.controller(identifier : String, path : String? = nil) : ControllerEntry
-      default.controller(identifier, path)
+    def self.controller(identifier : String, path : String? = nil, group : Symbol = :default) : ControllerEntry
+      default.controller(identifier, path, group)
     end
 
     # Convenience alias for the manifest contents.
@@ -119,9 +125,10 @@ module Saci
     # Meta marker, the module manifest and the loader module script. Module
     # specifiers are passed as escaped JSON; the loader JSON parses
     # `data-*-value` attributes.
-    def self.stimulus_tags(manifest : Manifest = default, *, nonce : String? = nil, inline : Bool = false) : String
-      modules_json = escape_json_for_script(manifest.to_h.to_json)
-      names = manifest.controllers.map(&.identifier).join(" ")
+    def self.stimulus_tags(manifest : Manifest = default, *, groups : Enumerable(Symbol) = [] of Symbol, nonce : String? = nil, inline : Bool = false) : String
+      entries = manifest.controllers_for(groups)
+      modules_json = escape_json_for_script(manifest.to_h(groups: groups).to_json)
+      names = entries.map(&.identifier).join(" ")
 
       String.build do |io|
         io << %(<meta name="stimulus-controllers" content=") << HTML.escape(names) << %(">)
