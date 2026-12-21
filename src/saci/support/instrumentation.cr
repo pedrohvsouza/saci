@@ -1,6 +1,52 @@
 require "./notifications"
 require "./current_attributes"
 
+module Saci
+  module Notifications
+    @@process_action_subscribers = Atomic(Int32).new(0)
+    @@regex_subscribers = Atomic(Int32).new(0)
+
+    # True when a subscriber can receive `process_action.saci`. Checked before
+    # building the request event payload so the common no-observer path does
+    # not allocate it.
+    def self.process_action_observed? : Bool
+      @@process_action_subscribers.get > 0 || @@regex_subscribers.get > 0
+    end
+
+    private def self.track_subscription(pattern : String | Regex, delta : Int32) : Nil
+      if pattern.is_a?(Regex)
+        @@regex_subscribers.add(delta)
+        @@regex_subscribers.set(0) if @@regex_subscribers.get < 0
+      elsif pattern == "process_action.saci"
+        @@process_action_subscribers.add(delta)
+        @@process_action_subscribers.set(0) if @@process_action_subscribers.get < 0
+      end
+    end
+
+    def self.subscribe(pattern : String | Regex, &block : Event ->) : Subscription
+      track_subscription(pattern, 1)
+      begin
+        previous_def(pattern) { |event| block.call(event) }
+      rescue ex
+        track_subscription(pattern, -1)
+        raise ex
+      end
+    end
+
+    def self.unsubscribe(subscription : Subscription) : Bool
+      removed = previous_def
+      track_subscription(subscription.pattern, -1) if removed
+      removed
+    end
+
+    def self.unsubscribe_all : Nil
+      previous_def
+      @@process_action_subscribers.set(0)
+      @@regex_subscribers.set(0)
+    end
+  end
+end
+
 # Framework instrumentation hooks. This file reopens framework classes so it
 # must be required after `saci` itself (the coordinator adds it at the end of
 # `src/saci.cr`; specs require it explicitly).
@@ -16,16 +62,23 @@ module Saci
     # * an optional per-request zone (`X-Time-Zone` header or `time_zone`
     #   param), which is restored after the action.
     private def dispatch(controller : Controller.class, action : Symbol, ctx : HTTP::Server::Context, params : Params) : Nil
-      request_id = ctx.request.headers["X-Request-Id"]?
-      zone_name = ctx.request.headers["X-Time-Zone"]? || params["time_zone"]?
+      observed = Saci::Notifications.process_action_observed?
+      request = ctx.request
+      request_id = request.headers["X-Request-Id"]?
+      zone_name = request.headers["X-Time-Zone"]? || params["time_zone"]?
       zone = zone_name ? Saci::TimeZone.find?(zone_name) : nil
 
-      payload = Saci::Notifications::Payload{
-        "controller" => controller.name,
-        "action"     => action.to_s,
-        "method"     => ctx.request.method,
-        "path"       => ctx.request.path || "/",
-      }
+      payload : Saci::Notifications::Payload? = nil
+      started : Time::Instant? = nil
+      if observed
+        payload = Saci::Notifications::Payload{
+          "controller" => controller.name,
+          "action"     => action.to_s,
+          "method"     => request.method,
+          "path"       => request.path || "/",
+        }
+        started = Time.instant
+      end
 
       Saci::Current.reset
       Saci::Current.request = ctx
@@ -33,7 +86,6 @@ module Saci
       Saci::Current.locale = Saci::I18n.locale
       Saci::Current.time_zone = zone.name if zone
 
-      started = Time.instant
       begin
         Saci::UnitOfWork.run_request(controller.name, action) do
           if zone
@@ -43,11 +95,15 @@ module Saci
           end
         end
       rescue ex
-        payload["exception"] = ex.class.name
-        payload["exception_message"] = ex.message
+        if p = payload
+          p["exception"] = ex.class.name
+          p["exception_message"] = ex.message
+        end
         raise ex
       ensure
-        Saci::Notifications.publish("process_action.saci", payload, (Time.instant - started).total_milliseconds)
+        if p = payload
+          Saci::Notifications.publish("process_action.saci", p, (Time.instant - started.not_nil!).total_milliseconds)
+        end
         Saci::Current.reset
       end
     end
