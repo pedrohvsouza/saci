@@ -305,7 +305,7 @@ module Saci
 
       # Query string (bracket-aware: `story[title]=x`, `tags[]=y`).
       if query = request.query
-        URI::Params.parse(query) do |key, value|
+        parse_encoded(query) do |key, value|
           assign_nested(data, key, value)
         end
       end
@@ -344,7 +344,7 @@ module Saci
           # Form bodies, plus typeless bodies that look like forms
           # (spec clients often omit the header).
           begin
-            URI::Params.parse(raw) do |key, value|
+            parse_encoded(raw) do |key, value|
               assign_nested(data, key, value)
             end
           rescue
@@ -695,6 +695,44 @@ module Saci
         parts << key
       end
       parts
+    end
+
+    private def self.parse_encoded(source : String, & : String, String ->) : Nil
+      return if source.empty?
+      if source.includes?('%') || source.includes?('+')
+        URI::Params.parse(source) { |key, value| yield key, value }
+        return
+      end
+      bytes = source.to_unsafe
+      size = source.bytesize
+      i = 0
+      while i < size
+        part_start = i
+        while i < size
+          byte = bytes[i]
+          break if byte == '&'.ord.to_u8 || byte == ';'.ord.to_u8
+          i += 1
+        end
+        part_end = i
+        if part_end > part_start
+          eq = -1
+          j = part_start
+          while j < part_end
+            if bytes[j] == '='.ord.to_u8
+              eq = j
+              break
+            end
+            j += 1
+          end
+          if eq >= 0
+            yield source.byte_slice(part_start, eq - part_start),
+              source.byte_slice(eq + 1, part_end - eq - 1)
+          else
+            yield source.byte_slice(part_start, part_end - part_start), ""
+          end
+        end
+        i += 1
+      end
     end
 
     private def self.assign_nested(root : Hash(String, JSON::Any), key : String, value : String) : Nil
