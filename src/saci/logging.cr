@@ -154,22 +154,20 @@ module Saci
     filter_parameter_key?(key, exact, contains, regexes) ? "[FILTERED]" : value
   end
 
-  private def self.filter_params_inspect(values : Hash(String, String), path_params : Hash(String, String)?) : String
+  private def self.append_filtered_params(io : IO, values : Hash(String, String), path_params : Hash(String, String)?) : Nil
     exact, contains, regexes, unfiltered = filter_snapshot
-    String.build do |io|
-      io << '{'
-      first = true
-      values.each do |key, value|
-        unless first
-          io << ", "
-        end
-        first = false
-        key.inspect(io)
-        io << " => "
-        filter_param_value(key, value, path_params, unfiltered, exact, contains, regexes).inspect(io)
+    io << '{'
+    first = true
+    values.each do |key, value|
+      unless first
+        io << ", "
       end
-      io << '}'
+      first = false
+      key.inspect(io)
+      io << " => "
+      filter_param_value(key, value, path_params, unfiltered, exact, contains, regexes).inspect(io)
     end
+    io << '}'
   end
 
   private def self.filter_parameter_key?(key : String, exact : Array(String), contains : Array(String), regexes : Array(Regex)) : Bool
@@ -264,23 +262,21 @@ module Saci
     tags ? tags.dup : [] of String
   end
 
-  private def self.tagged_prefix(request_id : String) : String
+  private def self.append_tagged_prefix(io : IO, request_id : String) : Nil
     tags = @@tag_mutex.synchronize { @@tag_stacks[Fiber.current.object_id]? }
-    String.build do |io|
-      io << '['
-      if tags && !tags.empty?
-        tags.each_with_index do |tag, index|
-          io << "] [" if index > 0
-          io << tag
-        end
-        unless tags.includes?(request_id)
-          io << "] [" << request_id
-        end
-      else
-        io << request_id
+    io << '['
+    if tags && !tags.empty?
+      tags.each_with_index do |tag, index|
+        io << "] [" if index > 0
+        io << tag
       end
-      io << "] "
+      unless tags.includes?(request_id)
+        io << "] [" << request_id
+      end
+    else
+      io << request_id
     end
+    io << "] "
   end
 
   # Array form of `tagged` (Crystal cannot splat an `Array` into `*tags`).
@@ -405,8 +401,11 @@ module Saci
         "tags"        => current_tags,
       }.to_json
     else
-      prefix = tagged_prefix(request_id)
-      "#{prefix}Completed #{status} in #{elapsed_ms.round(1)}ms | #{method} #{path} | params=#{filter_params_inspect(params, path_params)}"
+      String.build do |io|
+        append_tagged_prefix(io, request_id)
+        io << "Completed " << status << " in " << elapsed_ms.round(1) << "ms | " << method << ' ' << path << " | params="
+        append_filtered_params(io, params, path_params)
+      end
     end
   end
 end
