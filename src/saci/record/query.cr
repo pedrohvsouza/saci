@@ -12,6 +12,22 @@ module Saci
     annotation ScopeForwarder
     end
 
+    # Association-proxy wiring for `Query`, allocated only when a query is
+    # bound to an owner (association readers/build/create or HABTM).
+    class QueryWiring
+      property owner : Saci::Record::Base? = nil
+      property owner_fk : String? = nil
+      property owner_assoc : String? = nil
+      property inverse_owner : Saci::Record::Base? = nil
+      property inverse_fk : String? = nil
+      property lazy_owner : Saci::Record::Base? = nil
+      property lazy_assoc : String? = nil
+      property habtm_owner : Saci::Record::Base? = nil
+      property habtm_table : String? = nil
+      property habtm_fk : String? = nil
+      property habtm_afk : String? = nil
+    end
+
     # Chainable, Rails-relation-like query builder.
     #
     # ```
@@ -37,24 +53,14 @@ module Saci
         with self yield
       end
 
-      # Owner wiring for association scopes (`author.posts.build(...)`,
-      # `author.posts.create(...)`, autosave registration — G240). Kept as
-      # instance state (not constructor parameters) so the long positional
-      # initializer stays source-compatible.
-      @__saci_owner : Saci::Record::Base? = nil
-      @__saci_owner_fk : String? = nil
-      @__saci_owner_assoc : String? = nil
-      @__saci_inverse_owner : Saci::Record::Base? = nil
-      @__saci_inverse_fk : String? = nil
-      @__saci_lazy_owner : Saci::Record::Base? = nil
-      @__saci_lazy_assoc : String? = nil
+      # Owner piping for association scopes (`author.posts.build(...)`,
+      # `author.posts.create(...)`, autosave registration — G240) and HABTM
+      # collection proxies (G33). Allocated only for such queries.
+      @__saci_wiring : QueryWiring? = nil
 
-      # HABTM collection proxy wiring (G33): lets `article.tags << tag` and
-      # `article.tags.delete(tag)` operate on the join table directly.
-      @__saci_habtm_owner : Saci::Record::Base? = nil
-      @__saci_habtm_table : String? = nil
-      @__saci_habtm_fk : String? = nil
-      @__saci_habtm_afk : String? = nil
+      private def wiring : QueryWiring
+        @__saci_wiring ||= QueryWiring.new
+      end
 
       # Adapter of the model's database (resolved per call so
       # `connected_to` switches and transactions behave).
@@ -822,8 +828,10 @@ module Saci
         if r = @records
           return r.dup
         end
-        if (lazy_owner = @__saci_lazy_owner) && (lazy_assoc = @__saci_lazy_assoc)
-          Record.notify_lazy_load(lazy_owner, lazy_assoc)
+        if w = @__saci_wiring
+          if (lazy_owner = w.lazy_owner) && (lazy_assoc = w.lazy_assoc)
+            Record.notify_lazy_load(lazy_owner, lazy_assoc)
+          end
         end
         ad = adapter
         conn = @klass.connection
@@ -867,10 +875,13 @@ module Saci
           end
         end
         results.each(&.readonly!) if @readonly_flag
-        Record.apply_strict_loading(results, @__saci_strict_loading_flag || @__saci_lazy_owner.try(&.strict_loading_mode))
+        lazy_mode = @__saci_wiring.try(&.lazy_owner).try(&.strict_loading_mode)
+        Record.apply_strict_loading(results, @__saci_strict_loading_flag || lazy_mode)
         Record.notify_records_loaded(@klass, results)
-        if (owner = @__saci_inverse_owner) && (owner_fk = @__saci_inverse_fk)
-          results.each { |r| Record.set_inverse(r, owner, owner_fk) }
+        if w = @__saci_wiring
+          if (owner = w.inverse_owner) && (owner_fk = w.inverse_fk)
+            results.each { |r| Record.set_inverse(r, owner, owner_fk) }
+          end
         end
         if (plan = eager_plan) && (rows = eager_rows)
           __saci_finish_eager(plan, rows, results)
@@ -1330,21 +1341,26 @@ module Saci
       end
 
       private def __saci_notify_lazy_load : Nil
-        if (owner = @__saci_lazy_owner) && (assoc = @__saci_lazy_assoc)
-          Record.notify_lazy_load(owner, assoc)
+        if w = @__saci_wiring
+          if (owner = w.lazy_owner) && (assoc = w.lazy_assoc)
+            Record.notify_lazy_load(owner, assoc)
+          end
         end
       end
 
       private def __saci_notify_lazy_count : Nil
-        if (owner = @__saci_lazy_owner) && (assoc = @__saci_lazy_assoc)
-          Record.notify_lazy_count(owner, assoc)
+        if w = @__saci_wiring
+          if (owner = w.lazy_owner) && (assoc = w.lazy_assoc)
+            Record.notify_lazy_count(owner, assoc)
+          end
         end
       end
 
       # The owner's counter cache for this association, when the inverse
       # `belongs_to` declares `counter_cache:` and the owner has the column.
       def __saci_cached_count : Int64?
-        return nil unless (owner = @__saci_owner) && (fk = @__saci_owner_fk)
+        return nil unless w = @__saci_wiring
+        return nil unless (owner = w.owner) && (fk = w.owner_fk)
         return nil unless col = __saci_counter_cache_column(owner, fk)
         case value = owner.__saci_get_attr(col)
         when Int64 then value
@@ -1633,41 +1649,47 @@ module Saci
       # Wires this scope to its owner association (called by has_many
       # getters). Used by `build`/`create` and autosave registration.
       def __saci_with_owner(owner : Saci::Record::Base, fk : String, assoc : String) : Query(T)
-        @__saci_owner = owner
-        @__saci_owner_fk = fk
-        @__saci_owner_assoc = assoc
-        __saci_with_inverse(owner, fk)
+        w = wiring
+        w.owner = owner
+        w.owner_fk = fk
+        w.owner_assoc = assoc
+        w.inverse_owner = owner
+        w.inverse_fk = fk
+        self
       end
 
       # Materializing this query is a lazy load of `owner.assoc`.
       def __saci_lazy_association(owner : Saci::Record::Base, assoc : String) : Query(T)
-        @__saci_lazy_owner = owner
-        @__saci_lazy_assoc = assoc
+        w = wiring
+        w.lazy_owner = owner
+        w.lazy_assoc = assoc
         self
       end
 
       # Loaded records get their inverse `belongs_to` set to `owner`.
       def __saci_with_inverse(owner : Saci::Record::Base, fk : String) : Query(T)
-        @__saci_inverse_owner = owner
-        @__saci_inverse_fk = fk
+        w = wiring
+        w.inverse_owner = owner
+        w.inverse_fk = fk
         self
       end
 
       def __saci_with_habtm(owner : Saci::Record::Base, table : String, fk : String, afk : String) : Query(T)
-        @__saci_habtm_owner = owner
-        @__saci_habtm_table = table
-        @__saci_habtm_fk = fk
-        @__saci_habtm_afk = afk
+        w = wiring
+        w.habtm_owner = owner
+        w.habtm_table = table
+        w.habtm_fk = fk
+        w.habtm_afk = afk
         self
       end
 
       # `article.tags << tag` — inserts one join row (idempotent) when this
       # query came from a `has_and_belongs_to_many` getter.
       def <<(record : T) : T
-        owner = @__saci_habtm_owner
-        table = @__saci_habtm_table
-        fk = @__saci_habtm_fk
-        afk = @__saci_habtm_afk
+        owner = @__saci_wiring.try(&.habtm_owner)
+        table = @__saci_wiring.try(&.habtm_table)
+        fk = @__saci_wiring.try(&.habtm_fk)
+        afk = @__saci_wiring.try(&.habtm_afk)
         if owner.nil? || table.nil? || fk.nil? || afk.nil?
           raise ArgumentError.new("<< is only available on has_and_belongs_to_many associations")
         end
@@ -1692,10 +1714,10 @@ module Saci
 
       # `article.tags.delete(tag)` — removes the join row for `tag`.
       def delete(record : T) : T
-        owner = @__saci_habtm_owner
-        table = @__saci_habtm_table
-        fk = @__saci_habtm_fk
-        afk = @__saci_habtm_afk
+        owner = @__saci_wiring.try(&.habtm_owner)
+        table = @__saci_wiring.try(&.habtm_table)
+        fk = @__saci_wiring.try(&.habtm_fk)
+        afk = @__saci_wiring.try(&.habtm_afk)
         if owner.nil? || table.nil? || fk.nil? || afk.nil?
           raise ArgumentError.new("delete is only available on has_and_belongs_to_many associations")
         end
@@ -1743,7 +1765,8 @@ module Saci
       end
 
       private def __saci_bump_cached_count : Nil
-        return unless (owner = @__saci_owner) && (fk = @__saci_owner_fk)
+        return unless w = @__saci_wiring
+        return unless (owner = w.owner) && (fk = w.owner_fk)
         return unless col = __saci_counter_cache_column(owner, fk)
         current = owner.__saci_get_attr(col)
         return unless current.is_a?(Int64) || current.is_a?(Int32)
@@ -1756,13 +1779,15 @@ module Saci
       end
 
       private def __saci_apply_owner(obj : T) : Nil
-        if owner = @__saci_owner
-          pk = owner.__saci_get_attr(owner.class.__saci_primary_key)
-          if (fk = @__saci_owner_fk) && !pk.nil?
-            obj.__saci_set_attr(fk, pk)
-          end
-          if assoc = @__saci_owner_assoc
-            owner.__saci_autosave_register(assoc, obj.as(Saci::Record::Base))
+        if w = @__saci_wiring
+          if owner = w.owner
+            pk = owner.__saci_get_attr(owner.class.__saci_primary_key)
+            if (fk = w.owner_fk) && !pk.nil?
+              obj.__saci_set_attr(fk, pk)
+            end
+            if assoc = w.owner_assoc
+              owner.__saci_autosave_register(assoc, obj.as(Saci::Record::Base))
+            end
           end
         end
       end
