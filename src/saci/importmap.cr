@@ -311,14 +311,21 @@ module Saci
     # one); the preload links carry it too, as in Rails.
     def self.importmap_tags(manifest : Manifest = default, preload : Bool = true, *, groups : Enumerable(Symbol) = EMPTY_GROUPS, nonce : String? = nil) : String
       data = manifest.render_data(groups: groups)
-      String.build do |io|
+      json = data[0]
+      urls = data[1]
+      nonce_bytes = nonce && !nonce.empty? ? nonce.bytesize + 9 : 0
+      capacity = 34 + json.bytesize + nonce_bytes
+      if preload
+        urls.each { |url| capacity += 35 + url.bytesize + nonce_bytes }
+      end
+      String.build(capacity) do |io|
         io << %(<script type="importmap")
         Saci.nonce_attribute(io, nonce)
         io << '>'
-        io << data[0]
+        io << json
         io << %(</script>)
         if preload
-          data[1].each do |url|
+          urls.each do |url|
             io << %(\n<link rel="modulepreload" href=")
             HTML.escape(url, io)
             io << '"'

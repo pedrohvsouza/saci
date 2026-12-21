@@ -185,8 +185,15 @@ module Saci
       data = manifest.render_data(groups: groups)
       modules_json = data[0]
       names = data[1]
+      nonce_bytes = nonce && !nonce.empty? ? nonce.bytesize + 9 : 0
+      capacity = 45 + names.bytesize + nonce_bytes
+      capacity += if inline
+                    36 + 1 + 35 + modules_json.bytesize + 2 + JS.bytesize + 9
+                  else
+                    55 + modules_json.bytesize + 9 + 28 + FrameworkAssets.stimulus.path.bytesize + 15 + 10
+                  end
 
-      String.build do |io|
+      String.build(capacity) do |io|
         io << %(<meta name="stimulus-controllers" content=")
         HTML.escape(names, io)
         io << %(">)

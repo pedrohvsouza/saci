@@ -283,7 +283,16 @@ module Saci
     def build(content : String) : String
       method = @http_method.downcase
       form_method = (method == "get" || method == "post") ? method : "post"
-      String.build do |io|
+      capacity = 33 + @url.bytesize + form_method.bytesize
+      capacity += 30 if @multipart
+      unless form_method == method
+        capacity += 45 + method.bytesize
+      end
+      if token = @authenticity_token
+        capacity += 56 + token.bytesize
+      end
+      capacity += content.bytesize
+      String.build(capacity) do |io|
         io << %(<form action=")
         HTML.escape(@url, io)
         io << %(" method=") << form_method << %(")
