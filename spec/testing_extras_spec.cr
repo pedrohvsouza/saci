@@ -716,3 +716,18 @@ describe "Saci::Testing.parallelize" do
     script.should contain("exit \"$status\"")
   end
 end
+
+describe "transactional_tests after another spec replaced the primary connection" do
+  other = nil.as(DB::Database?)
+  before_all do
+    db = DB.open("sqlite3::memory:")
+    other = db
+    Saci::Record.assign_primary(db)
+  end
+  after_all { other.try(&.close) }
+  transactional_tests
+
+  it "opens the example transaction on the test database" do
+    TestingUser.count.should eq(3)
+  end
+end

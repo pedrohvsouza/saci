@@ -141,6 +141,7 @@ module Saci
       # ```
       macro transactional_tests
         around_each do |__example|
+          Saci::Testing.restore_database!
           Saci::Testing.transactional { __example.run }
         end
       end
