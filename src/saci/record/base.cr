@@ -142,6 +142,10 @@ module Saci
           super
         end
 
+        def __saci_ensure_column_types : Nil
+          super
+        end
+
         def __saci_run_validations(errors : Saci::Record::Errors) : Nil
           super
         end
@@ -629,6 +633,14 @@ module Saci
           previous_def
         end
 
+        {% if custom %}
+          def __saci_ensure_column_types : Nil
+            previous_def
+            Saci::Record.type_for({{ptype.id}})
+            nil
+          end
+        {% end %}
+
         {% unless default.is_a?(NilLiteral) %}
           def __saci_apply_defaults : Nil
             previous_def
@@ -761,6 +773,9 @@ module Saci
 
       def __saci_get_attr(key : String) : Saci::Record::Value
         nil
+      end
+
+      def __saci_ensure_column_types : Nil
       end
 
       def __saci_run_validations(errors : Errors) : Nil
@@ -1064,12 +1079,14 @@ module Saci
       end
 
       def initialize
+        __saci_ensure_column_types
         __saci_apply_defaults
         __saci_dirty_reset!
         __saci_sti_assign_type
       end
 
       def initialize(attrs : NamedTuple)
+        __saci_ensure_column_types
         __saci_apply_defaults
         __saci_dirty_reset!
         __saci_sti_assign_type
@@ -1077,6 +1094,7 @@ module Saci
       end
 
       def initialize(**attrs : Object)
+        __saci_ensure_column_types
         __saci_apply_defaults
         __saci_dirty_reset!
         __saci_sti_assign_type
@@ -1556,7 +1574,7 @@ module Saci
         else
           # On update, bump updated_at unless the caller assigned it
           # during this save (explicit assignment wins).
-          unless @__saci_assigned_for_save.includes?("updated_at")
+          unless @__saci_assigned_for_save.try(&.includes?("updated_at"))
             __saci_set_attr("updated_at", now)
           end
         end
@@ -1674,6 +1692,7 @@ module Saci
 
       def self.load_row(rs : DB::ResultSet, adapter : Adapter = :sqlite) : self
         obj = new
+        obj.__saci_begin_load!
         __saci_column_names.each do |(col_name, col_type)|
           obj.__saci_set_attr(col_name, Record.read_typed(rs, col_type, adapter))
         end

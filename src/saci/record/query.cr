@@ -907,6 +907,7 @@ module Saci
         key = values[pk_index].to_s
         unless owners.has_key?(key)
           owner = @klass.new
+          owner.__saci_begin_load!
           base_columns.each_with_index { |(n, _), i| owner.__saci_set_attr(n, values[i]) }
           owner.__saci_decrypt_loaded!
           owner.__saci_mark_persisted!
@@ -920,6 +921,7 @@ module Saci
           tkey = tpk.to_s
           child = shared[ti][tkey]? || begin
             built = target.factory.call
+            built.__saci_begin_load!
             target.columns.each_with_index { |(n, _), i| built.__saci_set_attr(n, tvalues[i]) }
             built.__saci_decrypt_loaded!
             built.__saci_mark_persisted!
@@ -967,6 +969,7 @@ module Saci
       # keep the first value (later ones are still consumed).
       private def load_indexed_row(rs : DB::ResultSet, ad : Adapter, col_types : Hash(String, String)) : T
         obj = @klass.new
+        obj.__saci_begin_load!
         seen = {} of String => Bool
         i = 0
         total = rs.column_count
@@ -1022,6 +1025,7 @@ module Saci
         type_value = nil
         values.each { |(n, v)| type_value = v if n == sti_column }
         obj = sti_instance(type_value.try(&.to_s))
+        obj.__saci_begin_load!
         values.each do |(n, v)|
           obj.__saci_push_extra(n, v) unless obj.__saci_set_attr(n, v)
         end
