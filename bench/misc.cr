@@ -1,6 +1,7 @@
 require "json"
 require "socket"
 require "../src/saci"
+require "../src/saci/job"
 
 QUICK = ARGV.includes?("--quick") || ENV["SACI_BENCH_QUICK"]? == "1"
 

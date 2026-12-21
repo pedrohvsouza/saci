@@ -1,5 +1,6 @@
 require "spec"
 require "../src/saci"
+require "../src/saci/recurring"
 
 class RecurringProbeJob < Saci::Job::Base
   def perform(payload : JSON::Any) : Nil

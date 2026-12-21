@@ -1,3 +1,4 @@
+require "../saci"
 require "json"
 require "http/server"
 require "http/server/handlers/websocket_handler"
@@ -5,6 +6,7 @@ require "http/server/handlers/websocket_handler"
 # These are normally loaded by `src/saci.cr`; requiring them here keeps
 # `require "saci/mailbox"` usable on its own (and makes the require order
 # explicit when the coordinator wires this file into the framework).
+require "./job"
 require "./params"
 require "./controller"
 require "./exceptions"

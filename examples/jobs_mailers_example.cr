@@ -1,4 +1,5 @@
 require "../src/saci"
+require "../src/saci/job"
 
 # Demo: jobs (inline/retry/test adapters) + mailers (test + file delivery).
 # Run with: crystal run examples/jobs_mailers_example.cr

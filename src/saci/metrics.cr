@@ -159,14 +159,12 @@ module Saci
 
     # Best-effort database gauges. Never raises: `nil` when unavailable
     # (no connection, missing queue tables, unsupported adapter, ...).
-    # Pending/dead come from the durable job tables; size is the SQLite
-    # file bytes, `pg_database_size` on PostgreSQL, or summed table bytes
-    # on MySQL.
+    # Pending/dead come from the durable job tables when `saci/job` is
+    # loaded; size is the SQLite file bytes, `pg_database_size` on
+    # PostgreSQL, or summed table bytes on MySQL.
     def self.db_info : NamedTuple(pending: Int64?, dead: Int64?, size_bytes: Int64?)
-      pending = (Job::Db.pending_count rescue nil)
-      dead = (Job::Db.dead_count rescue nil)
       size = (database_size_bytes rescue nil)
-      {pending: pending, dead: dead, size_bytes: size}
+      {pending: nil, dead: nil, size_bytes: size}
     end
 
     private def self.database_size_bytes : Int64?

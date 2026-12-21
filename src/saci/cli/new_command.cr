@@ -694,7 +694,8 @@ module Saci
         # Boot file for #{Util.class_name(name)}. There is no config.ru:
         # Saci is a Crystal framework, not a Rack app.
         #{driver}require "saci"
-        #{geo_require(geo)}require "file_utils"
+        #{geo_require(geo)}require "saci/job"
+        require "file_utils"
         # Globs so every env file and initializer (including files added
         # later) loads without editing this boot file.
         require "../config/environments/*"
@@ -1046,7 +1047,8 @@ module Saci
         # request lines, bcrypt cost) must win under `crystal spec`.
         ENV["APP_ENV"] = "test"
         #{driver}require "saci"
-        #{geo_require(geo)}require "file_utils"
+        #{geo_require(geo)}require "saci/job"
+        require "file_utils"
         # Migrations run while this file loads, before the spec runner's
         # before_suite hook: send those logs to log/test.log too.
         Saci.setup_spec_logging(default_level: :warn) unless ENV["SACI_LOG_SETUP"]? == "0"

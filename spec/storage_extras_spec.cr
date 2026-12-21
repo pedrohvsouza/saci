@@ -3,6 +3,7 @@ require "file_utils"
 require "json"
 require "uri"
 require "../src/saci"
+require "../src/saci/storage"
 require "./support/spec_tmp"
 
 STORAGE_EXTRAS_TMP    = "#{SPEC_TMP}/saci-storage-extras"

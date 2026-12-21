@@ -1,6 +1,7 @@
 require "spec"
 require "file_utils"
 require "../src/saci"
+require "../src/saci/job"
 require "./support/spec_tmp"
 
 JOB_EXTRAS_DB_PATH = "#{SPEC_TMP}/saci_job_extras_test.db"

@@ -1,6 +1,7 @@
 require "spec"
 require "file_utils"
 require "../src/saci"
+require "../src/saci/job"
 require "./support/spec_tmp"
 
 class MailersUserMailer < Saci::Mailer::Base

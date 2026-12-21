@@ -1,6 +1,7 @@
 require "spec"
 require "http/client"
 require "../src/saci"
+require "../src/saci/otp"
 require "./support/spec_tmp"
 
 AUTH_EXTRAS_DB_PATH = "#{SPEC_TMP}/saci_auth_extras_test.db"

@@ -1,5 +1,6 @@
 require "spec"
 require "../src/saci"
+require "../src/saci/recurring"
 
 {% if env("PG_URL") %}
   require "pg"

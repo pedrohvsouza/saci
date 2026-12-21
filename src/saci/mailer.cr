@@ -351,28 +351,6 @@ module Saci
         end
       end
 
-      # Render now, deliver later. `wait:`/`wait_until:` are forwarded to
-      # `Job.set`; `queue:` is persisted in the payload and used directly by
-      # the durable (`:db` and `:redis`) adapters.
-      def deliver_later(wait : Time::Span? = nil, wait_until : Time? = nil, queue : String? = nil) : Nil
-        delay = wait
-        if target = wait_until
-          remaining = target - Time.utc
-          delay = remaining > Time::Span.zero ? remaining : Time::Span.zero
-        end
-        payload = to_h
-        payload["_queue"] = JSON::Any.new(queue) if queue
-        if queue && Job.queue_adapter == :db
-          run_at = Time.utc + (delay || Time::Span.zero)
-          Job::Db.enqueue("Saci::Mailer::DeliveryJob", queue, payload.to_json, run_at)
-        elsif queue && Job.queue_adapter == :redis
-          run_at = Time.utc + (delay || Time::Span.zero)
-          Job::Redis.enqueue("Saci::Mailer::DeliveryJob", queue, payload.to_json, run_at)
-        else
-          DeliveryJob.set(wait: delay).perform_later(payload)
-        end
-      end
-
       # Wire-ready (RFC 2047, folded at 75 chars) Subject header value.
       def encoded_subject : String
         Mailer.encode_subject(@subject)
@@ -592,16 +570,6 @@ module Saci
         end
         io << "\r\n"
         io << attachment.encoded_content
-      end
-    end
-
-    # Renders the mail later through the job system (payload is the fully
-    # rendered email, so any adapter — present or future — can send it).
-    class DeliveryJob < Job::Base
-      queue_as :mailers
-
-      def perform(payload : JSON::Any) : Nil
-        Mail.from_payload(payload).deliver_now
       end
     end
 

@@ -1,6 +1,5 @@
 require "uuid"
 require "./jwt"
-require "./totp"
 
 module Saci
   # Controller authentication helpers (devise-lite conventions every app

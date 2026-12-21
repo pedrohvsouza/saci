@@ -1,5 +1,6 @@
 require "spec"
 require "../src/saci"
+require "../src/saci/job"
 
 class LayoutDemoMailer < Saci::Mailer::Base
   default_from "noreply@example.com"

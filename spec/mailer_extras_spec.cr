@@ -3,6 +3,7 @@ require "file_utils"
 require "http/server"
 require "socket"
 require "../src/saci"
+require "../src/saci/job"
 require "./support/spec_tmp"
 
 # Exercise the helper module through a small includer instead of polluting

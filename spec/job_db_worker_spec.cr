@@ -1,6 +1,7 @@
 require "spec"
 require "file_utils"
 require "../src/saci"
+require "../src/saci/job"
 
 JOB_WORKER_DB_PATH = File.join(Dir.tempdir, "saci_job_db_worker_#{Process.pid}.db")
 

@@ -1,3 +1,4 @@
+require "../saci"
 require "json"
 require "mutex"
 require "set"
@@ -1160,3 +1161,10 @@ module Saci
     end
   end
 end
+
+require "./job_db"
+require "./job_redis"
+require "./job_dashboard"
+require "./job_mailer"
+require "./job_instrumentation"
+require "./job_metrics"

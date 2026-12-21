@@ -1,5 +1,6 @@
 require "spec"
 require "../src/saci"
+require "../src/saci/job"
 require "./support/spec_tmp"
 
 class ConcSlowJob < Saci::Job::Base
