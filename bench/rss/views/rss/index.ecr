@@ -1,0 +1,7 @@
+<h1><%= Saci::I18n.t("articles.index") %></h1>
+<ol>
+<% @articles.each do |article| %>
+  <li><%= h(article.title) %> <em><%= Saci::I18n.t("articles.score", count: article.score || 0_i64) %></em></li>
+<% end %>
+</ol>
+<p><%= Saci::I18n.t("keys.key_42") %>|<%= Saci::I18n.t("keys.key_99") %></p>
