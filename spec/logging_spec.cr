@@ -87,6 +87,47 @@ describe "logging" do
     line.should contain("[abc123]")
   end
 
+  it "keeps tagged request log output byte-identical" do
+    Saci.tagged("worker") do
+      line = Saci.request_log_line("GET", "/posts", 200, 3.24, {"a" => "1"}, "abc123")
+      line.should eq(%([worker] [abc123] Completed 200 in 3.2ms | GET /posts | params={"a" => "1"}))
+    end
+  end
+
+  it "applies default request tags to repeated requests and cleans up nested tags" do
+    previous_requests = Saci.log_requests
+    previous_tags = Saci.log_tags
+    begin
+      Saci.log_requests = false
+      Saci.log_tags = [:request_id, :method, :path] of String | Symbol
+      router = Saci::Router.new.draw do |r|
+        r.get("/tags") { |ctx, _params| ctx.response.print(Saci.current_tags.join("|")) }
+      end
+      Saci::TestSession.serve(router) do |app|
+        2.times do
+          parts = app.get("/tags").body.split("|")
+          parts.size.should eq(3)
+          parts[0].should_not be_empty
+          parts[1].should eq("GET")
+          parts[2].should eq("/tags")
+        end
+      end
+
+      request = HTTP::Request.new("GET", "/nested")
+      context = HTTP::Server::Context.new(request, HTTP::Server::Response.new(IO::Memory.new))
+      Saci.tagged("outer") do
+        Saci.with_request_tags(context, "rid", "/nested") { Saci.current_tags }.should eq(["outer", "rid", "GET", "/nested"])
+        Saci.current_tags.should eq(["outer"])
+      end
+      Saci.current_tags.should be_empty
+      Saci.log_tags = [] of String | Symbol
+      Saci.with_request_tags(context, "rid", "/nested") { Saci.current_tags }.should be_empty
+    ensure
+      Saci.log_requests = previous_requests
+      Saci.log_tags = previous_tags
+    end
+  end
+
   it "supports nested tagged contexts" do
     Saci.current_tags.should be_empty
     Saci.tagged("a", "b") do
