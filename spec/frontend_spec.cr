@@ -192,6 +192,35 @@ describe "Saci::Importmap" do
     JSON.parse(manifest.to_json)["imports"].as_h.size.should eq(1)
   end
 
+  it "refreshes cached tags when pins or the asset manifest change" do
+    frontend_tmp_dir("cache-invalidation") do |dir|
+      source = File.join(dir, "app/javascript")
+      Dir.mkdir_p(source)
+      File.write(File.join(source, "application.js"), "console.log(1)\n")
+
+      with_frontend_assets_root(dir) do
+        Saci::Assets.build_manifest(source, File.join(dir, "public/assets"))
+        manifest = Saci::Importmap::Manifest.new
+        manifest.pin "application", to: "app/javascript/application.js", preload: true
+        initial = Saci::Importmap.importmap_tags(manifest)
+        initial.should contain("/assets/application-")
+        initial.should_not contain("extra")
+
+        manifest.pin "extra", to: "app/javascript/application.js", preload: true
+        updated = Saci::Importmap.importmap_tags(manifest)
+        updated.should contain("extra")
+
+        manifest.pins << Saci::Importmap::Pin.new("direct", to: "app/javascript/application.js", preload: true)
+        Saci::Importmap.importmap_tags(manifest).should contain("direct")
+
+        File.write(File.join(source, "application.js"), "console.log(2)\n")
+        Saci::Assets.build_manifest(source, File.join(dir, "public/assets"))
+        changed = Saci::Importmap.importmap_tags(manifest)
+        changed.should_not eq(updated)
+      end
+    end
+  end
+
   it "renders modulepreload links for flagged pins" do
     Saci::Importmap.reset!
     Saci::Importmap.pin("application", to: "app/javascript/application.js", preload: true)
@@ -320,6 +349,22 @@ describe "Saci::Stimulus" do
     inline_admin.should contain("admin-panel")
     manifest.to_h(groups: [:admin]).keys.sort.should eq(["admin-panel", "hello"])
     manifest.to_h.keys.sort.should eq(["admin-panel", "hello"])
+  end
+
+  it "refreshes cached tags when controllers change" do
+    Saci::Stimulus.reset!
+    manifest = Saci::Stimulus::Manifest.new
+    manifest.controller "hello"
+    first = Saci::Stimulus.stimulus_tags(manifest)
+    first.should contain("hello")
+
+    manifest.controller "world"
+    second = Saci::Stimulus.stimulus_tags(manifest)
+    second.should contain("world")
+    second.should_not eq(first)
+
+    manifest.stimulus_controllers << Saci::Stimulus::ControllerEntry.new("direct")
+    Saci::Stimulus.stimulus_tags(manifest).should contain("direct")
   end
 
   it "normalizes manifest identifiers, module paths and nested controllers" do
