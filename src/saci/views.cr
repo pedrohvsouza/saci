@@ -305,9 +305,8 @@ module Saci
     end
 
     def label(field : String, text : String, **attributes) : String
-      attrs = Views.attributes_hash(attributes)
-      attrs["for"] = field_id(field) unless attrs.has_key?("for")
-      Views.content_tag("label", attrs, text)
+      for_override = Views.has_attribute?(attributes, "for") ? nil : field_id(field)
+      Views.build_tag_with_overrides("label", attributes, { {"for", for_override} }, text)
     end
 
     def text_field(name : String, value : Views::FormValue = nil, **attributes) : String
@@ -323,27 +322,37 @@ module Saci
     end
 
     def textarea(name : String, value : Views::FormValue = nil, **attributes) : String
-      attrs = Views.attributes_hash(attributes)
-      attrs["name"] = field_name(name) unless attrs.has_key?("name")
-      attrs["id"] = field_id(name) unless attrs.has_key?("id")
-      apply_error_class(attrs, name)
       content = value.nil? ? (model_string(name) || "") : value.to_s
-      Views.content_tag("textarea", attrs, content)
+      name_override = Views.has_attribute?(attributes, "name") ? nil : field_name(name)
+      id_override = Views.has_attribute?(attributes, "id") ? nil : field_id(name)
+      Views.build_tag_with_overrides("textarea", attributes, {
+        {"name", name_override},
+        {"id", id_override},
+        {"class", error_class_override(attributes, name)},
+      }, content)
     end
 
     # Rails-style checkbox (hidden `0` + `1` box, checked from the model
     # when `checked` is nil).
     def check_box(name : String, checked : Bool? = nil, **attributes) : String
       is_checked = checked.nil? ? model_truthy?(name) : checked
-      hidden = Views.tag("input", {"type" => "hidden", "name" => field_name(name), "value" => "0"})
-      attrs = Views.attributes_hash(attributes)
-      attrs["type"] = "checkbox"
-      attrs["name"] = field_name(name)
-      attrs["id"] = field_id(name) unless attrs.has_key?("id")
-      attrs["value"] = attrs["value"]? || "1"
-      attrs["checked"] = true if is_checked
-      apply_error_class(attrs, name)
-      hidden + Views.tag("input", attrs)
+      hidden = String.build do |io|
+        io << %(<input type="hidden" name=")
+        HTML.escape(field_name(name), io)
+        io << %(" value="0">)
+      end
+      id_override = Views.has_attribute?(attributes, "id") ? nil : field_id(name)
+      value_override = Views.attribute_value(attributes, "value") ? nil : "1"
+      checked_override = is_checked ? true : nil
+      input = Views.build_tag_with_overrides("input", attributes, {
+        {"type", "checkbox"},
+        {"name", field_name(name)},
+        {"id", id_override},
+        {"value", value_override},
+        {"checked", checked_override},
+        {"class", error_class_override(attributes, name)},
+      })
+      hidden + input
     end
 
     # `options` as bare values (`["tech", "news"]`), label/value pairs
@@ -380,10 +389,10 @@ module Saci
     end
 
     def submit(label : String = "Save", **attributes) : String
-      attrs = Views.attributes_hash(attributes)
-      attrs["type"] = "submit"
-      attrs["value"] = label
-      Views.tag("input", attrs)
+      Views.build_tag_with_overrides("input", attributes, {
+        {"type", "submit"},
+        {"value", label},
+      })
     end
 
     # Renders `record.errors` as an error list (`""` when clean). Needs a
@@ -405,13 +414,23 @@ module Saci
     end
 
     private def input(type : String, name : String, value : String?, **attributes) : String
-      attrs = Views.attributes_hash(attributes)
-      attrs["type"] = type
-      attrs["name"] = field_name(name)
-      attrs["id"] = field_id(name) unless attrs.has_key?("id")
-      attrs["value"] = value if value && !attrs.has_key?("value")
-      apply_error_class(attrs, name)
-      Views.tag("input", attrs)
+      id_override = Views.has_attribute?(attributes, "id") ? nil : field_id(name)
+      value_override = value && !Views.has_attribute?(attributes, "value") ? value : nil
+      Views.build_tag_with_overrides("input", attributes, {
+        {"type", type},
+        {"name", field_name(name)},
+        {"id", id_override},
+        {"value", value_override},
+        {"class", error_class_override(attributes, name)},
+      })
+    end
+
+    private def error_class_override(attributes, name : String) : String?
+      model = @model
+      return nil unless model
+      return nil if model.errors[name].empty?
+      existing = Views.attribute_value(attributes, "class")
+      existing ? "#{existing} field-with-errors" : "field-with-errors"
     end
 
     private def field_name(name : String) : String

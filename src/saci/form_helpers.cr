@@ -369,14 +369,16 @@ module Saci
     def radio_button(name : String, value : Views::FormValue, checked : Bool? = nil, **attributes) : String
       string_value = value.to_s
       is_checked = checked.nil? ? model_string(name) == string_value : checked
-      attrs = Views.attributes_hash(attributes)
-      attrs["type"] = "radio"
-      attrs["name"] = field_name(name)
-      attrs["id"] = "#{field_id(name)}_#{Views.tag_id(string_value)}" unless attrs.has_key?("id")
-      attrs["value"] = string_value
-      attrs["checked"] = true if is_checked
-      apply_error_class(attrs, name)
-      Views.tag("input", attrs)
+      id_override = Views.has_attribute?(attributes, "id") ? nil : "#{field_id(name)}_#{Views.tag_id(string_value)}"
+      checked_override = is_checked ? true : nil
+      Views.build_tag_with_overrides("input", attributes, {
+        {"type", "radio"},
+        {"name", field_name(name)},
+        {"id", id_override},
+        {"value", string_value},
+        {"checked", checked_override},
+        {"class", error_class_override(attributes, name)},
+      })
     end
 
     def number_field(name : String, value : Views::FormValue = nil, **attributes) : String
@@ -433,11 +435,13 @@ module Saci
 
     # `select` with a prebuilt options string (e.g. `options_for_select`).
     def select(name : String, options_html : String, selected : Object? = nil, **attributes) : String
-      attrs = Views.attributes_hash(attributes)
-      attrs["name"] = field_name(name) unless attrs.has_key?("name")
-      attrs["id"] = field_id(name) unless attrs.has_key?("id")
-      apply_error_class(attrs, name)
-      Views.content_tag("select", attrs) { options_html }
+      name_override = Views.has_attribute?(attributes, "name") ? nil : field_name(name)
+      id_override = Views.has_attribute?(attributes, "id") ? nil : field_id(name)
+      Views.build_tag_with_overrides("select", attributes, {
+        {"name", name_override},
+        {"id", id_override},
+        {"class", error_class_override(attributes, name)},
+      }, options_html, escape_content: false)
     end
 
     # `select` with a mixed collection (bare values, `{label, value}` tuples,

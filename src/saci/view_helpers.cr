@@ -647,6 +647,54 @@ module Saci
       false
     end
 
+    # :nodoc:
+    def self.attribute_value(attributes, key : String) : AttributeValue?
+      attributes.each do |k, v|
+        return normalize_attribute_value(v) if k.to_s == key
+      end
+      nil
+    end
+
+    # :nodoc:
+    def self.build_tag_with_overrides(name : String, attributes, overrides : Tuple, content : String? = nil, *, escape_content : Bool = true) : String
+      String.build do |io|
+        io << '<' << name
+        attributes.each do |key, value|
+          key_string = key.to_s
+          overridden = false
+          overrides.each do |pair|
+            if pair[0] == key_string
+              overridden = true
+              if pair[1].nil?
+                append_attribute(io, key_string, normalize_attribute_value(value))
+              else
+                append_attribute(io, key_string, pair[1])
+              end
+              break
+            end
+          end
+          unless overridden
+            append_attribute(io, key_string, normalize_attribute_value(value))
+          end
+        end
+        overrides.each do |pair|
+          next if pair[1].nil?
+          key_string = pair[0]
+          next if has_attribute?(attributes, key_string)
+          append_attribute(io, key_string, pair[1])
+        end
+        io << '>'
+        if content
+          if escape_content
+            HTML.escape(content, io)
+          else
+            io << content
+          end
+          io << "</" << name << '>'
+        end
+      end
+    end
+
     private def self.build_tag(name : String, options, content : String?, *, escape_content : Bool, defaults : Hash(String, String)? = nil) : String
       String.build do |io|
         io << '<' << name
@@ -707,7 +755,8 @@ module Saci
       end
     end
 
-    private def self.has_attribute?(options, key : String) : Bool
+    # :nodoc:
+    def self.has_attribute?(options, key : String) : Bool
       return false if options.nil?
       options.each do |k, _|
         return true if k.to_s == key
