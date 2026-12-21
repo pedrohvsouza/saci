@@ -101,8 +101,11 @@ module Saci
     #   it. A connection/primary/named store is owned by `Saci::Record`.
     class DbStore < Store
       TABLE               = "saci_cache_entries"
-      MAX_KEY_BYTES       = 512
-      DEFAULT_PRUNE_BATCH = 500
+      MAX_KEY_BYTES       =       512
+      DEFAULT_PRUNE_BATCH =       500
+      TRIM_SLACK_DIVISOR  =         8
+      TINY_ENTRIES_LIMIT  =        16
+      TINY_BYTES_LIMIT    = 1_024_i64
 
       getter db : DB::Database | DB::Connection
       getter table : String
@@ -111,6 +114,38 @@ module Saci
       @owns_db : Bool
       @max_entries : Int32?
       @max_bytes : Int64?
+
+      # Amortized trim state: approximate in-process entry/byte counters
+      # avoid running COUNT/SUM on every write.
+      @trim_mutex = Mutex.new
+      @approx_entries = 0_i64
+      @approx_bytes = 0_i64
+
+      # Precomputed SQL/quoted identifiers (built once in `initialize`).
+      @table_sql : String = ""
+      @key_sql : String = ""
+      @value_sql : String = ""
+      @expires_at_sql : String = ""
+      @created_at_sql : String = ""
+      @updated_at_sql : String = ""
+      @read_sql : String = ""
+      @exist_sql : String = ""
+      @delete_sql : String = ""
+      @clear_sql : String = ""
+      @delete_matched_sql : String = ""
+      @prune_expired_sql : String = ""
+      @count_sql : String = ""
+      @total_bytes_sql : String = ""
+      @read_multi_prefix : String = ""
+      @read_multi_suffix : String = ""
+      @delete_multi_prefix : String = ""
+      @select_row_sql : String = ""
+      @select_value_sql : String = ""
+      @insert_counter_sql : String = ""
+      @write_sql : String = ""
+      @increment_sql : String = ""
+      @increment_returning_sql : String = ""
+      @delete_oldest_sql : String = ""
 
       # Wraps an existing handle (the primary connection, a transaction
       # connection, or any `DB::Database` the caller owns). `adapter:` is
@@ -129,6 +164,7 @@ module Saci
         self.namespace = namespace
         validate_table!
         clamp_limits!
+        init_sql!
         ensure_schema! if auto_schema
       end
 
@@ -164,6 +200,7 @@ module Saci
         @max_bytes = max_bytes
         validate_table!
         clamp_limits!
+        init_sql!
         ensure_schema! if auto_schema
       end
 
@@ -185,6 +222,7 @@ module Saci
         @max_bytes = max_bytes
         validate_table!
         clamp_limits!
+        init_sql!
         ensure_schema! if auto_schema
       end
 
@@ -244,6 +282,20 @@ module Saci
                  "ON #{q.call(@table)} (#{q.call("expires_at")})")
           rescue
             # Older engines: the table remains usable (pruning scans).
+          end
+        end
+        # Matches `delete_oldest`'s `ORDER BY updated_at ASC, key ASC`.
+        if ad == :mysql
+          begin
+            exec("CREATE INDEX #{q.call("idx_#{@table}_updated_at_key")} " \
+                 "ON #{q.call(@table)} (#{q.call("updated_at")}, #{q.call("key")})")
+          rescue
+          end
+        else
+          begin
+            exec("CREATE INDEX IF NOT EXISTS #{q.call("idx_#{@table}_updated_at_key")} " \
+                 "ON #{q.call(@table)} (#{q.call("updated_at")}, #{q.call("key")})")
+          rescue
           end
         end
       end
@@ -310,20 +362,16 @@ module Saci
       end
 
       def delete(key : String) : Bool
-        exec("DELETE FROM #{table_sql} WHERE #{key_sql} = ?", [namespaced(key)] of Record::Value).rows_affected > 0
+        exec(@delete_sql, [namespaced(key)] of Record::Value).rows_affected > 0
       end
 
       def exist?(key : String) : Bool
-        found = scalar(
-          "SELECT 1 FROM #{table_sql} " \
-          "WHERE #{key_sql} = ? AND (#{expires_at_sql} IS NULL OR #{expires_at_sql} > ?) LIMIT 1",
-          [namespaced(key), now_ms] of Record::Value
-        )
+        found = scalar(@exist_sql, [namespaced(key), now_ms] of Record::Value)
         !found.nil?
       end
 
       def clear : Nil
-        exec("DELETE FROM #{table_sql}")
+        exec(@clear_sql)
         nil
       end
 
@@ -416,24 +464,15 @@ module Saci
       # the database, so the whole operation is one statement.
       def delete_matched(pattern : String) : Int64
         full = namespaced(pattern)
-        sql = if adapter == :sqlite
-                "DELETE FROM #{table_sql} WHERE #{key_sql} GLOB ?"
-              else
-                # MySQL treats backslash as a string escape, so its ESCAPE
-                # clause needs a doubled backslash in the SQL text; SQLite
-                # and PostgreSQL need one.
-                escape = adapter == :mysql ? "ESCAPE '\\\\'" : "ESCAPE '\\'"
-                "DELETE FROM #{table_sql} WHERE #{key_sql} LIKE ? #{escape}"
-              end
-        exec(sql, [adapter == :sqlite ? full : like_pattern(full)] of Record::Value).rows_affected
+        argument = adapter == :sqlite ? full : like_pattern(full)
+        exec(@delete_matched_sql, [argument] of Record::Value).rows_affected
       end
 
       # Deletes rows whose `expires_at` is at or before `now`. Returns the
       # number of rows removed. Run periodically (a recurring job is ideal);
       # reads already ignore expired rows.
       def prune_expired(now : Time = Time.utc) : Int64
-        exec("DELETE FROM #{table_sql} WHERE #{expires_at_sql} IS NOT NULL AND #{expires_at_sql} <= ?",
-          [now.to_unix_ms] of Record::Value).rows_affected
+        exec(@prune_expired_sql, [now.to_unix_ms] of Record::Value).rows_affected
       end
 
       # Alias kept for Rails/Solid Cache vocabulary.
@@ -445,11 +484,15 @@ module Saci
       # (`updated_at ASC`) rows first. Returns the number of rows deleted.
       def trim : Int64
         removed = 0_i64
+        current_entries : Int64? = nil
+        final_bytes : Int64? = nil
 
         if max = @max_entries
-          excess = count - max
+          current = count
+          current_entries = current
+          excess = current - max
           while excess > 0
-            batch = excess > DEFAULT_PRUNE_BATCH ? DEFAULT_PRUNE_BATCH.to_i64 : excess
+            batch = excess > DEFAULT_PRUNE_BATCH ? DEFAULT_PRUNE_BATCH.to_i64 : excess.to_i64
             deleted = delete_oldest(batch)
             break if deleted == 0
             removed += deleted
@@ -458,19 +501,30 @@ module Saci
         end
 
         if max = @max_bytes
-          while total_bytes > max
+          bytes = total_bytes
+          while bytes > max
             deleted = delete_oldest(DEFAULT_PRUNE_BATCH.to_i64)
             break if deleted == 0
             removed += deleted
+            bytes = total_bytes
           end
+          final_bytes = bytes
         end
 
+        @trim_mutex.synchronize do
+          if entries = current_entries
+            @approx_entries = entries - removed
+          end
+          if bytes = final_bytes
+            @approx_bytes = bytes
+          end
+        end
         removed
       end
 
       # Rows currently stored (expired rows included until pruned).
       def count : Int64
-        scalar_i64(scalar("SELECT COUNT(*) FROM #{table_sql}"))
+        scalar_i64(scalar(@count_sql))
       end
 
       def size : Int64
@@ -479,7 +533,7 @@ module Saci
 
       # Sum of `LENGTH(value)` across the table (encoded bytes).
       def total_bytes : Int64
-        scalar_i64(scalar("SELECT COALESCE(SUM(LENGTH(#{value_sql})), 0) FROM #{table_sql}"))
+        scalar_i64(scalar(@total_bytes_sql))
       end
 
       # One-query implementation of the Store default.
@@ -494,12 +548,7 @@ module Saci
         args = originals.keys.map { |key| key.as(Record::Value) }
         args << now_ms
 
-        query(
-          "SELECT #{key_sql}, #{value_sql} FROM #{table_sql} " \
-          "WHERE #{key_sql} IN (#{placeholders}) " \
-          "AND (#{expires_at_sql} IS NULL OR #{expires_at_sql} > ?)",
-          args
-        ) do |rs|
+        query("#{@read_multi_prefix}#{placeholders}#{@read_multi_suffix}", args) do |rs|
           rs.each do
             full = db_text(rs.read)
             raw = db_text(rs.read)
@@ -517,25 +566,18 @@ module Saci
         return 0_i64 if requested.empty?
         placeholders = (["?"] * requested.size).join(", ")
         args = requested.map { |key| namespaced(key).as(Record::Value) }
-        exec("DELETE FROM #{table_sql} WHERE #{key_sql} IN (#{placeholders})", args).rows_affected
+        exec("#{@delete_multi_prefix}#{placeholders})", args).rows_affected
       end
 
       private def lookup(key : String) : Tuple(Bool, Value)
-        raw = scalar(
-          "SELECT #{value_sql} FROM #{table_sql} " \
-          "WHERE #{key_sql} = ? AND (#{expires_at_sql} IS NULL OR #{expires_at_sql} > ?) LIMIT 1",
-          [namespaced(key), now_ms] of Record::Value
-        )
+        raw = scalar(@read_sql, [namespaced(key), now_ms] of Record::Value)
         return {false, nil} if raw.nil?
         {true, decode(db_text(raw))}
       end
 
       private def select_row(full : String) : Tuple(String, Int64?)?
         result = nil
-        query(
-          "SELECT #{value_sql}, #{expires_at_sql} FROM #{table_sql} WHERE #{key_sql} = ? LIMIT 1",
-          [full] of Record::Value
-        ) do |rs|
+        query(@select_row_sql, [full] of Record::Value) do |rs|
           rs.each do
             result = {db_text(rs.read), rs.read(Int64?)}
           end
@@ -546,10 +588,34 @@ module Saci
       private def write_encoded(key : String, payload : String, expires_in : Time::Span?) : Bool
         now = now_ms
         exp = expires_at_ms(expires_in, now)
-        exec(write_sql,
+        exec(@write_sql,
           [namespaced(key), payload, exp, now, now] of Record::Value)
-        trim if @max_entries || @max_bytes
+        maybe_trim(payload.bytesize) if @max_entries || @max_bytes
         true
+      end
+
+      # Amortized trim: only run `trim` (COUNT/SUM + deletes) once the
+      # approximate in-process entry/byte counters exceed the configured
+      # limit plus a proportional slack. That keeps writes O(1) amortized
+      # instead of scanning the whole table on every write.
+      private def maybe_trim(payload_bytes : Int64) : Nil
+        due = @trim_mutex.synchronize do
+          over_entries = false
+          over_bytes = false
+          if max = @max_entries
+            @approx_entries += 1
+            limit = max.to_i64
+            slack = limit <= TINY_ENTRIES_LIMIT ? 0_i64 : {limit // TRIM_SLACK_DIVISOR, 1_i64}.max
+            over_entries = @approx_entries > limit + slack
+          end
+          if max = @max_bytes
+            @approx_bytes += payload_bytes
+            slack = max <= TINY_BYTES_LIMIT ? 0_i64 : {max // TRIM_SLACK_DIVISOR, 1_i64}.max
+            over_bytes = @approx_bytes > max + slack
+          end
+          over_entries || over_bytes
+        end
+        trim if due
       end
 
       # Fallback write used by the rare non-atomic increment path; keeps the
@@ -564,11 +630,7 @@ module Saci
         # Plain INSERT (not an upsert): losing the race must raise a
         # duplicate-key error so the caller retries the atomic UPDATE
         # instead of overwriting another process's increment.
-        exec(
-          "INSERT INTO #{table_sql} (#{key_sql}, #{value_sql}, #{expires_at_sql}, #{created_at_sql}, #{updated_at_sql}) " \
-          "VALUES (?, ?, NULL, ?, ?)",
-          [full, "I:#{delta}", now, now] of Record::Value
-        )
+        exec(@insert_counter_sql, [full, "I:#{delta}", now, now] of Record::Value)
       end
 
       # Executes the single-statement atomic increment. SQLite/PostgreSQL
@@ -577,13 +639,13 @@ module Saci
       private def increment_update(full : String, delta : Int64, now : Int64) : String?
         args = increment_args(full, delta, now)
         if adapter == :mysql
-          result = exec(increment_sql, args)
+          result = exec(@increment_sql, args)
           return nil unless result.rows_affected > 0
-          raw = scalar("SELECT #{value_sql} FROM #{table_sql} WHERE #{key_sql} = ? LIMIT 1", [full] of Record::Value)
+          raw = scalar(@select_value_sql, [full] of Record::Value)
           raw ? db_text(raw) : nil
         else
           found : String? = nil
-          query("#{increment_sql} RETURNING #{value_sql}", args) do |rs|
+          query(@increment_returning_sql, args) do |rs|
             rs.each { found = db_text(rs.read) }
           end
           found
@@ -594,92 +656,9 @@ module Saci
         [now, "I:#{delta}", delta, delta, now, now, full, now] of Record::Value
       end
 
-      # The CASE leaves non-numeric values untouched and the WHERE clause
-      # only matches expired or numeric rows, so `rows_affected == 0` means
-      # "missing or non-numeric" (handled by `increment`).
-      private def increment_sql : String
-        k = key_sql
-        v = value_sql
-        e = expires_at_sql
-        u = updated_at_sql
-        t = table_sql
-
-        case adapter
-        when :mysql
-          numeric = "CAST(CAST(SUBSTRING(#{v}, 3) AS SIGNED) AS CHAR) = SUBSTRING(#{v}, 3)"
-          <<-SQL
-            UPDATE #{t} SET
-              #{v} = CASE
-                WHEN #{e} IS NOT NULL AND #{e} <= ? THEN ?
-                WHEN #{v} LIKE 'I:%' AND #{numeric}
-                  THEN CONCAT('I:', CAST(CAST(SUBSTRING(#{v}, 3) AS SIGNED) + ? AS CHAR))
-                WHEN #{v} LIKE 'S:%' AND #{numeric}
-                  THEN CONCAT('S:', CAST(CAST(SUBSTRING(#{v}, 3) AS SIGNED) + ? AS CHAR))
-                ELSE #{v}
-              END,
-              #{e} = CASE WHEN #{e} IS NOT NULL AND #{e} <= ? THEN NULL ELSE #{e} END,
-              #{u} = ?
-            WHERE #{k} = ? AND (
-              (#{e} IS NOT NULL AND #{e} <= ?)
-              OR (#{v} LIKE 'I:%' AND #{numeric})
-              OR (#{v} LIKE 'S:%' AND #{numeric})
-            )
-            SQL
-        else
-          int_type = adapter == :postgres ? "BIGINT" : "INTEGER"
-          numeric = "CAST(CAST(SUBSTR(#{v}, 3) AS #{int_type}) AS TEXT) = SUBSTR(#{v}, 3)"
-          <<-SQL
-            UPDATE #{t} SET
-              #{v} = CASE
-                WHEN #{e} IS NOT NULL AND #{e} <= ? THEN ?
-                WHEN #{v} LIKE 'I:%' AND #{numeric}
-                  THEN 'I:' || CAST(CAST(SUBSTR(#{v}, 3) AS #{int_type}) + ? AS TEXT)
-                WHEN #{v} LIKE 'S:%' AND #{numeric}
-                  THEN 'S:' || CAST(CAST(SUBSTR(#{v}, 3) AS #{int_type}) + ? AS TEXT)
-                ELSE #{v}
-              END,
-              #{e} = CASE WHEN #{e} IS NOT NULL AND #{e} <= ? THEN NULL ELSE #{e} END,
-              #{u} = ?
-            WHERE #{k} = ? AND (
-              (#{e} IS NOT NULL AND #{e} <= ?)
-              OR (#{v} LIKE 'I:%' AND #{numeric})
-              OR (#{v} LIKE 'S:%' AND #{numeric})
-            )
-            SQL
-        end
-      end
-
-      private def write_sql : String
-        k = key_sql
-        v = value_sql
-        e = expires_at_sql
-        c = created_at_sql
-        u = updated_at_sql
-        t = table_sql
-        if adapter == :mysql
-          "INSERT INTO #{t} (#{k}, #{v}, #{e}, #{c}, #{u}) VALUES (?, ?, ?, ?, ?) " \
-          "ON DUPLICATE KEY UPDATE #{v} = VALUES(#{v}), #{e} = VALUES(#{e}), #{u} = VALUES(#{u})"
-        else
-          "INSERT INTO #{t} (#{k}, #{v}, #{e}, #{c}, #{u}) VALUES (?, ?, ?, ?, ?) " \
-          "ON CONFLICT (#{k}) DO UPDATE SET #{v} = excluded.#{v}, #{e} = excluded.#{e}, #{u} = excluded.#{u}"
-        end
-      end
-
       private def delete_oldest(limit : Int64) : Int64
         return 0_i64 if limit <= 0
-        t = table_sql
-        if adapter == :mysql
-          # MySQL rejects LIMIT in an IN subquery but supports DELETE ...
-          # ORDER BY ... LIMIT on a single table.
-          exec("DELETE FROM #{t} ORDER BY #{updated_at_sql} ASC, #{key_sql} ASC LIMIT ?",
-            [limit] of Record::Value).rows_affected
-        else
-          exec(
-            "DELETE FROM #{t} WHERE #{key_sql} IN (" \
-            "SELECT #{key_sql} FROM #{t} ORDER BY #{updated_at_sql} ASC, #{key_sql} ASC LIMIT ?)",
-            [limit] of Record::Value
-          ).rows_affected
-        end
+        exec(@delete_oldest_sql, [limit] of Record::Value).rows_affected
       end
 
       private def exec(sql : String, args : Array(Record::Value) = [] of Record::Value) : DB::ExecResult
@@ -731,27 +710,132 @@ module Saci
       end
 
       private def table_sql : String
-        Record.quote(@table, adapter)
+        @table_sql
       end
 
       private def key_sql : String
-        Record.quote("key", adapter)
+        @key_sql
       end
 
       private def value_sql : String
-        Record.quote("value", adapter)
+        @value_sql
       end
 
       private def expires_at_sql : String
-        Record.quote("expires_at", adapter)
+        @expires_at_sql
       end
 
       private def created_at_sql : String
-        Record.quote("created_at", adapter)
+        @created_at_sql
       end
 
       private def updated_at_sql : String
-        Record.quote("updated_at", adapter)
+        @updated_at_sql
+      end
+
+      # Quotes identifiers and builds every fixed SQL statement once, so
+      # hot paths (read/write/increment/exist) never call Record.quote or
+      # reconstruct SQL strings per operation.
+      private def init_sql! : Nil
+        ad = adapter
+        t = Record.quote(@table, ad)
+        k = Record.quote("key", ad)
+        v = Record.quote("value", ad)
+        e = Record.quote("expires_at", ad)
+        c = Record.quote("created_at", ad)
+        u = Record.quote("updated_at", ad)
+
+        @table_sql = t
+        @key_sql = k
+        @value_sql = v
+        @expires_at_sql = e
+        @created_at_sql = c
+        @updated_at_sql = u
+
+        @read_sql = "SELECT #{v} FROM #{t} WHERE #{k} = ? AND (#{e} IS NULL OR #{e} > ?) LIMIT 1"
+        @exist_sql = "SELECT 1 FROM #{t} WHERE #{k} = ? AND (#{e} IS NULL OR #{e} > ?) LIMIT 1"
+        @delete_sql = "DELETE FROM #{t} WHERE #{k} = ?"
+        @clear_sql = "DELETE FROM #{t}"
+        @prune_expired_sql = "DELETE FROM #{t} WHERE #{e} IS NOT NULL AND #{e} <= ?"
+        @count_sql = "SELECT COUNT(*) FROM #{t}"
+        @total_bytes_sql = "SELECT COALESCE(SUM(LENGTH(#{v})), 0) FROM #{t}"
+        @read_multi_prefix = "SELECT #{k}, #{v} FROM #{t} WHERE #{k} IN ("
+        @read_multi_suffix = ") AND (#{e} IS NULL OR #{e} > ?)"
+        @delete_multi_prefix = "DELETE FROM #{t} WHERE #{k} IN ("
+        @select_row_sql = "SELECT #{v}, #{e} FROM #{t} WHERE #{k} = ? LIMIT 1"
+        @select_value_sql = "SELECT #{v} FROM #{t} WHERE #{k} = ? LIMIT 1"
+        @insert_counter_sql = "INSERT INTO #{t} (#{k}, #{v}, #{e}, #{c}, #{u}) " \
+                              "VALUES (?, ?, NULL, ?, ?)"
+
+        @delete_matched_sql = if ad == :sqlite
+                                "DELETE FROM #{t} WHERE #{k} GLOB ?"
+                              else
+                                # MySQL treats backslash as a string escape, so its ESCAPE
+                                # clause needs a doubled backslash in the SQL text; SQLite
+                                # and PostgreSQL need one.
+                                escape = ad == :mysql ? "ESCAPE '\\\\'" : "ESCAPE '\\'"
+                                "DELETE FROM #{t} WHERE #{k} LIKE ? #{escape}"
+                              end
+
+        if ad == :mysql
+          # MySQL rejects LIMIT in an IN subquery but supports DELETE ...
+          # ORDER BY ... LIMIT on a single table.
+          @delete_oldest_sql = "DELETE FROM #{t} ORDER BY #{u} ASC, #{k} ASC LIMIT ?"
+          @write_sql = "INSERT INTO #{t} (#{k}, #{v}, #{e}, #{c}, #{u}) VALUES (?, ?, ?, ?, ?) " \
+                       "ON DUPLICATE KEY UPDATE #{v} = VALUES(#{v}), #{e} = VALUES(#{e}), #{u} = VALUES(#{u})"
+        else
+          @delete_oldest_sql = "DELETE FROM #{t} WHERE #{k} IN (" \
+                               "SELECT #{k} FROM #{t} ORDER BY #{u} ASC, #{k} ASC LIMIT ?)"
+          @write_sql = "INSERT INTO #{t} (#{k}, #{v}, #{e}, #{c}, #{u}) VALUES (?, ?, ?, ?, ?) " \
+                       "ON CONFLICT (#{k}) DO UPDATE SET #{v} = excluded.#{v}, #{e} = excluded.#{e}, #{u} = excluded.#{u}"
+        end
+
+        # The CASE leaves non-numeric values untouched and the WHERE clause
+        # only matches expired or numeric rows, so `rows_affected == 0` means
+        # "missing or non-numeric" (handled by `increment`).
+        if ad == :mysql
+          numeric = "CAST(CAST(SUBSTRING(#{v}, 3) AS SIGNED) AS CHAR) = SUBSTRING(#{v}, 3)"
+          @increment_sql = <<-SQL
+            UPDATE #{t} SET
+              #{v} = CASE
+                WHEN #{e} IS NOT NULL AND #{e} <= ? THEN ?
+                WHEN #{v} LIKE 'I:%' AND #{numeric}
+                  THEN CONCAT('I:', CAST(CAST(SUBSTRING(#{v}, 3) AS SIGNED) + ? AS CHAR))
+                WHEN #{v} LIKE 'S:%' AND #{numeric}
+                  THEN CONCAT('S:', CAST(CAST(SUBSTRING(#{v}, 3) AS SIGNED) + ? AS CHAR))
+                ELSE #{v}
+              END,
+              #{e} = CASE WHEN #{e} IS NOT NULL AND #{e} <= ? THEN NULL ELSE #{e} END,
+              #{u} = ?
+            WHERE #{k} = ? AND (
+              (#{e} IS NOT NULL AND #{e} <= ?)
+              OR (#{v} LIKE 'I:%' AND #{numeric})
+              OR (#{v} LIKE 'S:%' AND #{numeric})
+            )
+            SQL
+        else
+          int_type = ad == :postgres ? "BIGINT" : "INTEGER"
+          numeric = "CAST(CAST(SUBSTR(#{v}, 3) AS #{int_type}) AS TEXT) = SUBSTR(#{v}, 3)"
+          @increment_sql = <<-SQL
+            UPDATE #{t} SET
+              #{v} = CASE
+                WHEN #{e} IS NOT NULL AND #{e} <= ? THEN ?
+                WHEN #{v} LIKE 'I:%' AND #{numeric}
+                  THEN 'I:' || CAST(CAST(SUBSTR(#{v}, 3) AS #{int_type}) + ? AS TEXT)
+                WHEN #{v} LIKE 'S:%' AND #{numeric}
+                  THEN 'S:' || CAST(CAST(SUBSTR(#{v}, 3) AS #{int_type}) + ? AS TEXT)
+                ELSE #{v}
+              END,
+              #{e} = CASE WHEN #{e} IS NOT NULL AND #{e} <= ? THEN NULL ELSE #{e} END,
+              #{u} = ?
+            WHERE #{k} = ? AND (
+              (#{e} IS NOT NULL AND #{e} <= ?)
+              OR (#{v} LIKE 'I:%' AND #{numeric})
+              OR (#{v} LIKE 'S:%' AND #{numeric})
+            )
+            SQL
+        end
+        @increment_returning_sql = "#{@increment_sql} RETURNING #{v}"
       end
 
       private def validate_table! : Nil
