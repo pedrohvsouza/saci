@@ -296,20 +296,61 @@ module Saci
     # (the key is part of the entry, so a new secret misses), and only for
     # the primary secret.
     DECRYPTED_CACHE_SIZE = 8192
-    @@decrypted = {} of {String, String} => {Bytes, String}
-    @@decrypted_mutex = Mutex.new
+    DECRYPTED_SHARDS     =   64
+
+    private class DecryptedShard
+      getter entries : Hash({String, String}, {Bytes, String})
+
+      def initialize(@entries : Hash({String, String}, {Bytes, String}) = {} of {String, String} => {Bytes, String})
+      end
+    end
+
+    private class DecryptedShardSlot
+      def initialize
+        @shard = Atomic(DecryptedShard).new(DecryptedShard.new)
+      end
+
+      def get(ordering : Atomic::Ordering) : DecryptedShard
+        @shard.get(ordering)
+      end
+
+      def set(shard : DecryptedShard) : Nil
+        @shard.set(shard, :release)
+      end
+    end
+
+    @@decrypted_shards = Array(DecryptedShardSlot).new(DECRYPTED_SHARDS) { DecryptedShardSlot.new }
+    @@decrypted_write_mutex = Mutex.new
+    @@decrypted_size = 0
+
+    private def self.decrypted_shard_index(cache_key : {String, String}) : Int32
+      raw = cache_key[1]
+      raw.empty? ? 0 : (raw.byte_at(0).to_i32 & (DECRYPTED_SHARDS - 1))
+    end
 
     def self.decrypt_with_rotation(raw : String, purpose : String = DEFAULT_PURPOSE) : Tuple(String, Bool)?
       key = Secrets.encrypted_key(purpose)
       cache_key = {purpose, raw}
-      if hit = @@decrypted_mutex.synchronize { @@decrypted[cache_key]? }
+      shard = @@decrypted_shards[decrypted_shard_index(cache_key)].get(:acquire)
+      if hit = shard.entries[cache_key]?
         return {hit[1], false} if hit[0] == key
       end
       begin
         plaintext = String.new(MessageEncryptor.decrypt_and_verify(key, raw))
-        @@decrypted_mutex.synchronize do
-          @@decrypted.clear if @@decrypted.size >= DECRYPTED_CACHE_SIZE
-          @@decrypted[cache_key] = {key, plaintext}
+        @@decrypted_write_mutex.synchronize do
+          if @@decrypted_size >= DECRYPTED_CACHE_SIZE
+            DECRYPTED_SHARDS.times do |i|
+              @@decrypted_shards[i].set(DecryptedShard.new)
+            end
+            @@decrypted_size = 0
+          end
+          index = decrypted_shard_index(cache_key)
+          shard_slot = @@decrypted_shards[index]
+          current = shard_slot.get(:relaxed)
+          entries = current.entries.dup
+          @@decrypted_size += 1 unless entries.has_key?(cache_key)
+          entries[cache_key] = {key, plaintext}
+          shard_slot.set(DecryptedShard.new(entries))
         end
         return {plaintext, false}
       rescue
