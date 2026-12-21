@@ -245,3 +245,11 @@ describe "Saci::Cable encode-once fan-out" do
     CableFanoutOverrideChannel.received.should eq([%(JSON::Any:#{message_json})])
   end
 end
+
+describe "Cable subscriber snapshots" do
+  it "keeps no snapshot for streams without subscribers" do
+    server = Saci::Cable::Server.new
+    50.times { |i| server.deliver_local("nobody_#{i}", {"n" => i}) }
+    server.@stream_snapshots.size.should eq(0)
+  end
+end

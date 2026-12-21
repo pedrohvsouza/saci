@@ -949,7 +949,9 @@ module Saci
           if cached = @stream_snapshots[stream]?
             return cached
           end
-          snapshot = @streams[stream]?.try(&.dup) || [] of Subscription
+          subs = @streams[stream]?
+          return [] of Subscription if subs.nil? || subs.empty?
+          snapshot = subs.dup
           @stream_snapshots[stream] = snapshot
           snapshot
         end
