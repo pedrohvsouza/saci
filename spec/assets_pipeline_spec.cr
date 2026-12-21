@@ -356,6 +356,139 @@ describe Saci::Middleware::DevAssets do
   end
 end
 
+private def static_gzip_get(static : Saci::Middleware::Static, path : String) : {Int32, String?, String}
+  io = IO::Memory.new
+  response = HTTP::Server::Response.new(io)
+  request = HTTP::Request.new("GET", path, HTTP::Headers{"Accept-Encoding" => "gzip"})
+  context = HTTP::Server::Context.new(request, response)
+  served = static.try_serve(context, path)
+  status = response.status_code
+  encoding = response.headers["Content-Encoding"]?
+  response.close
+  return {404, nil, ""} unless served
+  raw = io.to_s
+  separator = raw.index("\r\n\r\n")
+  body = separator ? raw[(separator + 4)..] : ""
+  {status, encoding, body}
+end
+
+describe "Saci::Middleware::Static memory gzip cache" do
+  it "compresses concurrently without losing entries or exceeding the cap" do
+    root = assets_tmp("memory-gzip-concurrency")
+    files = {} of String => String
+    140.times do |i|
+      name = "asset#{i}.css"
+      body = ".asset#{i} { color: red; padding: #{i}px; }\n" * 80
+      File.write(File.join(root, name), body)
+      files[name] = body
+    end
+    config = Saci::Configuration.new
+    config.compression.enabled = true
+    config.compression.min_size = 64
+    static = Saci::Middleware::Static.new(root)
+    static.settings.memory_gzip = config.compression
+    begin
+      done = Channel(Exception?).new(16)
+      16.times do |worker|
+        spawn do
+          begin
+            files.each_with_index do |(name, body), index|
+              next unless index % 16 == worker
+              status, encoding, payload = static_gzip_get(static, "/#{name}")
+              raise "#{name}: status #{status}" unless status == 200
+              raise "#{name}: encoding #{encoding.inspect}" unless encoding == "gzip"
+              decompressed = Compress::Gzip::Reader.open(IO::Memory.new(payload.to_slice), &.gets_to_end)
+              raise "#{name}: body mismatch" unless decompressed == body
+            end
+            done.send(nil)
+          rescue ex
+            done.send(ex)
+          end
+        end
+      end
+      16.times { if ex = done.receive
+        raise ex
+      end }
+      static.__saci_memory_gzip_cache_size.should be <= 128
+      static.__saci_memory_gzip_cache_size.should be > 0
+
+      capped = Saci::Middleware::Static.new(root)
+      capped.settings.memory_gzip = config.compression
+      128.times do |i|
+        status, encoding, _ = static_gzip_get(capped, "/asset#{i}.css")
+        status.should eq(200)
+        encoding.should eq("gzip")
+      end
+      capped.__saci_memory_gzip_cache_size.should eq(128)
+      status, encoding, _ = static_gzip_get(capped, "/asset128.css")
+      status.should eq(200)
+      encoding.should eq("gzip")
+      capped.__saci_memory_gzip_cache_size.should eq(1)
+
+      fresh = Saci::Middleware::Static.new(root)
+      fresh.settings.memory_gzip = config.compression
+      expected_body = files["asset0.css"]
+      results = Channel(Tuple(Int32, String?, String) | Exception).new(16)
+      16.times do
+        spawn do
+          begin
+            status, encoding, payload = static_gzip_get(fresh, "/asset0.css")
+            decompressed = Compress::Gzip::Reader.open(IO::Memory.new(payload.to_slice), &.gets_to_end)
+            results.send({status, encoding, decompressed})
+          rescue ex
+            results.send(ex)
+          end
+        end
+      end
+      16.times do
+        result = results.receive
+        raise result if result.is_a?(Exception)
+        status, encoding, decompressed = result.as(Tuple(Int32, String?, String))
+        status.should eq(200)
+        encoding.should eq("gzip")
+        decompressed.should eq(expected_body)
+      end
+      fresh.__saci_memory_gzip_cache_size.should eq(1)
+    ensure
+      FileUtils.rm_rf(root)
+    end
+  end
+end
+
+describe "Saci::Assets manifest cache concurrency" do
+  it "serves concurrent manifest and revision reads identically" do
+    root = assets_tmp("manifest-concurrency")
+    source = File.join(root, "src", "assets")
+    output = File.join(root, "public", "assets")
+    Dir.mkdir_p(source)
+    File.write(File.join(source, "app.css"), "body{}")
+    begin
+      manifest = Saci::Assets.precompile(source, output)
+      expected = manifest["app.css"]
+      done = Channel(Exception?).new(16)
+      16.times do
+        spawn do
+          begin
+            300.times do
+              Saci::Assets.manifest["app.css"]?.should eq(expected)
+              Saci::Assets.revision.should be >= 1_u64
+            end
+            done.send(nil)
+          rescue ex
+            done.send(ex)
+          end
+        end
+      end
+      16.times { if ex = done.receive
+        raise ex
+      end }
+    ensure
+      Saci::Assets.manifest_path = nil
+      FileUtils.rm_rf(root)
+    end
+  end
+end
+
 describe "Saci::Assets.precompile / clobber" do
   it "writes digested and plain copies plus a manifest, then removes only its output" do
     root = assets_tmp("precompile")

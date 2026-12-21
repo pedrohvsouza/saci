@@ -289,6 +289,53 @@ describe "encrypted cookie decrypt cache" do
       Saci::Secrets.reset_secret_key_base!
     end
   end
+
+  it "serves concurrent decrypt hits and misses across shards" do
+    previous = ENV["SECRET_KEY_BASE"]?
+    begin
+      ENV["SECRET_KEY_BASE"] = "decrypt-cache-concurrent-secret"
+      Saci::Secrets.reset_secret_key_base!
+      sealed = Saci::Cookies.encrypt("payload-concurrent", "cache")
+      done = Channel(Exception?).new(16)
+      16.times do |i|
+        spawn do
+          begin
+            25.times do
+              Saci::Cookies.decrypt(sealed, "cache").should eq("payload-concurrent")
+            end
+            done.send(nil)
+          rescue ex
+            done.send(ex)
+          end
+        end
+      end
+      16.times { if ex = done.receive
+        raise ex
+      end }
+
+      sealed_many = Array.new(128) { |i| Saci::Cookies.encrypt("payload-#{i}", "cache") }
+      done2 = Channel(Exception?).new(16)
+      16.times do |worker|
+        spawn do
+          begin
+            sealed_many.each_with_index do |value, index|
+              next unless index % 16 == worker
+              Saci::Cookies.decrypt(value, "cache").should eq("payload-#{index}")
+            end
+            done2.send(nil)
+          rescue ex
+            done2.send(ex)
+          end
+        end
+      end
+      16.times { if ex = done2.receive
+        raise ex
+      end }
+    ensure
+      previous ? (ENV["SECRET_KEY_BASE"] = previous) : ENV.delete("SECRET_KEY_BASE")
+      Saci::Secrets.reset_secret_key_base!
+    end
+  end
 end
 
 describe "session stores" do

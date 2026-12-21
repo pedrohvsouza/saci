@@ -37,11 +37,11 @@ module Saci
       class_property? support_unencrypted_data : Bool = false
 
       @@key_mutex = Mutex.new
-      @@keys = {} of {String, String} => Bytes
+      @@keys = Atomic(Hash({String, String}, Bytes)).new({} of {String, String} => Bytes)
 
       # Clears memoized keys (call after changing keys or credentials).
       def self.reset_keys! : Nil
-        @@key_mutex.synchronize { @@keys.clear }
+        @@key_mutex.synchronize { @@keys.set({} of {String, String} => Bytes, :release) }
       end
 
       def self.encrypt(plaintext : String, deterministic : Bool = false) : String
@@ -113,13 +113,19 @@ module Saci
       private def self.derive(material : String?, purpose : String) : Bytes
         m = material || Secrets.secret_key_base
         cache_key = {m, purpose}
-        if key = @@key_mutex.synchronize { @@keys[cache_key]? }
+        if key = @@keys.get(:acquire)[cache_key]?
           return key
         end
         key = OpenSSL::HMAC.digest(:sha256, m, "saci-record-encryption-v1/#{purpose}")
         @@key_mutex.synchronize do
-          @@keys.clear if @@keys.size >= 64
-          @@keys[cache_key] = key
+          current = @@keys.get(:relaxed)
+          if current.size >= 64
+            current = {} of {String, String} => Bytes
+          else
+            current = current.dup
+          end
+          current[cache_key] = key
+          @@keys.set(current, :release)
         end
         key
       end

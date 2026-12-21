@@ -14,6 +14,23 @@ class ConcWidget < Saci::Record::Base
   column name : String
 end
 
+class ConcParent < Saci::Record::Base
+  table "conc_parents"
+  column id : Int64, primary: true
+  column name : String
+
+  has_many :children, class_name: "ConcChild", foreign_key: "conc_parent_id"
+end
+
+class ConcChild < Saci::Record::Base
+  table "conc_children"
+  column id : Int64, primary: true
+  column title : String
+  column conc_parent_id : Int64
+
+  belongs_to :parent, class_name: "ConcParent", foreign_key: "conc_parent_id"
+end
+
 class ConcHelloController < Saci::Controller
   def index
     render text: "ok-#{params["i"]? || "?"}"
@@ -42,6 +59,12 @@ describe "multithreading" do
     Saci::Record::Base.connection = DB.open("sqlite3://#{CONC_DB_PATH}")
     Saci::Record::Base.connection.as(DB::Database).exec(
       "CREATE TABLE \"#{ConcWidget.table_name}\" (\"id\" INTEGER PRIMARY KEY AUTOINCREMENT, \"name\" TEXT)"
+    )
+    Saci::Record::Base.connection.as(DB::Database).exec(
+      "CREATE TABLE \"#{ConcParent.table_name}\" (\"id\" INTEGER PRIMARY KEY AUTOINCREMENT, \"name\" TEXT)"
+    )
+    Saci::Record::Base.connection.as(DB::Database).exec(
+      "CREATE TABLE \"#{ConcChild.table_name}\" (\"id\" INTEGER PRIMARY KEY AUTOINCREMENT, \"title\" TEXT, \"conc_parent_id\" INTEGER)"
     )
   end
 
@@ -84,6 +107,44 @@ describe "multithreading" do
       Saci::Record.transaction do |inner|
         outer.object_id.should eq(inner.object_id)
       end
+    end
+  end
+
+  it "resolves adapters and caches inverse associations concurrently" do
+    results = run_fibers(16) do |i|
+      Saci::Record.adapter_of(ConcWidget.connection).should eq(:sqlite)
+      Saci::Record.inverse_name(ConcChild, "conc_parents", "conc_parent_id").should eq("parent")
+      Saci::Record.current_database_name.should eq("primary")
+      i
+    end
+    results.each { |r| r.should be_a(Int32) }
+  end
+
+  it "isolates connected_to overrides across fibers" do
+    secondary_path = "#{SPEC_TMP}/saci_concurrency_secondary.db"
+    File.delete(secondary_path) if File.exists?(secondary_path)
+    Saci::Record.establish_connection("conc_secondary", "sqlite3://#{secondary_path}")
+    begin
+      results = run_fibers(8) do |i|
+        if i.even?
+          Saci::Record.connected_to("conc_secondary") do
+            50.times do
+              Saci::Record.current_database_name.should eq("conc_secondary")
+              Saci::Record.adapter_of(Saci::Record.connection).should eq(:sqlite)
+            end
+          end
+          "secondary"
+        else
+          50.times do
+            Saci::Record.current_database_name.should eq("primary")
+          end
+          "primary"
+        end
+      end
+      results.map(&.as(String)).sort.should eq(Array.new(4, "primary").sort + Array.new(4, "secondary").sort)
+    ensure
+      Saci::Record.remove_connection("conc_secondary")
+      File.delete(secondary_path) if File.exists?(secondary_path)
     end
   end
 

@@ -82,8 +82,15 @@ module Saci
         end
       end
 
-      @cached_all : CachedRender? = nil
-      @cached_groups = {} of Array(Symbol) => CachedRender
+      private class RenderCache
+        getter all : CachedRender?
+        getter groups : Hash(Array(Symbol), CachedRender)
+
+        def initialize(@all : CachedRender? = nil, @groups : Hash(Array(Symbol), CachedRender) = {} of Array(Symbol) => CachedRender)
+        end
+      end
+
+      @render_cache = Atomic(RenderCache).new(RenderCache.new)
       @render_mutex = Mutex.new
 
       def pin(name : String, to : String? = nil, preload : Bool = false, group : Symbol = :default) : Pin
@@ -195,27 +202,52 @@ module Saci
       end
 
       private def fetch_render(groups : Enumerable(Symbol)?) : CachedRender
-        @render_mutex.synchronize { fetch_render_unlocked(groups) }
+        if entry = cached_render(groups)
+          return entry
+        end
+        @render_mutex.synchronize do
+          if entry = cached_render(groups)
+            return entry
+          end
+          revision = Assets.revision
+          root = Assets.root
+          if groups.nil?
+            entry = build_render(nil, revision, root)
+            publish_render(entry, nil)
+          else
+            key = groups.is_a?(Array(Symbol)) ? groups : groups.to_a
+            entry = build_render(groups, revision, root)
+            publish_render(entry, key)
+          end
+          entry
+        end
       end
 
-      private def fetch_render_unlocked(groups : Enumerable(Symbol)?) : CachedRender
+      private def cached_render(groups : Enumerable(Symbol)?) : CachedRender?
         revision = Assets.revision
         root = Assets.root
+        snapshot = @render_cache.get(:acquire)
         if groups.nil?
-          if entry = @cached_all
+          if entry = snapshot.all
             return entry if entry.assets_revision == revision && entry.assets_root == root && entry.pins == @pins
           end
-          entry = build_render(nil, revision, root)
-          @cached_all = entry
-          entry
         else
           key = groups.is_a?(Array(Symbol)) ? groups : groups.to_a
-          if entry = @cached_groups[key]?
+          if entry = snapshot.groups[key]?
             return entry if entry.assets_revision == revision && entry.assets_root == root && entry.pins == @pins
           end
-          entry = build_render(groups, revision, root)
-          @cached_groups[key.dup] = entry
-          entry
+        end
+        nil
+      end
+
+      private def publish_render(entry : CachedRender, key : Array(Symbol)?) : Nil
+        current = @render_cache.get(:relaxed)
+        if key.nil?
+          @render_cache.set(RenderCache.new(entry, current.groups), :release)
+        else
+          groups = current.groups.dup
+          groups[key.dup] = entry
+          @render_cache.set(RenderCache.new(current.all, groups), :release)
         end
       end
 
@@ -242,23 +274,22 @@ module Saci
       end
     end
 
-    @@default : Manifest = Manifest.new
-    @@mutex = Mutex.new
+    @@default : Atomic(Manifest) = Atomic(Manifest).new(Manifest.new)
 
     # Process-wide manifest used by `importmap_tags` and the CLI.
     def self.default : Manifest
-      @@mutex.synchronize { @@default }
+      @@default.get(:acquire)
     end
 
     def self.reset! : Manifest
-      @@mutex.synchronize { @@default = Manifest.new }
+      @@default.set(Manifest.new, :release)
     end
 
     # Replaces the default manifest with a freshly drawn one.
     def self.draw(& : Manifest ->) : Manifest
       manifest = Manifest.new
       yield manifest
-      @@mutex.synchronize { @@default = manifest }
+      @@default.set(manifest, :release)
       manifest
     end
 
