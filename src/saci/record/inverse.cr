@@ -41,12 +41,32 @@ module Saci::Record
     return unless meta = klass.__saci_assoc_meta(assoc_name)
     return unless meta.kind == :has_many || meta.kind == :has_one
     return unless fk = meta.foreign_key
+    last_class = nil
+    last_table = nil
+    last_name = nil
     owners.each do |owner|
+      owner_table = owner.class.table_name
       case cached = owner.__saci_assoc_cache[assoc_name]?
       when Array(Base)
-        cached.each { |child| set_inverse(child, owner, fk) }
+        cached.each do |child|
+          child_class = child.class
+          unless child_class == last_class && owner_table == last_table
+            last_class = child_class
+            last_table = owner_table
+            last_name = inverse_name(child_class, owner_table, fk)
+          end
+          if name = last_name
+            unless child.__saci_assoc_cache.has_key?(name)
+              child.__saci_set_assoc(name, owner)
+            end
+          end
+        end
       when Base
-        set_inverse(cached, owner, fk)
+        if name = inverse_name(cached.class, owner_table, fk)
+          unless cached.__saci_assoc_cache.has_key?(name)
+            cached.__saci_set_assoc(name, owner)
+          end
+        end
       end
     end
   end

@@ -3943,22 +3943,31 @@ module Saci
           end
 
           def self.__saci_preload_{{name.id}}(records : Array(Saci::Record::Base)) : Nil
-            %grouped = {} of Saci::Record::Value => Array(Saci::Record::Base)
-            %owner_pks = [] of Saci::Record::Value
+            %grouped = Hash(Saci::Record::Value, Array(Saci::Record::Base)).new(initial_capacity: records.size)
+            %owner_pks = Array(Saci::Record::Value).new(records.size)
             records.each do |%rec|
               %opk = %rec.__saci_get_attr(__saci_primary_key)
               %owner_pks << %opk unless %opk.nil?
             end
             unless %owner_pks.empty?
-              %puniq = %owner_pks.uniq
-              %pph = Array(String).new(%puniq.size, "?").join(", ")
               %phad = Saci::Record.adapter_of({{k}}.connection)
               {% if foreign_key %}
                 %hfk = {{foreign_key.id.stringify}}
               {% else %}
                 %hfk = "#{Saci::Record::Inflector.underscore(self.name.split("::").last)}_id"
               {% end %}
-              {{k}}.where(Saci::Record.quote(%hfk, %phad) + " IN (" + %pph + ")", %puniq).to_a.each do |%t|
+              %cond = String.build do |%io|
+                Saci::Record.quote_into(%io, %hfk, %phad)
+                %io << " IN ("
+                %i = 0
+                while %i < %owner_pks.size
+                  %io << ", " if %i > 0
+                  %io << '?'
+                  %i += 1
+                end
+                %io << ')'
+              end
+              {{k}}.where(%cond, %owner_pks).to_a.each do |%t|
                 %tfk = %t.__saci_get_attr(%hfk)
                 unless %tfk.nil?
                   (%grouped[%tfk] ||= [] of Saci::Record::Base) << %t
