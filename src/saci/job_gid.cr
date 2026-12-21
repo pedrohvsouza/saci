@@ -77,7 +77,7 @@ module Saci
         JSON::Any.new(value)
       end
 
-      def self.encode(value : Float) : JSON::Any
+      def self.encode(value : Float64) : JSON::Any
         JSON::Any.new(value)
       end
 

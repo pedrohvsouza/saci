@@ -859,3 +859,12 @@ describe "job extras" do
     end
   end
 end
+
+describe "Saci::Job::GlobalID.encode numbers" do
+  it "encodes integers and floats like their JSON text" do
+    Saci::Job::GlobalID.encode(42).should eq(JSON.parse("42"))
+    Saci::Job::GlobalID.encode(42_i64).should eq(JSON.parse("42"))
+    Saci::Job::GlobalID.encode(1.5).should eq(JSON.parse("1.5"))
+    Saci::Job::GlobalID.encode(0.1_f32).should eq(JSON.parse(0.1_f32.to_json))
+  end
+end
