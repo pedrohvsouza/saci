@@ -392,10 +392,26 @@ module Saci
         end
 
         {% unless @type.abstract? %}
-          Saci::Record.register_sti_class(
-            {{@type.name.stringify}},
-            ({{@type.ancestors.select { |a| a < ::Saci::Record::Base }.map(&.name.stringify)}} of String),
-            self)
+          macro finished
+            {% marker = @type.all_methods.find { |m| m.name.stringify == "__saci_inheritance_column_name" } %}
+            {% col = nil %}
+            {% if marker %}
+              {% body = marker.body %}
+              {% if body.is_a?(Expressions) && body.expressions.size == 1 %}
+                {% body = body.expressions[0] %}
+              {% end %}
+              {% if body.is_a?(StringLiteral) %}
+                {% col = body.id.stringify %}
+              {% end %}
+            {% end %}
+            {% if col && @type.all_methods.any? { |m| m.name.stringify == col && m.args.empty? } %}
+              Saci::Record.register_sti_class(
+                {{@type.name.stringify}},
+                ({{@type.ancestors.select { |a| a < ::Saci::Record::Base }.map(&.name.stringify)}} of String),
+                -> { {{@type}}.new.as(Saci::Record::Base) },
+                -> { {{@type}}.__saci_column_names })
+            {% end %}
+          end
         {% end %}
       end
 
@@ -451,9 +467,21 @@ module Saci
             {{name.id.stringify}}
           {% end %}
         end
+
+        private def __saci_inheritance_column_name : String?
+          {% if name.is_a?(NilLiteral) %}
+            nil
+          {% else %}
+            {{name.id.stringify}}
+          {% end %}
+        end
       end
 
       def self.__saci_inheritance_column : String?
+        "type"
+      end
+
+      private def __saci_inheritance_column_name : String?
         "type"
       end
 

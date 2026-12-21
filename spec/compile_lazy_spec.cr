@@ -56,6 +56,12 @@ class CompileLazyVectorModel < Saci::Record::Base
   column embedding : Saci::Vector
 end
 
+class CompileLazyGeoModel < Saci::Record::Base
+  table "compile_lazy_geo_models"
+  column id : Int64, primary: true
+  column geom : Saci::Geo::Geometry
+end
+
 COMPILE_LAZY_DB_PATH = "#{SPEC_TMP}/saci_compile_lazy_spec.db"
 
 private def compile_lazy_db : DB::Database
@@ -74,6 +80,7 @@ describe "lazy model and column registries" do
     db.exec("CREATE TABLE compile_lazy_vehicles (id INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT, name TEXT)")
     db.exec("CREATE TABLE compile_lazy_cache_models (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT)")
     db.exec("CREATE TABLE compile_lazy_vector_models (id INTEGER PRIMARY KEY AUTOINCREMENT, embedding TEXT)")
+    db.exec("CREATE TABLE compile_lazy_geo_models (id INTEGER PRIMARY KEY AUTOINCREMENT, geom BLOB)")
   end
 
   after_all do
@@ -139,14 +146,32 @@ describe "lazy model and column registries" do
   end
 
   it "registers vector and geometry column types on first use" do
+    Saci::Record.registered_type?(Saci::Vector.name).should_not be_nil
+    Saci::Record.registered_type?("Saci::Geo::Geometry").should_not be_nil
+    Saci::Record.registered_type?("Saci::Geo::Point").should_not be_nil
+
     vector_type = Saci::Record.type_for(Saci::Vector)
     vector_type.from_db("[1,2]").should eq(Saci::Vector.new([1, 2]))
 
     row = CompileLazyVectorModel.create!(embedding: Saci::Vector.new([1, 2, 3]))
-    CompileLazyVectorModel.find(row.id).embedding.should eq(Saci::Vector.new([1, 2, 3]))
+    found = CompileLazyVectorModel.find(row.id)
+    found.embedding.should eq(Saci::Vector.new([1, 2, 3]))
+    found.embedding_was.should eq(Saci::Vector.new([1, 2, 3]))
+    found.embedding = Saci::Vector.new([4, 5, 6])
+    found.embedding_changed?.should be_true
+    found.embedding_was.should eq(Saci::Vector.new([1, 2, 3]))
+
+    point = Saci::Geo::Point.new(1.0, 2.0)
+    geo_row = CompileLazyGeoModel.create!(geom: point)
+    geo_found = CompileLazyGeoModel.find(geo_row.id)
+    geo_found.geom.should eq(point)
+    geo_found.geom_was.should eq(point)
+    geo_found.geom = Saci::Geo::LineString.new([[0.0, 0.0], [1.0, 1.0]] of Saci::Geo::Position)
+    geo_found.geom_changed?.should be_true
+    geo_found.geom_was.should eq(point)
 
     geo_type = Saci::Record.type_for(Saci::Geo::Point)
-    geo_type.to_db(Saci::Geo::Point.new(1.0, 2.0), :sqlite).should_not be_nil
+    geo_type.to_db(point, :sqlite).should_not be_nil
   end
 
   it "initializes lazy module state on first access" do

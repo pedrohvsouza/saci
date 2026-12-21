@@ -962,41 +962,18 @@ module Saci
     end
 
     # -- single-table inheritance registry ---------------------------------
-    # Every concrete model registers its class name, the names of its
-    # ancestors and its class from `Base.inherited`. Queries use it to list a
-    # model's subclasses (`WHERE type IN (...)`) and to instantiate each row
-    # as the class its `type` column names. The factory and column procs are
-    # built on first use so unused models do not instantiate them at boot.
-    class StiClass
+    # Every concrete STI model registers its class name, the names of its
+    # ancestors, a factory and its columns from `Base.inherited`. Queries
+    # use it to list a model's subclasses (`WHERE type IN (...)`) and to
+    # instantiate each row as the class its `type` column names.
+    struct StiClass
       getter name : String
       getter ancestors : Array(String)
-
-      @klass : Base.class | Nil
-      @factory : Proc(Base)?
-      @columns : Proc(Array(Tuple(String, String)))?
+      getter factory : Proc(Base)
+      getter columns : Proc(Array(Tuple(String, String)))
 
       def initialize(@name : String, @ancestors : Array(String), @factory : Proc(Base),
                      @columns : Proc(Array(Tuple(String, String))))
-        @klass = nil
-      end
-
-      def initialize(@name : String, @ancestors : Array(String), @klass : Base.class)
-        @factory = nil
-        @columns = nil
-      end
-
-      def factory : Proc(Base)
-        @factory ||= begin
-          klass = @klass.not_nil!
-          -> { klass.new.as(Base) }
-        end
-      end
-
-      def columns : Proc(Array(Tuple(String, String)))
-        @columns ||= begin
-          klass = @klass.not_nil!
-          -> { klass.__saci_column_names }
-        end
       end
     end
 
@@ -1006,10 +983,6 @@ module Saci
     def self.register_sti_class(name : String, ancestors : Array(String), factory : Proc(Base),
                                 columns : Proc(Array(Tuple(String, String)))) : Nil
       @@sti_mutex.synchronize { @@sti_classes[name] = StiClass.new(name, ancestors, factory, columns) }
-    end
-
-    def self.register_sti_class(name : String, ancestors : Array(String), klass : Base.class) : Nil
-      @@sti_mutex.synchronize { @@sti_classes[name] = StiClass.new(name, ancestors, klass) }
     end
 
     def self.sti_class(name : String) : StiClass?
