@@ -391,6 +391,9 @@ module Saci
           end
         end
       {% end %}
+      def __saci_has_around? : Bool
+        true
+      end
     end
 
     # Like `around_action`, but the filter executes outside inherited around
@@ -435,6 +438,9 @@ module Saci
           end
         end
       {% end %}
+      def __saci_has_around? : Bool
+        true
+      end
     end
 
     # Suppresses an inherited filter for this controller (Rails
@@ -539,6 +545,14 @@ module Saci
         false
       end
 
+      def __saci_has_around? : Bool
+        {% if sab_parent.name.stringify == "Saci::Controller" %}
+          false
+        {% else %}
+          super
+        {% end %}
+      end
+
       # Around chain, two layers:
       # * `__saci_local_around_for_*` holds this class's normal around
       #   filters (they run inside inherited around filters, like Rails).
@@ -610,7 +624,7 @@ module Saci
             {% for i in 0..10 %}
               {% if t && t.name != "Saci::Controller" %}
                 {% for m in t.methods %}
-                  {% if m.args.empty? && !m.accepts_block? && m.visibility == :public && !emitted.includes?(m.name.stringify) && ![:initialize, :call_action, :run_before_filters, :run_after_filters, :run_rescue, :__saci_own_skip?, :respond_to, :request_format, :performed?, :context, :params, :action_name, :request, :response, :filter_applies?, :register_skip, :skip_match?, :status_code_for, :verify_authenticity_token, :form_authenticity_token, :content, :stale?, :fresh_when, :default_url_options, :authenticate_with_http_basic, :authenticate_with_http_token, :__saci_apply_params_wrapper].includes?(m.name.symbolize) %}
+                  {% if m.args.empty? && !m.accepts_block? && m.visibility == :public && !emitted.includes?(m.name.stringify) && ![:initialize, :call_action, :run_before_filters, :run_after_filters, :run_rescue, :__saci_own_skip?, :__saci_has_around?, :respond_to, :request_format, :performed?, :context, :params, :action_name, :request, :response, :filter_applies?, :register_skip, :skip_match?, :status_code_for, :verify_authenticity_token, :form_authenticity_token, :content, :stale?, :fresh_when, :default_url_options, :authenticate_with_http_basic, :authenticate_with_http_token, :__saci_apply_params_wrapper].includes?(m.name.symbolize) %}
             when {{m.name.symbolize}}
               {{m.name.id}}
               nil
@@ -628,7 +642,11 @@ module Saci
       end
 
       def call_action(name : Symbol) : Nil
-        __saci_prepend_around_for_{{sab_id.id}}(name) do
+        if __saci_has_around?
+          __saci_prepend_around_for_{{sab_id.id}}(name) do
+            __saci_dispatch_{{sab_id.id}}(name)
+          end
+        else
           __saci_dispatch_{{sab_id.id}}(name)
         end
       end
