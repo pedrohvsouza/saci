@@ -1,3 +1,4 @@
+require "uri"
 require "uuid"
 require "./jwt"
 require "./totp"
@@ -79,6 +80,9 @@ module Saci
       property redirect_key : Key
       # Session key holding the record's rolling `session_token`.
       property token_key : Key
+      # Append the (validated) return-to target to the login URL as
+      # `?return_to=...` when redirecting anonymous visitors.
+      property return_to_param : Bool = false
 
       # The default scope keeps the historical keys (`:user_id`,
       # `:redirect_to`, `:session_token`, `/login`); a named scope gets
@@ -217,6 +221,33 @@ module Saci
       config(scope).token_key
     end
 
+    # True when the scope appends the validated return target to the login
+    # URL as `?return_to=...`.
+    def self.return_to_param(scope : Symbol = DEFAULT_SCOPE) : Bool
+      config(scope).return_to_param
+    end
+
+    # Validates a post-login target: only local paths (`/...`) are
+    # accepted. Absolute URLs, protocol-relative (`//host`) and backslash
+    # tricks are ignored (nil), as are control characters.
+    def self.local_return_path(value : String?) : String?
+      return nil if value.nil? || value.empty?
+      return nil if value.includes?('\0') || value.includes?('\r') || value.includes?('\n')
+      return nil unless value.starts_with?('/')
+      return nil if value.starts_with?("//") || value.starts_with?("/\\") || value.starts_with?("\\")
+      value
+    end
+
+    # The scope's login path with a validated `return_to` query parameter
+    # appended (unchanged when the target is missing or not local).
+    def self.login_location(scope : Symbol = DEFAULT_SCOPE, return_to : String? = nil) : String
+      path = login_path(scope)
+      target = local_return_path(return_to)
+      return path unless target
+      separator = path.includes?('?') ? '&' : '?'
+      "#{path}#{separator}return_to=#{URI.encode_www_form(target)}"
+    end
+
     private def self.check_keys! : Nil
       seen = {} of String => Symbol
       configs.each do |name, config|
@@ -347,6 +378,11 @@ module Saci
 
     def self.login_path(scope : Symbol = Auth::DEFAULT_SCOPE) : String
       Auth.login_path(scope)
+    end
+
+    # See `Auth.return_to_param`.
+    def self.return_to_param(scope : Symbol = Auth::DEFAULT_SCOPE) : Bool
+      Auth.return_to_param(scope)
     end
 
     def self.already_logged_in_path(scope : Symbol = Auth::DEFAULT_SCOPE) : String
@@ -606,38 +642,119 @@ module Saci
       redirect_unauthenticated
     end
 
-    # Requires a login in a named scope. In the class body it installs a
-    # before filter (`only:`/`except:` as in `before_action`); inside a
-    # method it runs the check right away:
+    # Requires a login in a named scope and, optionally, a role or custom
+    # predicate. In the class body it installs a before filter
+    # (`only:`/`except:` as in `before_action`); inside a method it runs
+    # the check right away:
     #
     # ```
     # class StaffController < ApplicationController
     #   require_login :staff
+    #   require_login :staff, roles: %w[admin triage]
+    #   require_login :staff, if: ->(user) { user.admin? }
     # end
     # ```
     #
-    # Anonymous visitors go to the scope's `login_path`, and the scope's
-    # own `redirect_key` remembers GET targets.
-    macro require_login(scope, only = nil, except = nil)
+    # `roles:` matches `user.role` (or any of `user.roles`) against the
+    # list. Anonymous visitors go to the scope's `login_path`, and the
+    # scope's own `redirect_key` remembers GET targets. A signed-in user
+    # rejected by `if:`/`roles:` gets a 403 that respects the request
+    # format: JSON for `/api/*` and JSON requests, text otherwise.
+    macro require_login(scope, only = nil, except = nil, if condition = nil, roles = nil)
+      {% has_guard = !(condition.is_a?(NilLiteral) && roles.is_a?(NilLiteral)) %}
       {% if @def %}
-        __saci_require_login({{scope}})
+        {% if has_guard %}
+          __saci_login_guard_body({{scope}}, {{condition}}, {{roles}})
+        {% else %}
+          __saci_require_login({{scope}})
+        {% end %}
       {% elsif scope.id == "user" %}
-        before_action :require_login, only: {{only}}, except: {{except}}
+        {% if has_guard %}
+          private def require_login : Nil
+            return if __saci_own_skip?(:before, :require_login, action_name)
+            __saci_login_guard_body(:user, {{condition}}, {{roles}})
+          end
+
+          before_action :require_login, only: {{only}}, except: {{except}}
+        {% else %}
+          before_action :require_login, only: {{only}}, except: {{except}}
+        {% end %}
       {% else %}
         Saci::Auth.scope({{scope}})
 
         private def __saci_require_login_{{scope.id}} : Nil
           return if __saci_own_skip?(:before, :require_login, action_name)
-          __saci_require_login({{scope}})
+          {% if has_guard %}
+            __saci_login_guard_body({{scope}}, {{condition}}, {{roles}})
+          {% else %}
+            __saci_require_login({{scope}})
+          {% end %}
         end
 
         before_action :__saci_require_login_{{scope.id}}, only: {{only}}, except: {{except}}
       {% end %}
     end
 
+    # Emits the login + role/predicate guard statements for `require_login`.
+    macro __saci_login_guard_body(scope, condition, roles)
+      %__saci_guard_user = current_user({{scope}})
+      if %__saci_guard_user.nil?
+        redirect_unauthenticated({{scope}})
+      else
+        %__saci_guard_ok = true
+        {% unless condition.is_a?(NilLiteral) %}
+          {% if condition.is_a?(ProcLiteral) && condition.args.size == 0 %}
+            %__saci_guard_ok = ({{condition}}).call
+          {% elsif condition.is_a?(ProcLiteral) && condition.args.size == 1 %}
+            %__saci_guard_ok = __saci_login_condition(%__saci_guard_user) do |{{condition.args.first.name}}|
+              {{condition.body}}
+            end
+          {% else %}
+            %__saci_guard_ok = ({{condition}}).call(%__saci_guard_user)
+          {% end %}
+        {% end %}
+        {% unless roles.is_a?(NilLiteral) %}
+          %__saci_guard_ok = %__saci_guard_ok && __saci_login_roles_ok?(%__saci_guard_user, {{roles}})
+        {% end %}
+        __saci_render_forbidden unless %__saci_guard_ok
+      end
+    end
+
     private def __saci_require_login(scope : Symbol) : Nil
       return if logged_in?(scope)
       redirect_unauthenticated(scope)
+    end
+
+    private def __saci_login_condition(user : U, & : U -> Bool) : Bool forall U
+      yield user
+    end
+
+    private def __saci_login_roles_ok?(user, roles : Enumerable) : Bool
+      wanted = roles.map(&.to_s)
+      if user.responds_to?(:role)
+        wanted.includes?(user.role.to_s)
+      elsif user.responds_to?(:roles)
+        user.roles.any? { |r| wanted.includes?(r.to_s) }
+      else
+        raise ArgumentError.new("#{user.class} must define #role (or #roles) to use require_login roles:")
+      end
+    end
+
+    private def __saci_login_roles_ok?(user, role : String | Symbol) : Bool
+      __saci_login_roles_ok?(user, [role.to_s])
+    end
+
+    private def __saci_render_forbidden : Nil
+      if request_format == :json || __saci_api_request?
+        render json: {error: "Forbidden"}, status: :forbidden
+      else
+        render text: "Forbidden", status: :forbidden
+      end
+    end
+
+    private def __saci_api_request? : Bool
+      path = request.path || ""
+      path == "/api" || path.starts_with?("/api/")
     end
 
     # Rails 8 authentication-generator name for `require_login`.
@@ -651,21 +768,43 @@ module Saci
       require_login
     end
 
+    # Redirects to the scope's login page, remembering `return_to` (a
+    # validated local path) in the scope's session key and, when given,
+    # appending it as `?return_to=...`.
+    #
+    # ```
+    # redirect_to_login(:staff, return_to: request.resource)
+    # ```
+    def redirect_to_login(scope : Symbol = Saci::Auth::DEFAULT_SCOPE, return_to : String? = nil) : Nil
+      config = Saci::Auth.config(scope)
+      target = Saci::Auth.local_return_path(return_to)
+      session[config.redirect_key] = target if target
+      location = target ? Saci::Auth.login_location(scope, target) : config.login_path
+      redirect_to location
+    end
+
     # Stores the requested GET target (so login can return there) and
-    # redirects anonymous visitors to the scope's login path.
+    # redirects anonymous visitors to the scope's login path. With
+    # `return_to_param = true` on the scope the target is also appended to
+    # the login URL as `?return_to=...`.
     private def redirect_unauthenticated(scope : Symbol = Saci::Auth::DEFAULT_SCOPE) : Nil
       config = Saci::Auth.config(scope)
       if request.method == "GET"
-        session[config.redirect_key] = request.resource
+        target = request.resource
+        session[config.redirect_key] = target
+        redirect_to_login(scope, config.return_to_param ? target : nil)
+      else
+        redirect_to_login(scope)
       end
-      redirect_to config.login_path
     end
 
-    # Where to send the user after a successful login: the target saved by
-    # `require_login`/`redirect_unauthenticated`, or
-    # `Saci::Auth.after_authentication_path` (`/` by default). The saved
-    # target is deleted so it can't be replayed. Each scope has its own
-    # target (`after_authentication_url(:staff)`).
+    # Where to send the user after a successful login: a validated local
+    # `return_to` query parameter (when `return_to_param` is enabled on the
+    # scope), the target saved by `require_login`/`redirect_unauthenticated`,
+    # or `Saci::Auth.after_authentication_path` (`/` by default). Absolute
+    # and protocol-relative targets are ignored. The saved target is
+    # deleted so it can't be replayed. Each scope has its own target
+    # (`after_authentication_url(:staff)`).
     #
     # ```
     # def create
@@ -681,7 +820,14 @@ module Saci
       config = Saci::Auth.config(scope)
       target = session.string(config.redirect_key)
       session.delete(config.redirect_key)
-      target || config.after_authentication_path
+      if config.return_to_param
+        if param_target = params["return_to"]?
+          if safe = Saci::Auth.local_return_path(param_target)
+            return safe
+          end
+        end
+      end
+      Saci::Auth.local_return_path(target) || config.after_authentication_path
     end
 
     def authenticate_by(model, **attrs)
