@@ -471,6 +471,158 @@ describe Saci::Fetch do
     end
   end
 
+  it "pages with limit/offset, waiting between pages and retrying a failed page" do
+    page_attempts = Hash(Int64, Int32).new(0)
+    handler = FetchHandler.new do |req, io, _|
+      query = URI::Params.parse(req.query || "")
+      query["limit"]?.should eq("1000")
+      offset = query["offset"]?.try(&.to_i64) || 0_i64
+      page_attempts[offset] += 1
+      if offset == 1000_i64 && page_attempts[offset] == 1
+        fetch_reply(io, 503, "busy")
+      else
+        body = String.build do |str|
+          str << %({"items":[)
+          1000.times do |i|
+            str << ',' if i > 0
+            str << (offset + i)
+          end
+          str << %(],"hasMore":) << (offset + 1000 < 3000) << '}'
+        end
+        fetch_reply(io, 200, body)
+      end
+    end
+    with_fetch_server(handler) do |server|
+      pages = [] of Int32
+      started = Time.instant
+      Saci::Fetch.get_paginated(server.url("/items"), {"q" => "a"}, limit: 1000,
+        delay: 30.milliseconds, base_delay: 1.millisecond) do |page|
+        page.items.size.should eq(1000)
+        page.has_more?.should eq(pages.size < 2)
+        pages << page.items.size
+      end
+      elapsed = Time.instant - started
+      pages.size.should eq(3)
+      elapsed.should be >= 60.milliseconds
+      server.requests.size.should eq(4)
+      first_query = URI::Params.parse(server.requests.first.query || "")
+      first_query["q"]?.should eq("a")
+      first_query["limit"]?.should eq("1000")
+      first_query["offset"]?.should eq("0")
+    end
+  end
+
+  it "follows next links and stops on empty items or a missing next link" do
+    handler = FetchHandler.new do |req, io, _|
+      case req.path
+      when "/link"
+        fetch_reply(io, 200, %({"items":[1,2],"next":"/link2"}))
+      when "/link2"
+        fetch_reply(io, 200, %({"items":[3]}))
+      when "/empty"
+        fetch_reply(io, 200, %({"items":[],"hasMore":true}))
+      else
+        fetch_reply(io, 404, "")
+      end
+    end
+    with_fetch_server(handler) do |server|
+      bodies = [] of String
+      Saci::Fetch.get_paginated(server.url("/link"), nil, limit: 2, delay: Time::Span.zero) do |page|
+        bodies << page.body.not_nil!
+      end
+      bodies.size.should eq(2)
+      server.requests.map(&.path).should eq(["/link", "/link2"])
+      collected = Saci::Fetch.get_paginated(server.url("/link"), nil, limit: 2, delay: Time::Span.zero)
+      collected.size.should eq(2)
+      collected.first.items.size.should eq(2)
+      Saci::Fetch::Client.new.get_paginated(server.url("/link"), nil, limit: 2, delay: Time::Span.zero).size.should eq(2)
+
+      empty_pages = 0
+      Saci::Fetch.get_paginated(server.url("/empty"), nil, limit: 10, delay: Time::Span.zero) do |_page|
+        empty_pages += 1
+      end
+      empty_pages.should eq(1)
+    end
+  end
+
+  it "spaces requests per host with min_interval" do
+    handler = FetchHandler.new { |_, io, _| fetch_reply(io, 200, "ok") }
+    other_handler = FetchHandler.new { |_, io, _| fetch_reply(io, 200, "other") }
+    with_fetch_server(handler) do |server|
+      with_fetch_server(other_handler) do |other|
+        client = Saci::Fetch::Client.new(min_interval: 200.milliseconds)
+        started = Time.instant
+        5.times { client.get(server.url("/")).body.should eq("ok") }
+        (Time.instant - started).should be >= 800.milliseconds
+
+        other_started = Time.instant
+        client.get(other.url("/")).body.should eq("other")
+        (Time.instant - other_started).should be < 150.milliseconds
+
+        aliased = Saci::Fetch::Client.new(throttle: 10.milliseconds)
+        aliased.min_interval.should eq(10.milliseconds)
+      end
+    end
+
+    retry_sleeps = [] of Time::Span
+    flaky = FetchHandler.new do |_, io, count|
+      count == 1 ? fetch_reply(io, 503, "busy") : fetch_reply(io, 200, "ok")
+    end
+    with_fetch_server(flaky) do |server|
+      client = fetch_client(retry_sleeps, retries: 1, min_interval: 200.milliseconds, base_delay: 1.millisecond)
+      client.get(server.url("/")).body.should eq("ok")
+      retry_sleeps.any? { |span| span >= 150.milliseconds }.should be_true
+    end
+  end
+
+  it "serves fresh FileCache entries and stays offline, revalidating after ttl" do
+    hits = 0
+    handler = FetchHandler.new do |req, io, _|
+      hits += 1
+      if req.headers["If-None-Match"]? == %("v1")
+        fetch_reply(io, 304, "")
+      else
+        fetch_reply(io, 200, "cached payload", {"ETag" => %("v1")})
+      end
+    end
+    with_fetch_server(handler) do |server|
+      dir = File.join(FETCH_TMP, "ttl-cache")
+      cache = Saci::Fetch::FileCache.new(dir, ttl: 5.seconds)
+      client = Saci::Fetch::Client.new(cache: cache)
+      first = client.get(server.url("/data"))
+      first.body.should eq("cached payload")
+      hits.should eq(1)
+
+      second = client.get(server.url("/data"))
+      second.body.should eq("cached payload")
+      second.not_modified?.should be_false
+      second.etag.should eq(%("v1"))
+      hits.should eq(1)
+
+      offline_cache = Saci::Fetch::FileCache.new(dir, ttl: 5.seconds, offline: true)
+      offline = Saci::Fetch::Client.new(cache: offline_cache)
+      offline.get(server.url("/data")).body.should eq("cached payload")
+      hits.should eq(1)
+
+      client_offline = Saci::Fetch::Client.new(cache: cache, offline: true)
+      client_offline.get(server.url("/data")).body.should eq("cached payload")
+      hits.should eq(1)
+
+      empty_dir = File.join(FETCH_TMP, "offline-empty")
+      missing = Saci::Fetch::Client.new(cache: Saci::Fetch::FileCache.new(empty_dir, offline: true))
+      expect_raises(Saci::Fetch::Error, /offline cache miss/) { missing.get(server.url("/missing")) }
+
+      stale_cache = Saci::Fetch::FileCache.new(dir, ttl: 1.millisecond)
+      sleep 5.milliseconds
+      stale_client = Saci::Fetch::Client.new(cache: stale_cache)
+      third = stale_client.get(server.url("/data"))
+      third.not_modified?.should be_true
+      third.body.should eq("cached payload")
+      hits.should eq(2)
+      server.requests.last.headers["If-None-Match"]?.should eq(%("v1"))
+    end
+  end
+
   it "sends HEAD requests with the same retries and redirects" do
     requests = [] of String
     handler = ->(ctx : HTTP::Server::Context) do

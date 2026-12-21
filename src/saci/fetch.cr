@@ -115,6 +115,70 @@ module Saci
       end
     end
 
+    # One page yielded by `get_paginated`: the page `Result` plus its parsed
+    # JSON body (`json`, `[]`, `items`, `has_more?`, `next_link`).
+    class Page < Result
+      getter parsed : JSON::Any?
+
+      def initialize(result : Result, @parsed : JSON::Any?)
+        super(result.url, result.status, result.headers, result.body, result.path, result.sha256,
+          result.bytes, result.fetched_at, result.attempts, result.redirects,
+          not_modified: result.not_modified?, resumed: result.resumed?,
+          etag: result.etag, last_modified: result.last_modified,
+          content_length: result.content_length, method: result.method)
+      end
+
+      def json : JSON::Any
+        @parsed || raise Error.new("GET #{url}: response is not JSON")
+      end
+
+      def []?(key : String) : JSON::Any?
+        if object = @parsed.try(&.as_h?)
+          object[key]?
+        end
+      end
+
+      def [](key : String) : JSON::Any
+        self[key]? || raise KeyError.new("Missing JSON key #{key.inspect}")
+      end
+
+      def as_h? : Hash(String, JSON::Any)?
+        @parsed.try(&.as_h?)
+      end
+
+      def as_h : Hash(String, JSON::Any)
+        as_h? || raise Error.new("GET #{url}: response is not a JSON object")
+      end
+
+      # Array under `"items"` (empty when absent or not an array).
+      def items : Array(JSON::Any)
+        value = self["items"]?
+        if value && (array = value.as_a?)
+          array
+        else
+          [] of JSON::Any
+        end
+      end
+
+      def has_more? : Bool?
+        value = self["hasMore"]? || self["has_more"]?
+        value.try(&.as_bool?)
+      end
+
+      def next_link : String?
+        value = self["next"]?
+        return nil unless value
+        case raw = value.raw
+        when String
+          raw.empty? ? nil : raw
+        when Hash(String, JSON::Any)
+          raw["url"]?.try(&.as_s?) || raw["href"]?.try(&.as_s?)
+        else
+          nil
+        end
+      end
+    end
+
     # What a cache keeps per URL: validators, digest and the copy itself
     # (`body` for in-memory fetches, `path` for downloads).
     struct Entry
@@ -137,6 +201,16 @@ module Saci
       abstract def read(url : String) : Entry?
       abstract def write(url : String, entry : Entry) : Nil
       abstract def delete(url : String) : Nil
+
+      # True when `entry` can be served without revalidation yet.
+      def fresh?(entry : Entry) : Bool
+        false
+      end
+
+      # True when requests are answered from the cache only.
+      def offline? : Bool
+        false
+      end
     end
 
     class MemoryCache < Cache
@@ -156,12 +230,21 @@ module Saci
       end
     end
 
-    # One JSON file per URL under *dir* (bodies included).
+    # One JSON file per URL under *dir* (bodies included). With `ttl:` a
+    # cached body is served without a request while fresh; `offline: true`
+    # serves cached bodies without ever touching the network.
     class FileCache < Cache
       getter dir : String
+      getter ttl : Time::Span?
+      getter? offline : Bool
 
-      def initialize(@dir : String)
+      def initialize(@dir : String, @ttl : Time::Span? = nil, @offline : Bool = false)
         Dir.mkdir_p(@dir)
+      end
+
+      def fresh?(entry : Entry) : Bool
+        ttl = @ttl
+        !ttl.nil? && Time.utc - entry.fetched_at < ttl
       end
 
       def read(url : String) : Entry?
@@ -215,6 +298,33 @@ module Saci
         cookies: cookies, etag: etag, last_modified: last_modified)
     end
 
+    # GETs every page from *url*, yielding each as a `Page`, and stopping on
+    # `hasMore == false`, an empty `items` array or a missing next link.
+    # Starts with `limit` and `offset` query parameters merged over *params*,
+    # follows `next` links, advances `offset` by `limit` on offset APIs, and
+    # waits `delay` between pages. Retries, redirects and throttling use the
+    # same `Client` options as `get`.
+    def self.get_paginated(url : String, params : Hash | NamedTuple | URI::Params | Nil = nil, *,
+                           limit : Int32 = 1000, delay : Time::Span = Time::Span.zero,
+                           **options, &block : Page ->) : Nil
+      client = options.empty? ? default_client : Client.new(**options)
+      client.get_paginated(url, params, limit: limit, delay: delay) do |page|
+        block.call(page)
+      end
+    end
+
+    # Collects every page `get_paginated` yields.
+    def self.get_paginated(url : String, params : Hash | NamedTuple | URI::Params | Nil = nil, *,
+                           limit : Int32 = 1000, delay : Time::Span = Time::Span.zero,
+                           **options) : Array(Page)
+      client = options.empty? ? default_client : Client.new(**options)
+      pages = [] of Page
+      client.get_paginated(url, params, limit: limit, delay: delay) do |page|
+        pages << page
+      end
+      pages
+    end
+
     class Client
       {% if flag?(:without_openssl) %}
         alias NETWORK_ERRORS = IO::Error
@@ -244,6 +354,13 @@ module Saci
       property ca_file : String?
       property cookies : HTTP::Cookies?
       property sleeper : Proc(Time::Span, Nil) = ->(span : Time::Span) { sleep(span); nil }
+      # Minimum interval between requests to the same host (also `throttle=`).
+      property min_interval : Time::Span?
+      property? offline : Bool
+
+      @throttle_mutex = Mutex.new
+      @host_mutexes = {} of String => Mutex
+      @host_last_request = {} of String => Time::Instant
 
       def initialize(@retries : Int32 = 3, @base_delay : Time::Span = 500.milliseconds,
                      @max_delay : Time::Span = 30.seconds, @max_retry_after : Time::Span = 5.minutes,
@@ -252,15 +369,28 @@ module Saci
                      headers : HTTP::Headers? = nil, @cache : Cache? = nil,
                      @raise_on_error : Bool = true, @allow_file_urls : Bool = false, user_agent : String = USER_AGENT,
                      @tls : HTTP::Client::TLSContext = nil, @ca_file : String? = nil,
-                     @cookies : HTTP::Cookies? = nil)
+                     @cookies : HTTP::Cookies? = nil, @min_interval : Time::Span? = nil,
+                     throttle : Time::Span? = nil, @offline : Bool = false)
         @max_bytes = max_bytes.try(&.to_i64)
         @headers = headers ? headers.dup : HTTP::Headers.new
         @headers["User-Agent"] = user_agent unless @headers.has_key?("User-Agent")
+        @min_interval = throttle if @min_interval.nil?
+      end
+
+      # Minimum interval between requests to the same host (alias of
+      # `min_interval`).
+      def throttle : Time::Span?
+        @min_interval
+      end
+
+      def throttle=(span : Time::Span?) : Time::Span?
+        @min_interval = span
       end
 
       # GETs *url* into memory, or into the file *to* when given.
       # *etag* / *last_modified* make the request conditional; without
-      # them the cache's validators are used.
+      # them the cache's validators are used. A fresh `FileCache` entry or
+      # `offline:` answers from the cache without a request.
       def get(url : String, headers : HTTP::Headers? = nil, *, to : String? = nil,
               etag : String? = nil, last_modified : String? = nil,
               tls : HTTP::Client::TLSContext = nil, ca_file : String? = nil,
@@ -270,6 +400,13 @@ module Saci
           return finish(url, result, to, cacheable: true)
         end
         cached = usable_cache_entry(url, to)
+        if cached
+          if offline_mode? || cache_fresh?(cached)
+            return cached_result(url, cached, to)
+          end
+        elsif offline_mode?
+          raise Error.new("GET #{url}: offline cache miss")
+        end
         etag ||= cached.try(&.etag)
         last_modified ||= cached.try(&.last_modified)
         perform("GET", url, headers, to: to, etag: etag, last_modified: last_modified,
@@ -282,6 +419,23 @@ module Saci
         if file_url?(url)
           return file_head(url)
         end
+        if offline_mode?
+          if entry = @cache.try(&.read(url))
+            headers_out = HTTP::Headers.new
+            if etag = entry.etag
+              headers_out["ETag"] = etag
+            end
+            if modified = entry.last_modified
+              headers_out["Last-Modified"] = modified
+            end
+            result = Result.new(url, 200, headers_out, nil, nil, entry.sha256, entry.bytes,
+              entry.fetched_at, 0, etag: entry.etag, last_modified: entry.last_modified,
+              content_length: entry.bytes)
+            result.method = "HEAD"
+            return result
+          end
+          raise Error.new("HEAD #{url}: offline cache miss")
+        end
         perform("HEAD", url, headers, etag: etag, last_modified: last_modified,
           cookies: cookies, tls: tls, ca_file: ca_file)
       end
@@ -292,10 +446,61 @@ module Saci
                   etag : String? = nil, last_modified : String? = nil,
                   tls : HTTP::Client::TLSContext = nil, ca_file : String? = nil) : Result
         verb = method.to_s.upcase
+        if offline_mode?
+          return get(url, headers, etag: etag, last_modified: last_modified,
+            cookies: cookies, tls: tls, ca_file: ca_file) if verb == "GET"
+          return head(url, headers, etag: etag, last_modified: last_modified,
+            tls: tls, ca_file: ca_file) if verb == "HEAD"
+          raise Error.new("#{verb} #{url}: offline cache miss")
+        end
         payload, content_type = prepare_body(form, body)
         perform(verb, url, headers, etag: etag, last_modified: last_modified,
           payload: payload, content_type: content_type, cookies: cookies,
           tls: tls, ca_file: ca_file)
+      end
+
+      # GETs every page from *url*, yielding each as a `Page` (see
+      # `Saci::Fetch.get_paginated`).
+      def get_paginated(url : String, params : Hash | NamedTuple | URI::Params | Nil = nil, *,
+                        limit : Int32 = 1000, delay : Time::Span = Time::Span.zero,
+                        & : Page ->) : Nil
+        offset = 0_i64
+        target = page_url(url, params, limit, offset)
+        loop do
+          result = get(target)
+          parsed = result.body.try { |text| JSON.parse(text) rescue nil }
+          page = Page.new(result, parsed)
+          yield page
+          break unless parsed
+          if items = parsed["items"]?
+            if array = items.as_a?
+              break if array.empty?
+            end
+          end
+          has_more = page.has_more?
+          break if has_more == false
+          if link = page.next_link
+            target = resolve_next(result.url, link)
+          elsif has_more == true
+            offset += limit
+            target = page_url(url, params, limit, offset)
+          else
+            break
+          end
+          if delay > Time::Span.zero
+            @sleeper.call(delay)
+          end
+        end
+      end
+
+      # Collects every page `get_paginated` yields.
+      def get_paginated(url : String, params : Hash | NamedTuple | URI::Params | Nil = nil, *,
+                        limit : Int32 = 1000, delay : Time::Span = Time::Span.zero) : Array(Page)
+        pages = [] of Page
+        get_paginated(url, params, limit: limit, delay: delay) do |page|
+          pages << page
+        end
+        pages
       end
 
       # Delay before retry *attempt* (1-based): exponential, capped at
@@ -321,6 +526,75 @@ module Saci
 
       private def pause(span : Time::Span) : Nil
         @sleeper.call(span) if span > Time::Span.zero
+      end
+
+      private def pace(uri : URI) : Nil
+        interval = @min_interval
+        return unless interval && interval > Time::Span.zero
+        key = "#{uri.scheme}://#{uri.host}:#{uri.port}"
+        host_mutex = @throttle_mutex.synchronize { @host_mutexes[key] ||= Mutex.new }
+        host_mutex.synchronize do
+          now = Time.instant
+          if last = @host_last_request[key]?
+            wait = interval - (now - last)
+            pause(wait) if wait > Time::Span.zero
+          end
+          @host_last_request[key] = Time.instant
+        end
+      end
+
+      private def offline_mode? : Bool
+        @offline || (@cache.try(&.offline?) || false)
+      end
+
+      private def cache_fresh?(entry : Entry) : Bool
+        @cache.try(&.fresh?(entry)) || false
+      end
+
+      private def cached_result(url : String, entry : Entry, to : String?) : Result
+        headers = HTTP::Headers.new
+        if etag = entry.etag
+          headers["ETag"] = etag
+        end
+        if modified = entry.last_modified
+          headers["Last-Modified"] = modified
+        end
+        if path = to || entry.path
+          Result.new(url, 200, headers, nil, path, entry.sha256, entry.bytes, entry.fetched_at,
+            0, etag: entry.etag, last_modified: entry.last_modified, content_length: entry.bytes)
+        else
+          Result.new(url, 200, headers, entry.body, nil, entry.sha256, entry.bytes, entry.fetched_at,
+            0, etag: entry.etag, last_modified: entry.last_modified, content_length: entry.bytes)
+        end
+      end
+
+      private def page_url(base : String, params : Hash | NamedTuple | URI::Params | Nil,
+                           limit : Int32, offset : Int64) : String
+        uri = URI.parse(base)
+        query = URI::Params.new
+        if existing = uri.query
+          URI::Params.parse(existing).each { |key, value| query.add(key, value) }
+        end
+        case params
+        when URI::Params
+          params.each { |key, value| query[key] = value }
+        when Hash
+          params.each { |key, value| query[key.to_s] = value.to_s }
+        when NamedTuple
+          params.each { |key, value| query[key.to_s] = value.to_s }
+        end
+        query["limit"] = limit.to_s
+        query["offset"] = offset.to_s
+        uri.query = query.to_s
+        uri.to_s
+      rescue ex : URI::Error
+        raise Error.new("GET #{base}: #{ex.message}", cause: ex)
+      end
+
+      private def resolve_next(current_url : String, link : String) : String
+        URI.parse(current_url).resolve(link).to_s
+      rescue URI::Error
+        link
       end
 
       private def retryable_status?(status : Int32) : Bool
@@ -420,6 +694,7 @@ module Saci
                                to : String?, etag : String?, last_modified : String?, cached : Entry?,
                                payload : HTTP::Client::BodyType, content_type : String?,
                                cookies : HTTP::Cookies?, tls : HTTP::Client::TLSContext) : Result
+        pace(uri)
         req_headers = @headers.dup
         headers.try &.each { |key, values| req_headers[key] = values }
         if content_type && !req_headers.has_key?("Content-Type")
