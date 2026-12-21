@@ -1,5 +1,7 @@
 require "../src/saci"
 
+QUICK = ARGV.includes?("--quick") || ENV["SACI_BENCH_QUICK"]? == "1"
+
 class BenchParent < Saci::Record::Base
   column id : Int64, primary: true
   column name : String
@@ -48,18 +50,17 @@ conn.transaction do |tx|
 end
 
 def measure(name, iterations, warmup = 5, &)
+  n = QUICK ? [iterations // 2, 5].max : iterations
   warmup.times { yield }
   GC.collect
   before = GC.stats.total_bytes
   started = Time.instant
-  iterations.times { yield }
+  n.times { yield }
   elapsed = Time.instant - started
-  bytes = (GC.stats.total_bytes - before).to_f / iterations
-  ops = iterations / elapsed.total_seconds
-  puts "#{name.ljust(24)} #{bytes.round(1).to_s.rjust(12)} bytes/op #{ops.round(1).to_s.rjust(12)} ops/s (#{iterations} iters)"
+  bytes = (GC.stats.total_bytes - before).to_f / n
+  ops = n / elapsed.total_seconds
+  puts "%s\tbytes/op=%.1f\tops/s=%.1f" % [name, bytes, ops]
 end
-
-puts "Saci Record benchmark (SQLite in-memory-ish, #{DB_PATH})"
 
 # 1. Build a 5-call query chain without executing it.
 chain_sink = nil

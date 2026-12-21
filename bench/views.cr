@@ -1,5 +1,7 @@
 require "../src/saci"
 
+QUICK = ARGV.includes?("--quick") || ENV["SACI_BENCH_QUICK"]? == "1"
+
 # In-process benchmark for the rendering path:
 #   - layout with importmap + stimulus tags (default and explicit groups)
 #   - form with ~10 fields via FormBuilder
@@ -49,16 +51,20 @@ module ViewsBench
   end
 
   def self.measure(name : String, iterations : Int32, warmup : Int32 = 200, & : -> String) : String
+    if QUICK
+      iterations = [iterations // 5, 10].max
+      warmup = [warmup, 20].min
+    end
     warmup.times { yield }
     GC.collect
     bytes_before = GC.stats.total_bytes
-    started = Time.monotonic
+    started = Time.instant
     result = ""
     iterations.times { result = yield }
-    elapsed = (Time.monotonic - started).total_seconds
+    elapsed = (Time.instant - started).total_seconds
     bytes = GC.stats.total_bytes - bytes_before
     ops = iterations / elapsed
-    puts "#{name}\tbytes/op=#{bytes.fdiv(iterations).round(1)}\tops/s=#{ops.round(1)}"
+    puts "%s\tbytes/op=%.1f\tops/s=%.1f" % [name, bytes.fdiv(iterations), ops]
     result
   end
 

@@ -2,21 +2,25 @@ require "json"
 require "socket"
 require "../src/saci"
 
+QUICK = ARGV.includes?("--quick") || ENV["SACI_BENCH_QUICK"]? == "1"
+
 # In-process allocation/speed benchmark for the misc area:
 #   Cache (memory store), Job (inline/async), Cable fan-out, Mailer, Fetch.
 # Reports bytes allocated per operation and ops/s after a warm-up.
 
-private def measure(label : String, n : Int32, warmup : Int32 = n, &)
-  warmup.times { yield }
+private def measure(label : String, n : Int32, warmup : Int32? = nil, &)
+  iterations = QUICK ? [n // 2, 1].max : n
+  warming = warmup || iterations
+  warming.times { yield }
   GC.collect
   before = GC.stats.total_bytes
   t0 = Time.instant
-  n.times { yield }
+  iterations.times { yield }
   elapsed = Time.instant - t0
   allocated = GC.stats.total_bytes - before
-  bytes = allocated.to_f64 / n
-  ops = n.to_f64 / elapsed.total_seconds
-  puts "%-28s %10.1f bytes/op %12.1f ops/s" % [label, bytes, ops]
+  bytes = allocated.to_f64 / iterations
+  ops = iterations.to_f64 / elapsed.total_seconds
+  puts "%s\tbytes/op=%.1f\tops/s=%.1f" % [label, bytes, ops]
 end
 
 # -- Cache -------------------------------------------------------------------
@@ -71,6 +75,8 @@ class BenchSink < IO
 end
 
 private def bench_cable
+  # No writer fibers: avoid timing-dependent drain allocations in the measured fan-out.
+  Saci::Cable.writer_pool_size = 0
   server = Saci::Cable::Server.new
   identifier = Saci::Cable.identifier_for("BenchChannel")
   params = {} of String => JSON::Any
@@ -82,9 +88,9 @@ private def bench_cable
     server.add_stream(connection, "bench:room", identifier, channel)
   end
   payload = {"event" => "ping", "seq" => 42_i64}
-  # 3000 warm-up broadcasts grow each connection deque to its 4096-slot
-  # capacity; the measured 500 broadcasts then reuse it.
-  measure("cable.broadcast100", 500, warmup: 3_000) do
+  # 6000 warm-up broadcasts grow each connection deque to its 8192-slot
+  # capacity; the measured 1000 broadcasts then reuse it.
+  measure("cable.broadcast100", 1_000, warmup: 6_000) do
     server.broadcast("bench:room", payload)
   end
 end
@@ -182,7 +188,6 @@ private def bench_fetch
   measure("fetch.get", 1_000) { Saci::Fetch.get(url) }
 end
 
-puts "misc benchmark (release)"
 bench_cache
 bench_job
 bench_cable

@@ -4,6 +4,8 @@ ENV["SACI_LOG_SETUP"] = "0"
 
 require "../src/saci"
 
+QUICK = ARGV.includes?("--quick") || ENV["SACI_BENCH_QUICK"]? == "1"
+
 class BenchNullLogBackend < ::Log::Backend
   def initialize
     super(::Log::DispatchMode::Direct)
@@ -98,7 +100,7 @@ def measure(scenario_name : String, builder : Proc(HTTP::Server::Response, HTTP:
     ctx.response.close
   }
   warmup = 100
-  n = 1500
+  n = QUICK ? 500 : 1500
   warmup.times { run.call(builder.call(response)) }
 
   GC.collect
@@ -115,8 +117,7 @@ def measure(scenario_name : String, builder : Proc(HTTP::Server::Response, HTTP:
     best_ops = ops if ops > best_ops
   end
 
-  puts "%-30s %10.1f bytes/op %12.0f ops/s" % [scenario_name, bytes_per_op, best_ops]
+  puts "%s\tbytes/op=%.1f\tops/s=%.1f" % [scenario_name, bytes_per_op, best_ops]
 end
 
-puts "scenario                              allocated      throughput"
 SCENARIOS.each { |name, builder| measure(name, builder) }
