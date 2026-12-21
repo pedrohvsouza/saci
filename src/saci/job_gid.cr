@@ -73,6 +73,14 @@ module Saci
         JSON::Any.new(value.map { |item| encode(item) })
       end
 
+      def self.encode(value : Int) : JSON::Any
+        JSON::Any.new(value)
+      end
+
+      def self.encode(value : Float) : JSON::Any
+        JSON::Any.new(value)
+      end
+
       def self.encode(value : Number) : JSON::Any
         JSON.parse(value.to_json)
       end
