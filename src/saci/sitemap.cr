@@ -176,11 +176,13 @@ module Saci
     def initialize(*, user_agent : String | Array(String) = "*",
                    allow : String | Array(String) | Nil = nil,
                    disallow : String | Array(String) | Nil = nil,
-                   sitemaps : Array(String)? = nil, crawl_delay : Int32? = nil)
+                   sitemap : String? = nil, sitemaps : Array(String)? = nil,
+                   crawl_delay : Int32? = nil)
       @user_agents = user_agent.is_a?(Array(String)) ? user_agent.dup : [user_agent]
       @allow_rules = allow.is_a?(Array(String)) ? allow.dup : (allow ? [allow] : [] of String)
       @disallow_rules = disallow.is_a?(Array(String)) ? disallow.dup : (disallow ? [disallow] : [] of String)
       @sitemaps = sitemaps ? sitemaps.dup : [] of String
+      @sitemaps << sitemap if sitemap
       @crawl_delay = crawl_delay
     end
 
