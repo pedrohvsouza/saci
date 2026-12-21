@@ -13,8 +13,9 @@ module Saci
   # end
   # ```
   #
-  # Values are fiber-local, so concurrent requests cannot see each other's
-  # state. Declare typed attributes on subclasses:
+  # Values are fiber-local (stored on the running `Fiber`), so concurrent
+  # requests cannot see each other's state and a finished fiber leaves no
+  # entry behind. Declare typed attributes on subclasses:
   #
   # ```
   # class Current < Saci::CurrentAttributes
@@ -30,11 +31,23 @@ module Saci
     end
 
     def self.reset : Nil
-      CurrentAttributes.reset_for(self.name)
+      __saci_reset_attributes
     end
 
-    def self.reset_all! : Nil
-      CurrentAttributes.reset_everything!
+    def self.__saci_reset_attributes : Nil
+    end
+
+    def self.__saci_capture_attributes : Array(Proc(Nil))
+      [] of Proc(Nil)
+    end
+
+    macro inherited
+      def self.__saci_reset_attributes : Nil
+      end
+
+      def self.__saci_capture_attributes : Array(Proc(Nil))
+        [] of Proc(Nil)
+      end
     end
 
     # Declares a typed fiber-local attribute plus `<name>?`, `<name>_set?`,
@@ -42,41 +55,83 @@ module Saci
     macro attribute(decl)
       {% name = decl.var %}
       {% type = decl.type %}
-      @@{{name}}_values = {} of UInt64 => {{type}}
-      ::Saci::CurrentAttributes.register({{@type.name.stringify}}) do
-        @@{{name}}_values.delete(Fiber.current.object_id)
-      end
-      ::Saci::CurrentAttributes.register_capture do
-        %key = Fiber.current.object_id
-        if @@{{name}}_values.has_key?(%key)
-          %value = @@{{name}}_values[%key]
-          -> { @@{{name}}_values[Fiber.current.object_id] = %value; nil }
+      {% cls = @type.name.stringify.gsub(/::/, "__") %}
+      {% slot = ("__saci_current_" + cls + "_" + name.id.stringify).id %}
+      {% type_alias = ("SaciCurrentType_" + name.id.stringify).id %}
+      {% qtype = ("::" + @type.name.stringify + "::" + type_alias.stringify).id %}
+
+      # Alias resolves the declared type in the declaring class's lexical scope
+      # before it is referenced from the reopened top-level Fiber class.
+      alias {{type_alias}} = {{type}}?
+
+      class ::Fiber
+        @{{slot}} : {{qtype}} = nil
+        @{{slot}}_present : Bool = false
+
+        @[AlwaysInline]
+        def {{slot}} : {{qtype}}
+          @{{slot}}
         end
+
+        @[AlwaysInline]
+        def {{slot}}_present? : Bool
+          @{{slot}}_present
+        end
+
+        @[AlwaysInline]
+        def {{slot}}_set(value : {{qtype}}) : Nil
+          @{{slot}} = value
+          @{{slot}}_present = true
+        end
+
+        @[AlwaysInline]
+        def {{slot}}_clear : Nil
+          @{{slot}} = nil
+          @{{slot}}_present = false
+        end
+      end
+
+      def self.__saci_reset_attributes : Nil
+        previous_def
+        Fiber.current.{{slot}}_clear
+      end
+
+      def self.__saci_capture_attributes : Array(Proc(Nil))
+        restorers = previous_def
+        fiber = Fiber.current
+        if fiber.{{slot}}_present?
+          value = fiber.{{slot}}
+          restorers << -> {
+            Fiber.current.{{slot}}_set(value)
+            nil
+          }
+        end
+        restorers
       end
 
       def self.{{name}} : {{type}}
-        key = Fiber.current.object_id
-        if @@{{name}}_values.has_key?(key)
-          @@{{name}}_values[key]
-        else
+        fiber = Fiber.current
+        unless fiber.{{slot}}_present?
           raise Saci::CurrentAttributes::MissingAttribute.new("Current.{{name.id}} is not set")
         end
+        fiber.{{slot}}.as({{type}})
       end
 
       def self.{{name}}? : {{type}}?
-        @@{{name}}_values[Fiber.current.object_id]?
+        Fiber.current.{{slot}}
       end
 
       def self.{{name}}_set? : Bool
-        @@{{name}}_values.has_key?(Fiber.current.object_id)
+        Fiber.current.{{slot}}_present?
       end
 
       def self.{{name}}=(value : {{type}}) : {{type}}
-        @@{{name}}_values[Fiber.current.object_id] = value
+        Fiber.current.{{slot}}_set(value)
+        value
       end
 
       def self.reset_{{name}} : Nil
-        @@{{name}}_values.delete(Fiber.current.object_id)
+        Fiber.current.{{slot}}_clear
       end
     end
 
@@ -86,8 +141,8 @@ module Saci
     macro set(**attrs, &block)
       {% if block %}
         {% for key, value in attrs %}
-          __saci_prev_present_{{key.id}} = {{@type}}.{{key.id}}_set?
-          __saci_prev_value_{{key.id}} = {{@type}}.{{key.id}}?
+          %saci_prev_present{{key.id}} = {{@type}}.{{key.id}}_set?
+          %saci_prev_value{{key.id}} = {{@type}}.{{key.id}}?
         {% end %}
         {% for key, value in attrs %}
           {{@type}}.{{key.id}} = ({{value}})
@@ -96,8 +151,8 @@ module Saci
           {{block.body}}
         ensure
           {% for key, value in attrs %}
-            if __saci_prev_present_{{key.id}} && !__saci_prev_value_{{key.id}}.nil?
-              {{@type}}.{{key.id}} = __saci_prev_value_{{key.id}}.not_nil!
+            if %saci_prev_present{{key.id}} && !%saci_prev_value{{key.id}}.nil?
+              {{@type}}.{{key.id}} = %saci_prev_value{{key.id}}.not_nil!
             else
               {{@type}}.reset_{{key.id}}
             end
@@ -110,38 +165,25 @@ module Saci
       {% end %}
     end
 
-    @@resetters = {} of String => Array(Proc(Nil))
-    @@mutex = Mutex.new
-
-    def self.register(klass : String, &block : -> Nil) : Nil
-      proc = -> { block.call }
-      @@mutex.synchronize do
-        (@@resetters[klass] ||= [] of Proc(Nil)) << proc
+    macro finished
+      def self.reset_all! : Nil
+        {% for sub in @type.all_subclasses %}
+          {{sub.name}}.reset
+        {% end %}
       end
-    end
 
-    def self.reset_for(klass : String) : Nil
-      procs = @@mutex.synchronize { (@@resetters[klass]? || [] of Proc(Nil)).dup }
-      procs.each(&.call)
-    end
-
-    def self.reset_everything! : Nil
-      procs = @@mutex.synchronize { @@resetters.values.flatten.dup }
-      procs.each(&.call)
-    end
-
-    @@capturers = [] of Proc(Proc(Nil)?)
-
-    def self.register_capture(&block : -> Proc(Nil)?) : Nil
-      @@mutex.synchronize { @@capturers << block }
-    end
-
-    # Snapshot of every attribute set in the current fiber; calling the
-    # result in another fiber sets the same values there.
-    def self.capture : Proc(Nil)
-      capturers = @@mutex.synchronize { @@capturers.dup }
-      restorers = capturers.compact_map(&.call)
-      -> { restorers.each(&.call); nil }
+      # Snapshot of every attribute set in the current fiber; calling the
+      # result in another fiber sets the same values there.
+      def self.capture : Proc(Nil)
+        restorers = [] of Proc(Nil)
+        {% for sub in @type.all_subclasses %}
+          restorers.concat({{sub.name}}.__saci_capture_attributes)
+        {% end %}
+        -> {
+          restorers.each(&.call)
+          nil
+        }
+      end
     end
   end
 
@@ -159,7 +201,7 @@ module Saci
       begin
         block.call
       ensure
-        CurrentAttributes.reset_everything!
+        CurrentAttributes.reset_all!
         Saci::TimeZone.clear!
         Saci::I18n.clear_fiber_locale!
       end

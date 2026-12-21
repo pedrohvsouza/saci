@@ -49,11 +49,21 @@ module Saci
     # Per-fiber issued-token cache: `form_authenticity_token` runs before the
     # browser can send back the cookie it just set, so without this every call
     # in one request generated a fresh token (multi-form pages then shipped
-    # forms whose token did not match the last Set-Cookie). Keyed by
-    # `Fiber` -> {request, token}, so it never grows past the number of server
-    # fibers and resets with each new request.
-    @@issued = {} of UInt64 => Tuple(HTTP::Request, String)
-    @@pending = {} of UInt64 => HTTP::Request
+    # forms whose token did not match the last Set-Cookie). Stored on the
+    # `Fiber`, so it resets with each new request and leaves nothing behind
+    # when the fiber ends.
+    @@reset_generation = Atomic(UInt64).new(0_u64)
+
+    private def self.fiber_state : Fiber
+      fiber = Fiber.current
+      generation = @@reset_generation.get(:relaxed)
+      if fiber.__saci_csrf_generation != generation
+        fiber.__saci_csrf_issued = nil
+        fiber.__saci_csrf_pending = nil
+        fiber.__saci_csrf_generation = generation
+      end
+      fiber
+    end
 
     # Rails compatibility switch. Saci always accepts both global and
     # per-form tokens; this setting is exposed so apps can generate per-form
@@ -67,11 +77,8 @@ module Saci
     end
 
     def self.reset! : Nil
-      @@mutex.synchronize do
-        @@per_form_csrf_tokens = false
-        @@issued.clear
-        @@pending.clear
-      end
+      @@mutex.synchronize { @@per_form_csrf_tokens = false }
+      @@reset_generation.add(1_u64, :relaxed)
     end
 
     def self.safe_method?(method : String) : Bool
@@ -140,14 +147,12 @@ module Saci
     # The token for this client/request: the cookie value, or the token
     # issued earlier in this same request (see the issued-token cache above).
     def self.cookie_token(request : HTTP::Request) : String?
-      fiber_key = Fiber.current.object_id
-      @@mutex.synchronize do
-        if entry = @@issued[fiber_key]?
-          return entry[1] if entry[0].same?(request)
-          @@issued.delete(fiber_key)
-        end
-        @@pending[fiber_key] = request
+      fiber = fiber_state
+      if entry = fiber.__saci_csrf_issued
+        return entry[1] if entry[0].same?(request)
+        fiber.__saci_csrf_issued = nil
       end
+      fiber.__saci_csrf_pending = request
       raw_cookie_token(request)
     end
 
@@ -198,11 +203,10 @@ module Saci
     # reading the cookie) and `Secure` when *secure* is true — see
     # `secure_request?`.
     def self.set_cookie(response : HTTP::Server::Response, token : String, secure : Bool = false) : Nil
-      fiber_key = Fiber.current.object_id
-      @@mutex.synchronize do
-        if request = @@pending.delete(fiber_key)
-          @@issued[fiber_key] = {request, token}
-        end
+      fiber = fiber_state
+      if request = fiber.__saci_csrf_pending
+        fiber.__saci_csrf_issued = {request, token}
+        fiber.__saci_csrf_pending = nil
       end
       cookie = HTTP::Cookie.new(COOKIE_NAME, token, path: "/", secure: secure, http_only: true,
         samesite: HTTP::Cookie::SameSite::Lax)
@@ -225,3 +229,39 @@ module Saci
 end
 
 require "./csrf_helpers"
+
+class Fiber
+  @__saci_csrf_issued : Tuple(HTTP::Request, String)? = nil
+  @__saci_csrf_pending : HTTP::Request? = nil
+  @__saci_csrf_generation : UInt64 = 0_u64
+
+  @[AlwaysInline]
+  def __saci_csrf_issued : Tuple(HTTP::Request, String)?
+    @__saci_csrf_issued
+  end
+
+  @[AlwaysInline]
+  def __saci_csrf_issued=(issued : Tuple(HTTP::Request, String)?) : Tuple(HTTP::Request, String)?
+    @__saci_csrf_issued = issued
+  end
+
+  @[AlwaysInline]
+  def __saci_csrf_pending : HTTP::Request?
+    @__saci_csrf_pending
+  end
+
+  @[AlwaysInline]
+  def __saci_csrf_pending=(pending : HTTP::Request?) : HTTP::Request?
+    @__saci_csrf_pending = pending
+  end
+
+  @[AlwaysInline]
+  def __saci_csrf_generation : UInt64
+    @__saci_csrf_generation
+  end
+
+  @[AlwaysInline]
+  def __saci_csrf_generation=(generation : UInt64) : UInt64
+    @__saci_csrf_generation = generation
+  end
+end

@@ -85,38 +85,31 @@ module Saci
 
     # Fiber-local override (falls back to `default`).
     def self.current : TimeZone
-      @@zone_mutex.synchronize { @@fiber_zones[Fiber.current.object_id]? } || default
+      Fiber.current.__saci_time_zone || default
     end
 
     def self.current=(value : String | Symbol | TimeZone | Time::Location) : Nil
-      zone = coerce(value)
-      @@zone_mutex.synchronize { @@fiber_zones[Fiber.current.object_id] = zone }
+      Fiber.current.__saci_time_zone = coerce(value)
     end
 
     # The zone set for the current fiber, nil when it uses the default.
     def self.fiber_zone? : TimeZone?
-      @@zone_mutex.synchronize { @@fiber_zones[Fiber.current.object_id]? }
+      Fiber.current.__saci_time_zone
     end
 
     def self.clear! : Nil
-      @@zone_mutex.synchronize { @@fiber_zones.delete(Fiber.current.object_id) }
+      Fiber.current.__saci_time_zone = nil
     end
 
     # Scoped zone override; nestable and fiber-local.
     def self.with_zone(value : String | Symbol | TimeZone | Time::Location, & : -> T) : T forall T
-      key = Fiber.current.object_id
-      previous = @@zone_mutex.synchronize { @@fiber_zones[key]? }
-      self.current = value
+      fiber = Fiber.current
+      previous = fiber.__saci_time_zone
+      fiber.__saci_time_zone = coerce(value)
       begin
         yield
       ensure
-        @@zone_mutex.synchronize do
-          if previous
-            @@fiber_zones[key] = previous
-          else
-            @@fiber_zones.delete(key)
-          end
-        end
+        fiber.__saci_time_zone = previous
       end
     end
 
@@ -204,10 +197,22 @@ module Saci
 
     @@default_override : TimeZone? = nil
     @@default_mutex = Mutex.new
-    @@fiber_zones = {} of UInt64 => TimeZone
-    @@zone_mutex = Mutex.new
     @@names : Array(String)? = nil
     @@names_mutex = Mutex.new
+  end
+end
+
+class Fiber
+  @__saci_time_zone : Saci::TimeZone? = nil
+
+  @[AlwaysInline]
+  def __saci_time_zone : Saci::TimeZone?
+    @__saci_time_zone
+  end
+
+  @[AlwaysInline]
+  def __saci_time_zone=(zone : Saci::TimeZone?) : Saci::TimeZone?
+    @__saci_time_zone = zone
   end
 end
 

@@ -28,14 +28,17 @@ module Saci
 
     alias PolicyFactory = Proc(Saci::Record::Base?, Set(String), Saci::Policy)
 
-    @@contexts = {} of UInt64 => Context
-    @@context_mutex = Mutex.new
     @@factories = {} of String => PolicyFactory
     @@factories_mutex = Mutex.new
 
     def self.context : Context
-      key = Fiber.current.object_id
-      @@context_mutex.synchronize { @@contexts[key] ||= Context.new }
+      fiber = Fiber.current
+      ctx = fiber.__saci_authorization_context
+      unless ctx
+        ctx = Context.new
+        fiber.__saci_authorization_context = ctx
+      end
+      ctx
     end
 
     def self.current_user : Saci::Record::Base?
@@ -91,8 +94,7 @@ module Saci
     end
 
     def self.clear_context! : Nil
-      key = Fiber.current.object_id
-      @@context_mutex.synchronize { @@contexts.delete(key) }
+      Fiber.current.__saci_authorization_context = nil
     end
 
     # Registers a policy factory for a model class. The `resource` macro on
@@ -348,5 +350,19 @@ module Saci
     def self.__saci_policy_resource : String?
       nil
     end
+  end
+end
+
+class Fiber
+  @__saci_authorization_context : Saci::Authorization::Context? = nil
+
+  @[AlwaysInline]
+  def __saci_authorization_context : Saci::Authorization::Context?
+    @__saci_authorization_context
+  end
+
+  @[AlwaysInline]
+  def __saci_authorization_context=(context : Saci::Authorization::Context?) : Saci::Authorization::Context?
+    @__saci_authorization_context = context
   end
 end

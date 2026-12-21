@@ -1,23 +1,31 @@
+class Fiber
+  @__saci_travel_times : Array(Time)? = nil
+
+  @[AlwaysInline]
+  def __saci_travel_times : Array(Time)?
+    @__saci_travel_times
+  end
+
+  @[AlwaysInline]
+  def __saci_travel_times=(times : Array(Time)?) : Array(Time)?
+    @__saci_travel_times = times
+  end
+end
+
 module Saci
   module Testing
     # Per-fiber time-travel stack. A stack (instead of one value) makes
     # nested `travel_to` blocks restore exactly one level; `travel_back`
     # clears the whole stack like Rails.
-    @@travel_times = {} of UInt64 => Array(Time)
-    @@travel_mutex = Mutex.new
-
     # Current (possibly traveled) time for the calling fiber. Outside a
     # `travel_to`/`travel`/`freeze_time` block this is the real wall clock.
     def self.current_time : Time
-      stack = @@travel_mutex.synchronize { @@travel_times[Fiber.current.object_id]?.try(&.dup) }
-      stack.try(&.last?) || Time.utc
+      Fiber.current.__saci_travel_times.try(&.last?) || Time.utc
     end
 
     # `true` while the current fiber has a time override.
     def self.time_traveled? : Bool
-      @@travel_mutex.synchronize do
-        @@travel_times[Fiber.current.object_id]?.try(&.any?) || false
-      end
+      Fiber.current.__saci_travel_times.try(&.any?) || false
     end
 
     # Freezes `Time.current`, `Time.now`, `Time.utc` (no-arg), `Time.local`
@@ -36,9 +44,13 @@ module Saci
     # Non-block form: freezes time until `travel_back` (or the automatic
     # per-example cleanup installed by `saci/testing`).
     def self.travel_to(time : Time) : Nil
-      @@travel_mutex.synchronize do
-        (@@travel_times[Fiber.current.object_id] ||= [] of Time) << time
+      fiber = Fiber.current
+      stack = fiber.__saci_travel_times
+      unless stack
+        stack = [] of Time
+        fiber.__saci_travel_times = stack
       end
+      stack << time
     end
 
     # Moves the clock forward by `duration` (relative to the current,
@@ -75,20 +87,16 @@ module Saci
 
     # Restores real time for the current fiber (pops the entire stack).
     def self.travel_back : Nil
-      @@travel_mutex.synchronize do
-        @@travel_times.delete(Fiber.current.object_id)
-      end
+      Fiber.current.__saci_travel_times = nil
     end
 
     # Pops one travel entry (used by the ensure path of block helpers so
     # nested `travel_to` calls restore exactly one level).
     protected def self.pop_time : Nil
-      @@travel_mutex.synchronize do
-        key = Fiber.current.object_id
-        if stack = @@travel_times[key]?
-          stack.pop
-          @@travel_times.delete(key) if stack.empty?
-        end
+      fiber = Fiber.current
+      if stack = fiber.__saci_travel_times
+        stack.pop
+        fiber.__saci_travel_times = nil if stack.empty?
       end
     end
 

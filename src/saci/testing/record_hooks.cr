@@ -13,20 +13,18 @@ module Saci
     # current fiber. Used by `Saci::Testing.transactional` around a nested
     # savepoint.
     def self.__saci_testing_extract_after_commit(db : DB::Database) : Array(Proc(Nil))
-      key = Fiber.current.object_id
-      @@tx_mutex.synchronize do
-        if arr = @@after_commit_hooks[key]?
-          mine = arr.select { |(id, _)| id == db.object_id }.map(&.[1])
-          rest = arr.reject { |(id, _)| id == db.object_id }
-          if rest.empty?
-            @@after_commit_hooks.delete(key)
-          else
-            @@after_commit_hooks[key] = rest
-          end
-          mine
+      fiber = Fiber.current
+      if arr = fiber.__saci_after_commit_hooks
+        mine = arr.select { |(id, _)| id == db.object_id }.map(&.[1])
+        rest = arr.reject { |(id, _)| id == db.object_id }
+        if rest.empty?
+          fiber.__saci_after_commit_hooks = nil
         else
-          [] of Proc(Nil)
+          fiber.__saci_after_commit_hooks = rest
         end
+        mine
+      else
+        [] of Proc(Nil)
       end
     end
 
@@ -34,21 +32,18 @@ module Saci
     # Puts previously extracted hooks back (after a nested savepoint ended).
     def self.__saci_testing_restore_after_commit(db : DB::Database, hooks : Array(Proc(Nil))) : Nil
       return if hooks.empty?
-      key = Fiber.current.object_id
-      @@tx_mutex.synchronize do
-        arr = @@after_commit_hooks[key] ||= [] of Tuple(UInt64, Proc(Nil))
-        hooks.each { |hook| arr << {db.object_id, hook} }
-      end
+      fiber = Fiber.current
+      existing = fiber.__saci_after_commit_hooks
+      arr = existing || [] of Tuple(UInt64, Proc(Nil))
+      hooks.each { |hook| arr << {db.object_id, hook} }
+      fiber.__saci_after_commit_hooks = arr unless existing
     end
 
     # :nodoc:
     # `true` when this fiber currently has pending `after_commit` hooks for
     # `db` (used by the transactional helper's documentation examples).
     def self.__saci_testing_pending_after_commit?(db : DB::Database) : Bool
-      key = Fiber.current.object_id
-      @@tx_mutex.synchronize do
-        @@after_commit_hooks[key]?.try(&.any? { |(id, _)| id == db.object_id }) || false
-      end
+      Fiber.current.__saci_after_commit_hooks.try(&.any? { |(id, _)| id == db.object_id }) || false
     end
 
     # Wrap the three execution choke points rather than every call site.

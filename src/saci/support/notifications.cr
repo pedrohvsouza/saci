@@ -1,5 +1,19 @@
 require "json"
 
+class Fiber
+  @__saci_event_context : Hash(String, String)? = nil
+
+  @[AlwaysInline]
+  def __saci_event_context : Hash(String, String)?
+    @__saci_event_context
+  end
+
+  @[AlwaysInline]
+  def __saci_event_context=(context : Hash(String, String)?) : Hash(String, String)?
+    @__saci_event_context = context
+  end
+end
+
 module Saci
   # ActiveSupport::Notifications-style instrumentation.
   #
@@ -220,31 +234,23 @@ module Saci
     end
 
     def context : Hash(String, String)
-      @@context_mutex.synchronize { (@@fiber_context[Fiber.current.object_id]? || {} of String => String).dup }
+      Fiber.current.__saci_event_context.try(&.dup) || {} of String => String
     end
 
     def context=(values : Hash(String, String)) : Nil
-      @@context_mutex.synchronize { @@fiber_context[Fiber.current.object_id] = values.dup }
+      Fiber.current.__saci_event_context = values.dup
     end
 
     def with_context(values : Hash(String, String), & : -> T) : T forall T
-      key = Fiber.current.object_id
-      previous = @@context_mutex.synchronize { @@fiber_context[key]? }
-      @@context_mutex.synchronize do
-        merged = (previous || {} of String => String).dup
-        values.each { |k, v| merged[k] = v }
-        @@fiber_context[key] = merged
-      end
+      fiber = Fiber.current
+      previous = fiber.__saci_event_context
+      merged = previous ? previous.dup : {} of String => String
+      values.each { |k, v| merged[k] = v }
+      fiber.__saci_event_context = merged
       begin
         yield
       ensure
-        @@context_mutex.synchronize do
-          if previous
-            @@fiber_context[key] = previous
-          else
-            @@fiber_context.delete(key)
-          end
-        end
+        fiber.__saci_event_context = previous
       end
     end
 
@@ -255,9 +261,6 @@ module Saci
     def with_tags(*tags : String, & : -> T) : T forall T
       Saci.tagged(*tags) { yield }
     end
-
-    @@fiber_context = {} of UInt64 => Hash(String, String)
-    @@context_mutex = Mutex.new
   end
 
   @@event_reporter : EventReporter? = nil
