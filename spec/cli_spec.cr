@@ -401,6 +401,8 @@ describe "saci generate" do
 
   it "migrate runner template migrates all databases with --all" do
     runner = Saci::CLI::New.migrate_runner("blog")
+    runner.should contain("--ignore")
+    runner.should contain("Saci::Record.schema_check_ignore")
     runner.should contain("--all")
     runner.should contain("configuration_names")
     runner.should contain("Migrated")

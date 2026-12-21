@@ -4,6 +4,10 @@ require "sqlite3"
 require "../src/saci"
 require "./support/spec_tmp"
 
+{% if env("PG_URL") %}
+  require "pg"
+{% end %}
+
 class SchemaCheckWidget < Saci::Record::Base
   table "sc_widgets"
 
@@ -221,6 +225,53 @@ describe "Saci::Record.check_schema!" do
       Saci::Record.check_schema!(db, sc_models(SchemaCheckTag)).size.should eq(3)
     end
   end
+
+  it "ignores configured schemas and tables" do
+    with_sc_db([
+      SC_WIDGET_TABLE,
+      "CREATE TABLE \"raw_imports\" (\"id\" INTEGER PRIMARY KEY AUTOINCREMENT)",
+      "CREATE TABLE \"legacy_events\" (\"id\" INTEGER PRIMARY KEY AUTOINCREMENT)",
+    ]) do |db|
+      warnings = Saci::Record.check_schema!(db, sc_models(SchemaCheckWidget))
+      warnings.map { |w| w }.sort.should eq([
+        "Table \"legacy_events\" exists in the database but has no registered model (missing model?)",
+        "Table \"raw_imports\" exists in the database but has no registered model (missing model?)",
+      ])
+      Saci::Record.check_schema!(db, sc_models(SchemaCheckWidget), ignore: ["raw_imports", "legacy_events"]).should be_empty
+      previous = Saci::Record.schema_check_ignore.dup
+      begin
+        Saci::Record.schema_check_ignore = ["raw_imports", "legacy_events"]
+        Saci::Record.check_schema!(db, sc_models(SchemaCheckWidget)).should be_empty
+      ensure
+        Saci::Record.schema_check_ignore = previous
+      end
+    end
+  end
+
+  {% if env("PG_URL") %}
+    it "ignores a configured PostgreSQL schema" do
+      db = Saci::Record.establish_connection("sc_ignore_pg", ENV["PG_URL"])
+      begin
+        Saci::Record.exec_compat(db, "DROP SCHEMA IF EXISTS sc_raw CASCADE")
+        Saci::Record.exec_compat(db, "CREATE SCHEMA sc_raw")
+        Saci::Record.exec_compat(db, "CREATE TABLE sc_raw.orphans (id SERIAL PRIMARY KEY)")
+        warnings = Saci::Record.check_schema!(db, [] of Saci::Record::Base.class, "primary")
+        warnings.any?(&.includes?("sc_raw.orphans")).should be_true
+        Saci::Record.check_schema!(db, [] of Saci::Record::Base.class, "primary", ignore: ["sc_raw"]).should be_empty
+        Saci::Record.check_schema!(db, [] of Saci::Record::Base.class, "primary", ignore: ["sc_raw.orphans"]).should be_empty
+        previous = Saci::Record.schema_check_ignore.dup
+        begin
+          Saci::Record.schema_check_ignore = ["sc_raw"]
+          Saci::Record.check_schema!(db, [] of Saci::Record::Base.class, "primary").should be_empty
+        ensure
+          Saci::Record.schema_check_ignore = previous
+        end
+      ensure
+        Saci::Record.exec_compat(db, "DROP SCHEMA IF EXISTS sc_raw CASCADE") rescue nil
+        Saci::Record.remove_connection("sc_ignore_pg")
+      end
+    end
+  {% end %}
 
   it "checks each model only against its own database (connects_to)" do
     models = sc_models(SchemaCheckWidget, SchemaCheckPlatformRecord, SchemaCheckAccount, SchemaCheckRole, SchemaCheckPost, SchemaCheckTag)

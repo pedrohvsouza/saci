@@ -1,8 +1,10 @@
 module Saci
   module CLI
-    # `saci db:schema:check [--all]` — warns when the database and the models
-    # disagree (missing tables/columns on either side). Exits 1 when drift is
-    # found, 0 when clean (CI-gateable).
+    # `saci db:schema:check [--all] [--ignore=SCHEMA_OR_TABLE]` — warns when
+    # the database and the models disagree (missing tables/columns on
+    # either side). Exits 1 when drift is found, 0 when clean
+    # (CI-gateable). `--ignore` skips schemas/tables meant to have no
+    # models (repeatable or comma-separated).
     #
     # The check needs the app's MODELS, so — like `Db` (see
     # serve_command.cr) — this reuses the app's own `db/migrate.cr` runner
