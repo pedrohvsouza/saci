@@ -461,15 +461,41 @@ module Saci
     end
 
     def self.link_to(text : String, url : String, **attributes) : String
-      attrs = attributes_hash(attributes)
-      attrs["href"] = url
-      tag("a", attrs, text)
+      build_link(url, attributes, text, escape_content: true)
     end
 
     def self.link_to(url : String, **attributes, &block : -> String) : String
-      attrs = attributes_hash(attributes)
-      attrs["href"] = url
-      tag("a", attrs, &block)
+      build_link(url, attributes, block.call, escape_content: false)
+    end
+
+    private def self.build_link(url : String, attributes, content : String, *, escape_content : Bool) : String
+      String.build do |io|
+        io << "<a"
+        wrote_href = false
+        attributes.each do |key, value|
+          name = key.to_s
+          if name == "href"
+            wrote_href = true
+            io << %( href=")
+            HTML.escape(url, io)
+            io << '"'
+          else
+            append_attribute(io, name, normalize_attribute_value(value))
+          end
+        end
+        unless wrote_href
+          io << %( href=")
+          HTML.escape(url, io)
+          io << '"'
+        end
+        io << '>'
+        if escape_content
+          HTML.escape(content, io)
+        else
+          io << content
+        end
+        io << "</a>"
+      end
     end
 
     def self.link_to_if(condition : Bool, text : String, url : String, **attributes) : String
@@ -627,13 +653,19 @@ module Saci
         if defaults
           defaults.each do |key, value|
             next if has_attribute?(options, key)
-            io << ' ' << key << %(=") << HTML.escape(value) << '"'
+            io << ' ' << key << %(=")
+            HTML.escape(value, io)
+            io << '"'
           end
         end
         render_attributes(io, options) if options
         io << '>'
         if content
-          io << (escape_content ? HTML.escape(content) : content)
+          if escape_content
+            HTML.escape(content, io)
+          else
+            io << content
+          end
           io << "</" << name << '>'
         end
       end
@@ -650,7 +682,8 @@ module Saci
       when Nil, false
         return
       when true
-        io << ' ' << attribute_name(key)
+        io << ' '
+        write_attribute_name(io, key)
       when Hash
         value.each { |k, v| append_attribute(io, "#{key}-#{k}", v) }
       when NamedTuple
@@ -658,12 +691,20 @@ module Saci
       when Array
         append_attribute(io, key, value.join(" "))
       else
-        io << ' ' << attribute_name(key) << %(=") << HTML.escape(value.to_s) << '"'
+        io << ' '
+        write_attribute_name(io, key)
+        io << %(=")
+        HTML.escape(value.to_s, io)
+        io << '"'
       end
     end
 
-    private def self.attribute_name(key : String) : String
-      HTML.escape(key.gsub('_', '-'))
+    private def self.write_attribute_name(io : IO, key : String) : Nil
+      if key.includes?('_')
+        HTML.escape(key.gsub('_', '-'), io)
+      else
+        HTML.escape(key, io)
+      end
     end
 
     private def self.has_attribute?(options, key : String) : Bool
