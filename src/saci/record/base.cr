@@ -1324,8 +1324,8 @@ module Saci
         touch_timestamps
         # Baseline for `previous_changes`: dirty changes captured after
         # before_* callbacks/timestamps plus values just before the SQL write.
-        pre_values = __saci_snapshot_values
-        pre_changes = __saci_changes_snapshot
+        pre_values = __saci_snapshot_values_array
+        pre_changes = __saci_changes_reference
         begin
           if __saci_assoc_writes_pending?
             conn = self.class.connection

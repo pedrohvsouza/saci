@@ -212,6 +212,19 @@ module Saci
         h
       end
 
+      def __saci_snapshot_values_array : Array(Value)
+        cols = self.class.__saci_column_names
+        values = Array(Value).new(cols.size)
+        cols.each { |(name, _)| values << __saci_get_attr(name) }
+        values
+      end
+
+      def __saci_changes_reference : Hash(String, Array(Value))?
+        if changes = @__saci_dirty_changes
+          changes.empty? ? nil : changes.dup
+        end
+      end
+
       # Clears dirty state and `previous_changes`.
       # Called after load, `reload`, and from the constructors (with
       # defaults applied, before mass assignment).
@@ -229,14 +242,10 @@ module Saci
       # is the dirty map at the same point (so pre-save mutations are
       # included). Values changed by the database (autoincrement id,
       # timestamps) are added from the diff.
-      def __saci_dirty_commit!(pre_values : Hash(String, Value), pre_changes : Hash(String, Array(Value)), was_new : Bool) : Nil
-        previous : Hash(String, Array(Value))? = nil
-        pre_changes.each do |name, pair|
-          prev = (previous ||= {} of String => Array(Value))
-          prev[name] = pair
-        end
-        self.class.__saci_column_names.each do |(name, _)|
-          old = pre_values[name]?
+      def __saci_dirty_commit!(pre_values : Array(Value), pre_changes : Hash(String, Array(Value))?, was_new : Bool) : Nil
+        previous = pre_changes
+        self.class.__saci_column_names.each_with_index do |(name, _), i|
+          old = pre_values[i]
           new = __saci_get_attr(name)
           unless __saci_values_equal?(old, new)
             prev = (previous ||= {} of String => Array(Value))
