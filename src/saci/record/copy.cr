@@ -11,13 +11,18 @@ module Saci
     # exactly like the `COPY` options) or an `Enumerable` of rows, each an
     # `Array`/`Tuple` of values in `columns` order. Rows are encoded as CSV
     # (`nil` is `NULL`, `Time` is sent in UTC, `Bytes` as `bytea` hex,
-    # arrays as array literals). Returns the number of rows loaded.
+    # arrays as array literals). Rows may contain `Saci::Geo` geometries
+    # when `saci/geo` is loaded: PostgreSQL receives EWKT using the
+    # geometry's own SRID, then the `srid:` option, then the target column's
+    # declared SRID; SQLite/MySQL stores EWKB bytes. Returns the number of
+    # rows loaded.
     #
     # ```
     # File.open("sectors.csv") do |io|
     #   Saci::Record.copy_from("raw_sectors", [:code, :name, :population], io, header: true)
     # end
     # Saci::Record.copy_from(:raw_schools, %w[code name], [{"1", "EE Central"}, {"2", "EE Norte"}])
+    # Saci::Record.copy_from("staging.edges", [:geom], [[line_string]], srid: 4674)
     # ```
     #
     # On SQLite and MySQL (no `COPY`) the rows are inserted with multi-row
@@ -55,26 +60,121 @@ module Saci
       end
     end
 
-    def self.copy_from(table : String | Symbol, columns : Array, rows : Enumerable, *, batch_size : Int32 = 1000, db : DB::Database | DB::Connection = connection) : Int64
+    def self.copy_from(table : String | Symbol, columns : Array, rows : Enumerable, *, batch_size : Int32 = 1000, srid : Int32? = nil, db : DB::Database | DB::Connection = connection) : Int64
       cols = copy_columns(columns)
       ad = adapter_of(db)
       if ad == :postgres
+        column_srids = copy_column_srids(db, table, cols, srid)
         copy_in_compat(db, copy_sql(ad, table, cols, :csv, false, nil, nil)) do |io|
-          rows.each { |row| write_copy_csv_row(io, row, cols.size) }
+          rows.each { |row| write_copy_csv_row(io, row, cols.size, srid: srid, column_srids: column_srids, columns: cols) }
         end
       else
         batcher = CopyBatcher.new(db, table, cols, batch_size)
         batcher.run do
           rows.each do |row|
-            if row.size != cols.size
-              raise ArgumentError.new("copy_from: row has #{row.size} values, expected #{cols.size} (#{cols.join(", ")})")
-            end
             values = [] of Value
-            row.each { |v| values << to_db(v, ad) }
+            copy_each_value(row, cols) { |v| values << copy_value(v, ad) }
             batcher << values
           end
         end
       end
+    end
+
+    # Bulk-loads hashes/named tuples using their keys as the columns.
+    def self.copy_from(table : String | Symbol, rows : Enumerable, *, batch_size : Int32 = 1000, srid : Int32? = nil, db : DB::Database | DB::Connection = connection) : Int64
+      unless rows.is_a?(Indexable)
+        raise ArgumentError.new("copy_from: pass columns: when rows are not an Array")
+      end
+      cols = [] of String
+      rows.each do |row|
+        case row
+        when Hash, NamedTuple
+          row.each_key { |k| cols << k.to_s unless cols.includes?(k.to_s) }
+        else
+          raise ArgumentError.new("copy_from: pass columns: for positional rows (got #{row.class})")
+        end
+      end
+      raise ArgumentError.new("copy_from needs at least one column") if cols.empty?
+      copy_from(table, cols, rows, batch_size: batch_size, srid: srid, db: db)
+    end
+
+    # Yields one value per column from a positional row or a `Hash`/
+    # `NamedTuple` keyed by column name.
+    private def self.copy_each_value(row, cols : Array(String), &) : Nil
+      case row
+      when NamedTuple
+        cols.each { |col| yield row[col]? }
+      when Hash
+        cols.each do |col|
+          found = nil
+          row.each do |k, v|
+            if k.to_s == col
+              found = v
+              break
+            end
+          end
+          yield found
+        end
+      when Indexable
+        if row.size != cols.size
+          raise ArgumentError.new("copy_from: row has #{row.size} values, expected #{cols.size} (#{cols.join(", ")})")
+        end
+        row.each { |v| yield v }
+      else
+        raise ArgumentError.new("copy_from rows must be Array, Tuple, Hash or NamedTuple (got #{row.class})")
+      end
+    end
+
+    # Converts one bulk-load value for `adapter`; geometries become EWKT
+    # (PostgreSQL) or EWKB bytes (other adapters).
+    private def self.copy_value(v, adapter : Adapter) : Value
+      {% if @top_level.has_constant?("Saci") && @top_level.constant("Saci").has_constant?("Geo") %}
+        if v.is_a?(Saci::Geo::Geometry)
+          return adapter == :postgres ? v.to_s : v.to_ewkb
+        elsif v.is_a?(Saci::Geo::GeoValue)
+          return adapter == :postgres ? v.value.to_s : v.value.to_ewkb
+        end
+      {% end %}
+      to_db(v, adapter)
+    end
+
+    # Declared SRIDs of `table`'s geometry columns (PostgreSQL), used as
+    # the fallback when a geometry has no SRID and no `srid:` option was
+    # given. Queries the catalog without publishing an extra `sql.saci`
+    # event; empty when PostGIS is absent or the table has no geometry.
+    def self.copy_column_srids(db : DB::Database | DB::Connection, table : String | Symbol, columns : Array(String), explicit_srid : Int32? = nil) : Hash(String, Int32)
+      srids = {} of String => Int32
+      return srids if explicit_srid || columns.empty? || adapter_of(db) != :postgres
+      if db.is_a?(DB::Connection)
+        copy_query_column_srids(db, table, srids)
+      elsif tx = tx_for_database(db)
+        copy_query_column_srids(tx, table, srids)
+      else
+        begin
+          db.using_connection { |conn| copy_query_column_srids(conn, table, srids) }
+        rescue
+          srids.clear
+        end
+      end
+      srids
+    end
+
+    private def self.copy_query_column_srids(conn : DB::Connection, table : String | Symbol, srids : Hash(String, Int32)) : Nil
+      return if conn.scalar("SELECT to_regclass('geometry_columns')").nil?
+      conn.query(
+        "SELECT g.f_geometry_column::text, g.srid FROM geometry_columns g " \
+        "WHERE to_regclass(quote_ident(g.f_table_schema) || '.' || quote_ident(g.f_table_name)) = to_regclass($1::text)",
+        table.to_s
+      ) do |rs|
+        rs.each do
+          col = rs.read(String)
+          srid = rs.read(Int32)
+          srids[col] = srid
+          srids[col.downcase] = srid
+        end
+      end
+    rescue
+      srids.clear
     end
 
     # The `COPY ... FROM STDIN` statement for the given options.
@@ -156,21 +256,48 @@ module Saci
       "'#{s.gsub("'", "''")}'"
     end
 
-    # Writes one row in PostgreSQL CSV form.
-    def self.write_copy_csv_row(io : IO, row, size : Int32) : Nil
-      if row.size != size
+    # Writes one row in PostgreSQL CSV form. Geometry values encode as
+    # EWKT with their own SRID, else `srid:`, else their column's declared
+    # SRID (`column_srids` keyed by `columns`).
+    def self.write_copy_csv_row(io : IO, row, size : Int32, *, srid : Int32? = nil, column_srids : Hash(String, Int32)? = nil, columns : Array(String)? = nil) : Nil
+      keyed = row.is_a?(Hash) || row.is_a?(NamedTuple)
+      if keyed
+        cols = columns || raise ArgumentError.new("copy_from: columns: are required for Hash/NamedTuple rows")
+        unless cols.size == size
+          raise ArgumentError.new("copy_from: row has #{cols.size} values, expected #{size}")
+        end
+      elsif row.size != size
         raise ArgumentError.new("copy_from: row has #{row.size} values, expected #{size}")
       end
       first = true
-      row.each do |v|
-        io << ',' unless first
-        first = false
-        write_copy_csv_field(io, v)
+      index = 0
+      if row.is_a?(Hash) || row.is_a?(NamedTuple)
+        cols = columns.not_nil!
+        copy_each_value(row, cols) do |v|
+          io << ',' unless first
+          first = false
+          column_srid = nil.as(Int32?)
+          col = cols[index]
+          column_srid = column_srids.try(&.[col]?) || column_srids.try(&.[col.downcase]?)
+          write_copy_csv_field(io, v, srid: srid, column_srid: column_srid)
+          index += 1
+        end
+      else
+        row.each do |v|
+          io << ',' unless first
+          first = false
+          column_srid = nil.as(Int32?)
+          if col = columns.try(&.[index]?)
+            column_srid = column_srids.try(&.[col]?) || column_srids.try(&.[col.downcase]?)
+          end
+          write_copy_csv_field(io, v, srid: srid, column_srid: column_srid)
+          index += 1
+        end
       end
       io << '\n'
     end
 
-    private def self.write_copy_csv_field(io : IO, v) : Nil
+    private def self.write_copy_csv_field(io : IO, v, *, srid : Int32? = nil, column_srid : Int32? = nil) : Nil
       case v
       when Nil
       when Bool then io << (v ? 't' : 'f')
@@ -184,8 +311,25 @@ module Saci
       when String     then copy_csv_quote(io, v)
       when Array      then copy_csv_quote(io, pg_array_literal(v))
       when JSON::Any  then copy_csv_quote(io, v.to_json)
-      else                 copy_csv_quote(io, v.to_s)
+      else
+        {% if @top_level.has_constant?("Saci") && @top_level.constant("Saci").has_constant?("Geo") %}
+          if v.is_a?(Saci::Geo::Geometry)
+            copy_csv_quote(io, copy_geometry_text(v, srid: srid, column_srid: column_srid))
+          elsif v.is_a?(Saci::Geo::GeoValue)
+            copy_csv_quote(io, copy_geometry_text(v.value, srid: srid, column_srid: column_srid))
+          else
+            copy_csv_quote(io, v.to_s)
+          end
+        {% else %}
+          copy_csv_quote(io, v.to_s)
+        {% end %}
       end
+    end
+
+    private def self.copy_geometry_text(geom, *, srid : Int32? = nil, column_srid : Int32? = nil) : String
+      effective = geom.srid || srid || column_srid
+      body = geom.to_wkt
+      effective ? "SRID=#{effective};#{body}" : body
     end
 
     private def self.copy_csv_quote(io : IO, s : String) : Nil
@@ -369,13 +513,15 @@ module Saci
       # Rows are `Hash`es or `NamedTuple`s keyed by column (columns default
       # to the keys of an `Array` of rows) or `Array`/`Tuple` values in
       # `columns` order. Any `Enumerable` works, so rows can be streamed.
+      # `Saci::Geo` geometries are accepted for geometry columns (see
+      # `Record.copy_from`; `srid:` fills in geometries without an SRID).
       #
       # ```
       # School.copy_from([{code: "1", name: "EE Central", capacity: "300"}])
       # School.copy_from(rows_iterator, columns: [:code, :name, :capacity])
       # File.open("schools.csv") { |io| School.copy_from(io, header: true) }
       # ```
-      def self.copy_from(rows : Enumerable, columns : Array? = nil, *, batch_size : Int32 = 1000) : Int64
+      def self.copy_from(rows : Enumerable, columns : Array? = nil, *, batch_size : Int32 = 1000, srid : Int32? = nil) : Int64
         cols = columns ? columns.map(&.to_s) : __saci_copy_columns_of(rows)
         __saci_copy_check_columns!(cols)
         stamps = __saci_timestamps? ? ["created_at", "updated_at"].reject { |c| cols.includes?(c) } : [] of String
@@ -386,9 +532,11 @@ module Saci
         ad = Record.adapter_of(conn)
         scratch = new
         if ad == :postgres
+          column_srids = Record.copy_column_srids(conn, table_name, all_cols, srid)
           Record.copy_in_compat(conn, Record.copy_sql(ad, table_name, all_cols)) do |io|
             rows.each do |row|
-              Record.write_copy_csv_row(io, __saci_copy_values(scratch, row, cols, types, stamps.size, now), all_cols.size)
+              Record.write_copy_csv_row(io, __saci_copy_values(scratch, row, cols, types, stamps.size, now), all_cols.size,
+                srid: srid, column_srids: column_srids, columns: all_cols)
             end
           end
         else
@@ -485,6 +633,11 @@ module Saci
       end
 
       private def self.__saci_copy_cast(scratch : Base, col : String, type : String, raw) : Value
+        {% if @top_level.has_constant?("Saci") && @top_level.constant("Saci").has_constant?("Geo") %}
+          if raw.is_a?(Saci::Geo::Geometry)
+            raw = Saci::Geo::GeoValue.new(raw)
+          end
+        {% end %}
         raw = __saci_enum_query_value(col, raw.is_a?(Symbol) ? raw.to_s : raw) if __saci_enums? && (raw.is_a?(String) || raw.is_a?(Symbol))
         value : Value = case raw
         when Value     then raw
