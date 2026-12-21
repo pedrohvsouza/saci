@@ -82,7 +82,7 @@ module Saci
     # one, otherwise the index under *index_name* plus `sitemap-N.xml`
     # parts (named after *index_name*).
     def files(index_name : String = "sitemap.xml") : Hash(String, String)
-      parts = chunks.map { |chunk| urlset(chunk) }
+      parts = chunks
       parts = [urlset([] of Entry)] if parts.empty?
       return {index_name => parts.first} if parts.size == 1
       stem = index_name.rchop(".xml")
@@ -103,21 +103,33 @@ module Saci
       io.to_slice
     end
 
-    private def chunks : Array(Array(Entry))
-      result = [] of Array(Entry)
-      current = [] of Entry
-      size = URLSET_OPEN.bytesize + URLSET_CLOSE.bytesize
+    # Renders each entry once while splitting into complete urlset XML
+    # documents (past @max_urls or @max_bytes).
+    private def chunks : Array(String)
+      result = [] of String
+      io = IO::Memory.new
+      io << URLSET_OPEN
+      count = 0
+      size = (URLSET_OPEN.bytesize + URLSET_CLOSE.bytesize).to_i64
       @entries.each do |entry|
-        bytes = entry_xml(entry).bytesize
-        if !current.empty? && (current.size >= @max_urls || size + bytes > @max_bytes)
-          result << current
-          current = [] of Entry
-          size = URLSET_OPEN.bytesize + URLSET_CLOSE.bytesize
+        xml = entry_xml(entry)
+        bytes = xml.bytesize
+        if count > 0 && (count >= @max_urls || size + bytes > @max_bytes)
+          io << URLSET_CLOSE
+          result << io.to_s
+          io = IO::Memory.new
+          io << URLSET_OPEN
+          count = 0
+          size = (URLSET_OPEN.bytesize + URLSET_CLOSE.bytesize).to_i64
         end
-        current << entry
+        io << xml
+        count += 1
         size += bytes
       end
-      result << current unless current.empty?
+      if count > 0
+        io << URLSET_CLOSE
+        result << io.to_s
+      end
       result
     end
 
@@ -157,6 +169,162 @@ module Saci
     private def absolute(loc : String) : String
       return loc if loc.matches?(/\A[a-zA-Z][a-zA-Z0-9+\-.]*:\/\//)
       "#{@base_url}#{loc.starts_with?('/') ? loc : "/#{loc}"}"
+    end
+  end
+
+  # Builds a `robots.txt` body: per-user-agent groups and `Sitemap:` lines
+  # resolved against *base_url* like `Sitemap#url`.
+  #
+  # ```
+  # robots = Saci::RobotsTxt.new("https://tools.example")
+  # robots.disallow("/admin")
+  # robots.to_s # => "User-agent: *\nAllow: /\nDisallow: /admin\nSitemap: https://tools.example/sitemap.xml\n"
+  # ```
+  #
+  # Without an explicit `user_agent`, rules go under `User-agent: *` with
+  # `Allow: /`. The constructor's default sitemap (`"/sitemap.xml"`) is
+  # replaced by the first explicit `#sitemap` call; pass `sitemap: nil` to
+  # omit it.
+  class RobotsTxt
+    class Group
+      getter agents : Array(String)
+      getter directives = [] of Tuple(String, String)
+
+      def initialize(@agents : Array(String) = [] of String)
+      end
+
+      def empty_rules? : Bool
+        @directives.empty?
+      end
+    end
+
+    getter base_url : String?
+    getter sitemaps = [] of String
+
+    @groups = [] of Group
+    @current : Group? = nil
+    @default_sitemaps = false
+
+    def initialize(base_url : String? = nil, sitemap : String | Array(String) | Nil = "/sitemap.xml")
+      @base_url = base_url.try { |url| url.rchop('/') }
+      if sitemap.is_a?(String)
+        @sitemaps << absolute(sitemap)
+        @default_sitemaps = true
+      elsif sitemap
+        sitemap.each { |loc| @sitemaps << absolute(loc) }
+        @default_sitemaps = true unless @sitemaps.empty?
+      end
+    end
+
+    # Starts a group for *names*. Consecutive calls before any rule apply
+    # to the same group; after a rule they start a new group.
+    def user_agent(*names : String) : RobotsTxt
+      raise ArgumentError.new("user_agent needs at least one name") if names.empty?
+      group = @current
+      if group.nil? || !group.empty_rules?
+        group = Group.new
+        @groups << group
+        @current = group
+      end
+      names.each do |name|
+        group.agents << name unless group.agents.includes?(name)
+      end
+      self
+    end
+
+    # Starts a group and yields this builder to configure it.
+    def user_agent(name : String, & : RobotsTxt ->) : RobotsTxt
+      user_agent(name)
+      yield self
+      self
+    end
+
+    def allow(path : String) : RobotsTxt
+      add_directive("Allow", path)
+    end
+
+    def disallow(path : String) : RobotsTxt
+      add_directive("Disallow", path)
+    end
+
+    def crawl_delay(seconds : Int | Float | String) : RobotsTxt
+      add_directive("Crawl-delay", seconds.to_s)
+    end
+
+    # Adds one or more `Sitemap:` locations (relative paths join *base_url*).
+    # The first call replaces the constructor's default sitemap.
+    def sitemap(*locs : String) : RobotsTxt
+      if @default_sitemaps
+        @sitemaps.clear
+        @default_sitemaps = false
+      end
+      locs.each do |loc|
+        resolved = absolute(loc)
+        @sitemaps << resolved unless @sitemaps.includes?(resolved)
+      end
+      self
+    end
+
+    def sitemap(locs : Array(String)) : RobotsTxt
+      locs.each { |loc| sitemap(loc) }
+      self
+    end
+
+    # `sitemap(nil)` clears every `Sitemap:` line.
+    def sitemap(_loc : Nil) : RobotsTxt
+      @sitemaps.clear
+      @default_sitemaps = false
+      self
+    end
+
+    def to_s(io : IO) : Nil
+      if @groups.empty?
+        io << "User-agent: *\n"
+        io << "Allow: /\n"
+      else
+        @groups.each_with_index do |group, index|
+          io << '\n' if index > 0
+          group.agents.each { |agent| io << "User-agent: " << agent << '\n' }
+          group.directives.each do |(kind, value)|
+            io << kind << ": " << value << '\n'
+          end
+        end
+      end
+      @sitemaps.each { |loc| io << "Sitemap: " << loc << '\n' }
+    end
+
+    private def current_group : Group
+      if group = @current
+        group
+      else
+        group = Group.new(["*"])
+        group.directives << {"Allow", "/"}
+        @groups << group
+        @current = group
+        group
+      end
+    end
+
+    private def add_directive(kind : String, value : String) : RobotsTxt
+      group = current_group
+      if kind == "Crawl-delay"
+        if index = group.directives.index { |(name, _)| name == kind }
+          group.directives[index] = {kind, value}
+        else
+          group.directives << {kind, value}
+        end
+      else
+        pair = {kind, value}
+        group.directives << pair unless group.directives.includes?(pair)
+      end
+      self
+    end
+
+    private def absolute(loc : String) : String
+      return loc if loc.matches?(/\A[a-zA-Z][a-zA-Z0-9+\-.]*:\/\//)
+      base = @base_url
+      return loc if base.nil? || base.empty?
+      "#{base}#{loc.starts_with?('/') ? loc : "/#{loc}"}"
     end
   end
 
@@ -206,6 +374,43 @@ module Saci
       get("#{dir}/#{stem}-:sitemap_part.xml", constraints: {"sitemap_part" => /[0-9]+/}) do |ctx, params|
         serve.call(ctx, "#{stem}-#{params["sitemap_part"]}.xml", false)
       end
+    end
+
+    # Serves a `robots.txt` pointing at the sitemap (default
+    # `"/sitemap.xml"`; `nil` omits the line) with `User-agent: *` rules
+    # from *allow* / *disallow*. The base URL is `base_url`,
+    # `Saci::SEO.base_url`, or the request's scheme and host.
+    def robots_txt(path : String = "/robots.txt", sitemap : String | Array(String) | Nil = "/sitemap.xml",
+                   allow : Array(String) = ["/"], disallow : Array(String) = [] of String,
+                   base_url : String? = nil, cache_control : String = "public, max-age=3600") : Nil
+      get(path) do |ctx, _|
+        base = base_url || SEO.base_url || RouteHelpers.full_url("/", ctx.request).rchop('/')
+        robots = RobotsTxt.new(base, sitemap: sitemap)
+        robots.user_agent("*")
+        allow.each { |loc| robots.allow(loc) }
+        disallow.each { |loc| robots.disallow(loc) }
+        serve_robots_txt(ctx, robots.to_s, cache_control)
+      end
+    end
+
+    # Block form for multiple user-agent groups or custom directives:
+    # `r.robots_txt("/robots.txt", base_url: "https://example.com") { |r| ... }`.
+    def robots_txt(path : String = "/robots.txt", base_url : String? = nil,
+                   cache_control : String = "public, max-age=3600",
+                   sitemap : String | Array(String) | Nil = "/sitemap.xml",
+                   &block : RobotsTxt ->) : Nil
+      get(path) do |ctx, _|
+        base = base_url || SEO.base_url || RouteHelpers.full_url("/", ctx.request).rchop('/')
+        robots = RobotsTxt.new(base, sitemap: sitemap)
+        block.call(robots)
+        serve_robots_txt(ctx, robots.to_s, cache_control)
+      end
+    end
+
+    private def serve_robots_txt(ctx : HTTP::Server::Context, body : String, cache_control : String) : Nil
+      ctx.response.headers["Cache-Control"] = cache_control
+      ctx.response.content_type = "text/plain; charset=utf-8"
+      ctx.response.print(body)
     end
   end
 end

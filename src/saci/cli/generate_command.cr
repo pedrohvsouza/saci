@@ -14,6 +14,7 @@ module Saci
         "float"    => "Float64",
         "boolean"  => "Bool",
         "datetime" => "Time",
+        "uuid"     => "UUID",
       }
 
       # `--pretend` (dry run) and `--force` are global: accepted anywhere in
@@ -428,6 +429,7 @@ module Saci
                   when "float"             then "1.5"
                   when "boolean"           then "true"
                   when "datetime"          then "Time.utc"
+                  when "uuid"              then "UUID.random"
                   else                          "nil"
                   end
           "#{name}: #{value}"
@@ -1092,6 +1094,8 @@ module Saci
           "@record.#{name} = params[\"#{name}\"]? == \"true\" if params.has_key?(\"#{name}\")"
         when "datetime"
           "if v = params[\"#{name}\"]?\n  @record.#{name} = (Time.parse_iso8601(v) rescue @record.#{name})\nend"
+        when "uuid"
+          "if v = params[\"#{name}\"]?\n  @record.#{name} = Saci::Record.to_uuid(v)\nend"
         else
           "@record.#{name} = params[\"#{name}\"]? if params.has_key?(\"#{name}\")"
         end
@@ -1157,6 +1161,7 @@ module Saci
           field = case type
                   when "boolean"  then %(<label><%= f.check_box("#{name}") %> #{name.capitalize}</label>)
                   when "datetime" then %(<label>#{name.capitalize} <%= f.date_field("#{name}") %></label>)
+                  when "uuid"     then %(<label>#{name.capitalize} <%= f.text_field("#{name}") %></label>)
                   else                 %(<label>#{name.capitalize} <%= f.text_field("#{name}") %></label>)
                   end
           "    #{field}"
@@ -1529,6 +1534,8 @@ module Saci
           "#{record}.#{name} = params[\"#{name}\"]? == \"true\" if params.has_key?(\"#{name}\")"
         when "datetime"
           "if v = params[\"#{name}\"]?\n      #{record}.#{name} = (Time.parse_iso8601(v) rescue #{record}.#{name})\n    end"
+        when "uuid"
+          "if v = params[\"#{name}\"]?\n      #{record}.#{name} = Saci::Record.to_uuid(v)\n    end"
         else
           "#{record}.#{name} = params[\"#{name}\"]? if params.has_key?(\"#{name}\")"
         end
@@ -1663,6 +1670,7 @@ module Saci
                  when "Float32", "Float64" then "float"
                  when "Bool"               then "boolean"
                  when "Time"               then "datetime"
+                 when "UUID"               then "uuid"
                  else                           "string"
                  end
           fields << {name, type}
@@ -1815,6 +1823,8 @@ module Saci
           %(  <label><%= f.check_box("#{name}") %> #{name.capitalize}</label>)
         when "datetime"
           %(  <label>#{name.capitalize} <%= f.date_field("#{name}") %></label>)
+        when "uuid"
+          %(  <label>#{name.capitalize} <%= f.text_field("#{name}") %></label>)
         else
           %(  <label>#{name.capitalize} <%= f.text_field("#{name}") %></label>)
         end

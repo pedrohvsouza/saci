@@ -316,3 +316,56 @@ describe Saci::NPlusOne::Middleware do
     response.headers[Saci::NPlusOne::HEADER]?.should be_nil
   end
 end
+
+describe Saci::BacktraceCleaner do
+  after_each { Saci::BacktraceCleaner.remove_silencers! }
+
+  it "stops at __saci_dispatch_ frames and drops the trailing router wrapper" do
+    frames = [
+      "spec/n_plus_one_spec.cr:10:5 in 'index'",
+      "spec/controllers/np_spec_controller.cr:1:1 in '__saci_dispatch_NpSpecController'",
+      "spec/controllers/np_spec_controller.cr:1:1 in '->'",
+      "spec/n_plus_one_spec.cr:20:1 in 'after_dispatch'",
+    ]
+    Saci::BacktraceCleaner.clean(frames).should eq([
+      "spec/n_plus_one_spec.cr:10:5 in 'index'",
+    ])
+  end
+
+  it "drops other __saci_ helper frames but keeps normal frames after them" do
+    frames = [
+      "spec/n_plus_one_spec.cr:10:5 in 'index'",
+      "spec/n_plus_one_spec.cr:11:3 in '__saci_apply_params_wrapper'",
+      "spec/n_plus_one_spec.cr:12:3 in '__saci_chain_for_NpSpecController'",
+      "spec/n_plus_one_spec.cr:13:3 in 'render'",
+      "spec/n_plus_one_spec.cr:14:3 in '__saci_dispatch_NpSpecController'",
+      "spec/n_plus_one_spec.cr:15:3 in '->'",
+      "spec/n_plus_one_spec.cr:16:3 in 'serve'",
+    ]
+    Saci::BacktraceCleaner.clean(frames).should eq([
+      "spec/n_plus_one_spec.cr:10:5 in 'index'",
+      "spec/n_plus_one_spec.cr:13:3 in 'render'",
+    ])
+  end
+
+  it "only matches method names in backtrace syntax" do
+    frames = [
+      "spec/__saci_dispatch_fake.cr:1:1 in 'real_action'",
+      "spec/n_plus_one_spec.cr:2:1 in 'not__saci_helper'",
+      "spec/n_plus_one_spec.cr:3:1 in '__saci_dispatch_FakeController'",
+      "spec/n_plus_one_spec.cr:4:1 in 'after'",
+    ]
+    Saci::BacktraceCleaner.clean(frames).should eq([
+      "spec/__saci_dispatch_fake.cr:1:1 in 'real_action'",
+      "spec/n_plus_one_spec.cr:2:1 in 'not__saci_helper'",
+    ])
+  end
+
+  it "does not let a dispatch frame back in through includes" do
+    frames = [
+      "spec/n_plus_one_spec.cr:1:1 in '__saci_dispatch_X'",
+      "spec/n_plus_one_spec.cr:2:1 in 'app'",
+    ]
+    Saci::BacktraceCleaner.clean(frames, includes: ["spec/"] of String | Regex).should be_empty
+  end
+end
