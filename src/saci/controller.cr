@@ -171,12 +171,12 @@ module Saci
 
     def self.filter_applies?(only : FilterTarget, except : FilterTarget, action : Symbol) : Bool
       if o = only
-        list = o.is_a?(Symbol) ? [o.as(Symbol)] : o.as(Array(Symbol))
-        return false unless list.includes?(action)
+        matched = o.is_a?(Symbol) ? action == o : o.as(Array(Symbol)).includes?(action)
+        return false unless matched
       end
       if e = except
-        list = e.is_a?(Symbol) ? [e.as(Symbol)] : e.as(Array(Symbol))
-        return false if list.includes?(action)
+        matched = e.is_a?(Symbol) ? action == e : e.as(Array(Symbol)).includes?(action)
+        return false if matched
       end
       true
     end
@@ -199,11 +199,24 @@ module Saci
     end
 
     def self.skip_match?(klass : String, kind : Symbol, name : Symbol, action : Symbol) : Bool
+      return false if SKIP_FILTERS.empty?
       entries = SKIP_FILTERS["#{kind}:#{klass}:#{name}"]?
       return false unless entries
       entries.any? do |(only, except)|
         filter_applies?(only.empty? ? nil : only, except.empty? ? nil : except, action)
       end
+    end
+
+    private macro __saci_filter_applies(only, except)
+      {% only_target = only %}
+      {% except_target = except %}
+      {% if only_target.is_a?(ArrayLiteral) && only_target.size == 1 && only_target[0].is_a?(SymbolLiteral) %}
+        {% only_target = only_target[0] %}
+      {% end %}
+      {% if except_target.is_a?(ArrayLiteral) && except_target.size == 1 && except_target[0].is_a?(SymbolLiteral) %}
+        {% except_target = except_target[0] %}
+      {% end %}
+      Saci::Controller.filter_applies?({{only_target}}, {{except_target}}, action_name)
     end
 
     # Registers a before filter. Chained onto the class's own filter chain
@@ -225,7 +238,7 @@ module Saci
         previous_def
         return if performed? || __saci_filter_halted?
         {% if name %}
-          if Saci::Controller.filter_applies?({{only}}, {{except}}, action_name) && !__saci_own_skip?(:before, {{name}}, action_name)
+          if __saci_filter_applies({{only}}, {{except}}) && !__saci_own_skip?(:before, {{name}}, action_name)
             __saci_filter_result = {{name.id}}
             if __saci_filter_result == false
               __saci_halt_filter!
@@ -233,7 +246,7 @@ module Saci
             end
           end
         {% elsif block %}
-          if Saci::Controller.filter_applies?({{only}}, {{except}}, action_name)
+          if __saci_filter_applies({{only}}, {{except}})
             __saci_filter_result = begin
               {{block.body}}
             end
@@ -255,7 +268,7 @@ module Saci
         previous_def
         return if performed? || __saci_filter_halted?
         {% if name %}
-          if Saci::Controller.filter_applies?({{only}}, {{except}}, action_name) && !__saci_own_skip?(:before, {{name}}, action_name)
+          if __saci_filter_applies({{only}}, {{except}}) && !__saci_own_skip?(:before, {{name}}, action_name)
             __saci_filter_result = {{name.id}}
             if __saci_filter_result == false
               __saci_halt_filter!
@@ -263,7 +276,7 @@ module Saci
             end
           end
         {% elsif block %}
-          if Saci::Controller.filter_applies?({{only}}, {{except}}, action_name)
+          if __saci_filter_applies({{only}}, {{except}})
             __saci_filter_result = begin
               {{block.body}}
             end
@@ -292,11 +305,11 @@ module Saci
       def __saci_after_for_{{@type.name.stringify.gsub(/::/, "_").id}}(action_name : Symbol) : Nil
         previous_def
         {% if name %}
-          if Saci::Controller.filter_applies?({{only}}, {{except}}, action_name) && !__saci_own_skip?(:after, {{name}}, action_name)
+          if __saci_filter_applies({{only}}, {{except}}) && !__saci_own_skip?(:after, {{name}}, action_name)
             {{name.id}}
           end
         {% elsif block %}
-          if Saci::Controller.filter_applies?({{only}}, {{except}}, action_name)
+          if __saci_filter_applies({{only}}, {{except}})
             {{block.body}}
           end
         {% end %}
@@ -309,11 +322,11 @@ module Saci
       def __saci_prepend_after_for_{{@type.name.stringify.gsub(/::/, "_").id}}(action_name : Symbol) : Nil
         previous_def
         {% if name %}
-          if Saci::Controller.filter_applies?({{only}}, {{except}}, action_name) && !__saci_own_skip?(:after, {{name}}, action_name)
+          if __saci_filter_applies({{only}}, {{except}}) && !__saci_own_skip?(:after, {{name}}, action_name)
             {{name.id}}
           end
         {% elsif block %}
-          if Saci::Controller.filter_applies?({{only}}, {{except}}, action_name)
+          if __saci_filter_applies({{only}}, {{except}})
             {{block.body}}
           end
         {% end %}
@@ -352,7 +365,7 @@ module Saci
       {% if name %}
         def __saci_local_around_for_{{@type.name.stringify.gsub(/::/, "_").id}}(action_name : Symbol, &__saci_inner : -> Nil) : Nil
           previous_def(action_name) do
-            if Saci::Controller.filter_applies?({{only}}, {{except}}, action_name) && !__saci_own_skip?(:around, {{name}}, action_name)
+            if __saci_filter_applies({{only}}, {{except}}) && !__saci_own_skip?(:around, {{name}}, action_name)
               {{name.id}} do
                 __saci_inner.call
               end
@@ -364,7 +377,7 @@ module Saci
       {% elsif block %}
         def __saci_local_around_for_{{@type.name.stringify.gsub(/::/, "_").id}}(action_name : Symbol, &__saci_inner : -> Nil) : Nil
           previous_def(action_name) do
-            if Saci::Controller.filter_applies?({{only}}, {{except}}, action_name)
+            if __saci_filter_applies({{only}}, {{except}})
               {% if block.args.size == 1 %}
                 {{block.args[0].id}} = -> { __saci_inner.call }
               {% elsif block.args.size >= 2 %}
@@ -385,7 +398,7 @@ module Saci
     macro prepend_around_action(name = nil, only = nil, except = nil, &block)
       {% if name %}
         def __saci_prepend_around_for_{{@type.name.stringify.gsub(/::/, "_").id}}(action_name : Symbol, &__saci_inner : -> Nil) : Nil
-          if Saci::Controller.filter_applies?({{only}}, {{except}}, action_name) && !__saci_own_skip?(:around, {{name}}, action_name)
+          if __saci_filter_applies({{only}}, {{except}}) && !__saci_own_skip?(:around, {{name}}, action_name)
             {{name.id}} do
               previous_def(action_name) do
                 __saci_inner.call
@@ -399,7 +412,7 @@ module Saci
         end
       {% elsif block %}
         def __saci_prepend_around_for_{{@type.name.stringify.gsub(/::/, "_").id}}(action_name : Symbol, &__saci_inner : -> Nil) : Nil
-          if Saci::Controller.filter_applies?({{only}}, {{except}}, action_name)
+          if __saci_filter_applies({{only}}, {{except}})
             {% if block.args.size == 1 %}
               {{block.args[0].id}} = -> {
                 previous_def(action_name) do
