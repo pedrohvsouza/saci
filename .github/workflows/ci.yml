@@ -47,10 +47,14 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libvips-tools imagemagick poppler-utils ffmpeg
+      # GNU ld writes a broken symbol version table for the full spec binary
+      # on the current runners ("undefined symbol: __libc_start_main"); lld does not.
+      - name: lld linker
+        run: sudo apt-get install -y --no-install-recommends lld
       - name: Specs (single-threaded)
-        run: crystal spec
+        run: crystal spec --link-flags=-fuse-ld=lld
       - name: Specs (multithreaded)
-        run: CRYSTAL_WORKERS=4 crystal spec -Dexecution_context
+        run: CRYSTAL_WORKERS=4 crystal spec -Dexecution_context --link-flags=-fuse-ld=lld
 
   # Generates an app with `saci new` plus every `saci generate` kind, then
   # checks that it is formatted, compiles and passes its own specs.
