@@ -82,9 +82,9 @@ private def bench_cable
     server.add_stream(connection, "bench:room", identifier, channel)
   end
   payload = {"event" => "ping", "seq" => 42_i64}
-  # 2000 warm-up broadcasts grow each connection deque once; the measured
-  # 500 broadcasts then reuse its capacity.
-  measure("cable.broadcast100", 500, warmup: 2_000) do
+  # 3000 warm-up broadcasts grow each connection deque to its 4096-slot
+  # capacity; the measured 500 broadcasts then reuse it.
+  measure("cable.broadcast100", 500, warmup: 3_000) do
     server.broadcast("bench:room", payload)
   end
 end
