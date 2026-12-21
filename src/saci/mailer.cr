@@ -304,13 +304,13 @@ module Saci
       getter action : String?
       getter params : Hash(String, JSON::Any)
 
-      def initialize(@to : Array(String), @from : String, @subject : String, @body_text : String = "", @body_html : String? = nil, cc : Array(String) = [] of String, bcc : Array(String) = [] of String, reply_to : String? = nil, headers : Hash(String, String) = {} of String => String, attachments : Array(Attachment) = [] of Attachment, @mailer : String? = nil, @action : String? = nil, params : Hash(String, JSON::Any) = {} of String => JSON::Any)
+      def initialize(@to : Array(String), @from : String, @subject : String, @body_text : String = "", @body_html : String? = nil, cc : Array(String) = [] of String, bcc : Array(String) = [] of String, reply_to : String? = nil, headers : Hash(String, String) = {} of String => String, attachments : Array(Attachment) = [] of Attachment, @mailer : String? = nil, @action : String? = nil, params : Hash(String, JSON::Any) = {} of String => JSON::Any, owned : Bool = false)
         @cc = cc
         @bcc = bcc
         @reply_to = reply_to
-        @headers = headers.dup
-        @attachments = Attachments.new(attachments.dup)
-        @params = params.dup
+        @headers = owned ? headers : headers.dup
+        @attachments = Attachments.new(owned ? attachments : attachments.dup)
+        @params = owned ? params : params.dup
         raise ArgumentError.new("from address is required") if @from.strip.empty?
         raise ArgumentError.new("to address is required") if @to.empty?
         Mailer.validate_attachments!(@attachments)
@@ -455,26 +455,82 @@ module Saci
       end
 
       private def build_mime : String
-        String.build do |io|
-          io << "From: " << sanitize_header(from) << "\r\n"
-          io << "To: " << sanitize_header(to.join(", ")) << "\r\n"
-          io << "Cc: " << sanitize_header(cc.join(", ")) << "\r\n" unless cc.empty?
-          if rt = reply_to
-            io << "Reply-To: " << sanitize_header(rt) << "\r\n"
+        from_header = sanitize_header(from)
+        to_header = sanitize_header(to.join(", "))
+        cc_header = cc.empty? ? nil : sanitize_header(cc.join(", "))
+        reply_header = reply_to.try { |rt| sanitize_header(rt) }
+        subject_header = Mailer.encode_subject(subject)
+        date_header = Time.utc.to_s("%a, %d %b %Y %H:%M:%S +0000")
+        msg_id_key : String? = nil
+        @headers.each_key do |k|
+          if k.compare("message-id", true) == 0
+            msg_id_key = k
+            break
           end
-          io << "Subject: " << Mailer.encode_subject(subject) << "\r\n"
-          io << "Date: " << Time.utc.to_s("%a, %d %b %Y %H:%M:%S +0000") << "\r\n"
-          msg_id_key : String? = nil
-          @headers.each_key do |k|
-            if k.compare("message-id", true) == 0
-              msg_id_key = k
-              break
-            end
-          end
-          if msg_id_key
-            io << "Message-ID: " << sanitize_header(@headers[msg_id_key]) << "\r\n"
+        end
+        msg_id_value = msg_id_key.try { |key| sanitize_header(@headers[key]) }
+        msg_id_hex = msg_id_value ? nil : Random::Secure.hex(16)
+        html_body = body_html
+        boundary = if @attachments.empty?
+                     html_body ? "saci-#{Random::Secure.hex(16)}" : nil
+                   else
+                     "saci-mixed-#{Random::Secure.hex(16)}"
+                   end
+
+        capacity = "From: ".bytesize + from_header.bytesize + 2
+        capacity += "To: ".bytesize + to_header.bytesize + 2
+        if ch = cc_header
+          capacity += "Cc: ".bytesize + ch.bytesize + 2
+        end
+        if rh = reply_header
+          capacity += "Reply-To: ".bytesize + rh.bytesize + 2
+        end
+        capacity += "Subject: ".bytesize + subject_header.bytesize + 2
+        capacity += "Date: ".bytesize + date_header.bytesize + 2
+        capacity += "Message-ID: ".bytesize + 2
+        capacity += msg_id_value ? msg_id_value.bytesize : msg_id_hex.not_nil!.bytesize + 8
+        @headers.each do |k, v|
+          next if k.compare("message-id", true) == 0
+          capacity += sanitize_header(k).bytesize + sanitize_header(v).bytesize + 4
+        end
+        capacity += "MIME-Version: 1.0\r\n".bytesize
+        if boundary
+          if @attachments.empty?
+            capacity += "Content-Type: multipart/alternative; boundary=\"".bytesize + boundary.bytesize + 4
+            capacity += 2 + boundary.bytesize + 2
+            capacity += "Content-Type: text/plain; charset=UTF-8\r\n\r\n".bytesize + body_text.bytesize + 2
+            capacity += 2 + boundary.bytesize + 2
+            capacity += "Content-Type: text/html; charset=UTF-8\r\n\r\n".bytesize
+            capacity += html_body.not_nil!.bytesize + 2
+            capacity += 2 + boundary.bytesize + 4
           else
-            io << "Message-ID: <" << Random::Secure.hex(16) << "@saci>\r\n"
+            capacity += "Content-Type: multipart/mixed; boundary=\"".bytesize + boundary.bytesize + 4
+            capacity += 320 + body_text.bytesize
+            if h = html_body
+              capacity += h.bytesize + 40
+            end
+            @attachments.each { |attachment| capacity += (attachment.size * 4 // 3) + 256 }
+            capacity += boundary.bytesize + 8
+          end
+        else
+          capacity += "Content-Type: text/plain; charset=UTF-8\r\n\r\n".bytesize + body_text.bytesize + 2
+        end
+
+        String.build(capacity) do |io|
+          io << "From: " << from_header << "\r\n"
+          io << "To: " << to_header << "\r\n"
+          if ch = cc_header
+            io << "Cc: " << ch << "\r\n"
+          end
+          if rh = reply_header
+            io << "Reply-To: " << rh << "\r\n"
+          end
+          io << "Subject: " << subject_header << "\r\n"
+          io << "Date: " << date_header << "\r\n"
+          if value = msg_id_value
+            io << "Message-ID: " << value << "\r\n"
+          else
+            io << "Message-ID: <" << msg_id_hex.not_nil! << "@saci>\r\n"
           end
           @headers.each do |k, v|
             next if k.compare("message-id", true) == 0
@@ -483,26 +539,26 @@ module Saci
           io << "MIME-Version: 1.0\r\n"
 
           if @attachments.empty?
-            if html = body_html
-              boundary = "saci-#{Random::Secure.hex(16)}"
-              io << "Content-Type: multipart/alternative; boundary=\"" << boundary << "\"\r\n\r\n"
-              io << "--" << boundary << "\r\n"
+            if html = html_body
+              b = boundary.not_nil!
+              io << "Content-Type: multipart/alternative; boundary=\"" << b << "\"\r\n\r\n"
+              io << "--" << b << "\r\n"
               io << "Content-Type: text/plain; charset=UTF-8\r\n\r\n"
               io << body_text << "\r\n"
-              io << "--" << boundary << "\r\n"
+              io << "--" << b << "\r\n"
               io << "Content-Type: text/html; charset=UTF-8\r\n\r\n"
               io << html << "\r\n"
-              io << "--" << boundary << "--\r\n"
+              io << "--" << b << "--\r\n"
             else
               io << "Content-Type: text/plain; charset=UTF-8\r\n\r\n"
               io << body_text << "\r\n"
             end
           else
-            boundary = "saci-mixed-#{Random::Secure.hex(16)}"
-            io << "Content-Type: multipart/mixed; boundary=\"" << boundary << "\"\r\n\r\n"
-            write_body_part(io, boundary)
-            @attachments.each { |attachment| write_mime_attachment(io, boundary, attachment) }
-            io << "--" << boundary << "--\r\n"
+            b = boundary.not_nil!
+            io << "Content-Type: multipart/mixed; boundary=\"" << b << "\"\r\n\r\n"
+            write_body_part(io, b)
+            @attachments.each { |attachment| write_mime_attachment(io, b, attachment) }
+            io << "--" << b << "--\r\n"
           end
         end
       end
@@ -713,7 +769,8 @@ module Saci
           attachments: all_attachments,
           mailer: self.name,
           action: ctx.try(&.action),
-          params: ctx.try(&.params.to_h) || {} of String => JSON::Any)
+          params: ctx.try(&.params.to_h) || {} of String => JSON::Any,
+          owned: true)
       end
 
       private def self.apply_mailer_layout(name : String?, text : String, html : String?) : Tuple(String, String?)

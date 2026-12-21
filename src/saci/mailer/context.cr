@@ -11,8 +11,10 @@ module Saci
       def initialize(@raw : Hash(String, JSON::Any) = {} of String => JSON::Any)
       end
 
+      @@empty : Params? = nil
+
       def self.empty : Params
-        new
+        @@empty ||= new
       end
 
       def self.build(named : NamedTuple) : Params
