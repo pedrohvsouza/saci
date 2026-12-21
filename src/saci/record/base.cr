@@ -85,6 +85,18 @@ module Saci
       end
     end
 
+    # Rarely used per-record state (errors, extra columns, dirty snapshots,
+    # strict loading), allocated on first use so plain loaded rows stay small.
+    class RecordState
+      property errors : Errors? = nil
+      property extra : Hash(String, Value)? = nil
+      property validation_context : Symbol = :create
+      property dirty_original : Hash(String, Value)? = nil
+      property dirty_changes : Hash(String, Array(Value))? = nil
+      property previous_changes : Hash(String, Array(Value))? = nil
+      property strict_loading : Symbol? = nil
+    end
+
     # ActiveRecord-equivalent base class.
     #
     # ```
@@ -1132,17 +1144,29 @@ module Saci
 
       @new_record : Bool = true
       @destroyed : Bool = false
-      @errors : Errors? = nil
-      # Extra result columns from raw-SQL `select` (see `read_attribute`).
-      @__saci_extra : Hash(String, Value)? = nil
+      # Errors, extra columns, dirty snapshots and strict loading.
+      @__saci_state : RecordState? = nil
       # Eager-loaded associations (`includes`), keyed by association name.
       @__saci_assoc_cache : AssocCache? = nil
-      # Validation context (`:create`/`:update`), set by `valid?` — drives
-      # `on:` options on validations and callbacks.
-      @__saci_validation_context : Symbol = :create
+
+      private def write_state : RecordState
+        @__saci_state ||= RecordState.new
+      end
+
+      private def dirty_changes : Hash(String, Array(Value))?
+        @__saci_state.try(&.dirty_changes)
+      end
+
+      private def dirty_original : Hash(String, Value)?
+        @__saci_state.try(&.dirty_original)
+      end
+
+      private def previous_changes_map : Hash(String, Array(Value))?
+        @__saci_state.try(&.previous_changes)
+      end
 
       def __saci_validation_context : Symbol
-        @__saci_validation_context
+        @__saci_state.try(&.validation_context) || :create
       end
 
       def initialize
@@ -1207,16 +1231,19 @@ module Saci
       end
 
       def errors : Errors
-        @errors ||= Errors.new
+        state = write_state
+        state.errors ||= Errors.new
       end
 
       # Raw-SQL `select` expressions (`SELECT COUNT(*) AS n`) are readable
       # here (model columns take precedence when names collide).
       def read_attribute(name : String | Symbol) : Value
         key = name.to_s
-        if extra = @__saci_extra
-          if extra.has_key?(key)
-            return extra[key]
+        if state = @__saci_state
+          if extra = state.extra
+            if extra.has_key?(key)
+              return extra[key]
+            end
           end
         end
         __saci_get_attr(key)
@@ -1229,7 +1256,8 @@ module Saci
 
       # Stores one raw-`select` extra column (called by `Query#to_a`).
       def __saci_push_extra(name : String, value : Value) : Nil
-        (@__saci_extra ||= {} of String => Value)[name] = value
+        state = write_state
+        (state.extra ||= {} of String => Value)[name] = value
       end
 
       # Eager-loaded association cache (used by association getters).
@@ -1605,7 +1633,7 @@ module Saci
 
       def valid?(context : Symbol? = nil) : Bool
         errors.clear
-        @__saci_validation_context = context || (new_record? ? :create : :update)
+        write_state.validation_context = context || (new_record? ? :create : :update)
         @__saci_halted = false
         begin
           __saci_before_validation

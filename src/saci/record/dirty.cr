@@ -4,10 +4,10 @@ module Saci
     # (G10). Reopened from `base.cr` so the core class stays readable.
     #
     # Snapshot model:
-    # * `@__saci_dirty_original` holds the values at load/create/save time.
-    # * `@__saci_dirty_changes` holds `{old, new}` for attributes differing
+    # * `RecordState#dirty_original` holds the values at load/create/save time.
+    # * `RecordState#dirty_changes` holds `{old, new}` for attributes differing
     #   from that snapshot.
-    # * `@__saci_previous_changes` holds what the last successful save
+    # * `RecordState#previous_changes` holds what the last successful save
     #   persisted; it survives until the next save and is cleared by
     #   `reload` (Rails semantics).
     #
@@ -17,15 +17,6 @@ module Saci
     #
     # Failed validations/saves leave both maps untouched (no commit).
     class Base
-      # Value at the last load/create/save per column.
-      @__saci_dirty_original : Hash(String, Value)? = nil
-
-      # Current changes: name => [old, new].
-      @__saci_dirty_changes : Hash(String, Array(Value))? = nil
-
-      # Changes committed by the last successful save.
-      @__saci_previous_changes : Hash(String, Array(Value))? = nil
-
       # Whether `updated_at` was explicitly written since the last load/save.
       # Used by G299 to decide whether it may be auto-bumped on update.
       @__saci_assigned_updated_at : Bool = false
@@ -43,7 +34,7 @@ module Saci
       end
 
       def changed? : Bool
-        if changes = @__saci_dirty_changes
+        if changes = dirty_changes
           !changes.empty?
         else
           false
@@ -51,13 +42,13 @@ module Saci
       end
 
       def changed : Array(String)
-        @__saci_dirty_changes.try(&.keys) || [] of String
+        dirty_changes.try(&.keys) || [] of String
       end
 
       # Old value per changed attribute (`{"title" => "old"}`).
       def changed_attributes : Hash(String, Value)
         h = {} of String => Value
-        if changes = @__saci_dirty_changes
+        if changes = dirty_changes
           changes.each { |name, pair| h[name] = pair[0] }
         end
         h
@@ -80,7 +71,7 @@ module Saci
       # `{name => [old, new]}` persisted by the last successful save.
       def previous_changes : Hash(String, Array(Value))
         h = {} of String => Array(Value)
-        if previous = @__saci_previous_changes
+        if previous = previous_changes_map
           previous.each { |name, pair| h[name] = pair.dup }
         end
         h
@@ -91,7 +82,7 @@ module Saci
       end
 
       def saved_changes? : Bool
-        if previous = @__saci_previous_changes
+        if previous = previous_changes_map
           !previous.empty?
         else
           false
@@ -125,11 +116,11 @@ module Saci
       end
 
       def __saci_attribute_changed?(name : String) : Bool
-        @__saci_dirty_changes.try(&.has_key?(name)) || false
+        dirty_changes.try(&.has_key?(name)) || false
       end
 
       def __saci_attribute_change(name : String) : Array(Value)?
-        if changes = @__saci_dirty_changes
+        if changes = dirty_changes
           if pair = changes[name]?
             return pair.dup
           end
@@ -138,19 +129,19 @@ module Saci
       end
 
       def __saci_attribute_was(name : String) : Value
-        if changes = @__saci_dirty_changes
+        if changes = dirty_changes
           if pair = changes[name]?
             return pair[0]
           end
         end
-        if original = @__saci_dirty_original
+        if original = dirty_original
           return original[name] if original.has_key?(name)
         end
         __saci_get_attr(name)
       end
 
       def __saci_attribute_previously_was(name : String) : Value
-        if previous = @__saci_previous_changes
+        if previous = previous_changes_map
           if pair = previous[name]?
             return pair[0]
           end
@@ -159,14 +150,14 @@ module Saci
       end
 
       def __saci_saved_change_to(name : String) : Array(Value)?
-        if previous = @__saci_previous_changes
+        if previous = previous_changes_map
           return previous[name]?.try(&.dup)
         end
         nil
       end
 
       def __saci_saved_change_to?(name : String) : Bool
-        if previous = @__saci_previous_changes
+        if previous = previous_changes_map
           previous.has_key?(name)
         else
           false
@@ -181,7 +172,8 @@ module Saci
       def __saci_track_write(name : String, old_value : Value, new_value : Value) : Nil
         return if @__saci_loading
         @__saci_assigned_updated_at = true if name == "updated_at"
-        original = (@__saci_dirty_original ||= {} of String => Value)
+        state = write_state
+        original = (state.dirty_original ||= {} of String => Value)
         unless original.has_key?(name)
           # Defensive fallback for objects constructed outside the normal
           # initializer path: the pre-write value becomes the snapshot.
@@ -189,16 +181,16 @@ module Saci
         end
         original_value = original[name]
         if __saci_values_equal?(original_value, new_value)
-          @__saci_dirty_changes.try(&.delete(name))
+          state.dirty_changes.try(&.delete(name))
         else
-          changes = (@__saci_dirty_changes ||= {} of String => Array(Value))
+          changes = (state.dirty_changes ||= {} of String => Array(Value))
           changes[name] = [original_value, new_value] of Value
         end
       end
 
       def __saci_changes_snapshot : Hash(String, Array(Value))
         h = {} of String => Array(Value)
-        if changes = @__saci_dirty_changes
+        if changes = dirty_changes
           changes.each { |name, pair| h[name] = pair.dup }
         end
         h
@@ -220,7 +212,7 @@ module Saci
       end
 
       def __saci_changes_reference : Hash(String, Array(Value))?
-        if changes = @__saci_dirty_changes
+        if changes = dirty_changes
           changes.empty? ? nil : changes.dup
         end
       end
@@ -229,9 +221,11 @@ module Saci
       # Called after load, `reload`, and from the constructors (with
       # defaults applied, before mass assignment).
       def __saci_dirty_reset! : Nil
-        @__saci_dirty_original = nil
-        @__saci_dirty_changes = nil
-        @__saci_previous_changes = nil
+        if state = @__saci_state
+          state.dirty_original = nil
+          state.dirty_changes = nil
+          state.previous_changes = nil
+        end
         @__saci_assigned_updated_at = false
         @__saci_previously_new_record = false
         @__saci_loading = false
@@ -252,9 +246,10 @@ module Saci
             prev[name] = [old, new] of Value unless prev.has_key?(name)
           end
         end
-        @__saci_previous_changes = previous
-        @__saci_dirty_original = nil
-        @__saci_dirty_changes = nil
+        state = write_state
+        state.previous_changes = previous
+        state.dirty_original = nil
+        state.dirty_changes = nil
         @__saci_assigned_updated_at = false
         @__saci_previously_new_record = was_new
       end
@@ -262,9 +257,10 @@ module Saci
       # Direct writes (`update_column`, `update_columns`, `touch`) leave
       # the in-memory value and the database in sync.
       def __saci_mark_attribute_clean(name : String) : Nil
-        original = (@__saci_dirty_original ||= {} of String => Value)
+        state = write_state
+        original = (state.dirty_original ||= {} of String => Value)
         original[name] = __saci_get_attr(name)
-        @__saci_dirty_changes.try(&.delete(name))
+        state.dirty_changes.try(&.delete(name))
         @__saci_assigned_updated_at = false if name == "updated_at"
       end
 

@@ -36,8 +36,6 @@ module Saci
     end
 
     class Base
-      @__saci_strict_loading : Symbol? = nil
-
       # Every instance of the model starts in strict loading mode:
       # associations must be preloaded (`includes`) or the read raises
       # `StrictLoadingViolationError`.
@@ -67,14 +65,14 @@ module Saci
 
       # `:all`, `:n_plus_one_only` or nil.
       def strict_loading_mode : Symbol?
-        @__saci_strict_loading || (self.class.strict_loading_by_default? ? :all : nil)
+        @__saci_state.try(&.strict_loading) || (self.class.strict_loading_by_default? ? :all : nil)
       end
 
       # `mode: :n_plus_one_only` lets this record load its associations
       # but makes what it loads strict when that is more than one record.
       def strict_loading!(value : Bool = true, mode : Symbol = :all) : self
         Record.check_strict_loading_mode!(mode)
-        @__saci_strict_loading = value ? mode : nil
+        write_state.strict_loading = value ? mode : nil
         self
       end
 
