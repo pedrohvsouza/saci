@@ -297,11 +297,13 @@ module Saci
       evaluate(context)[0]
     end
 
+    EMPTY_QUOTAS = [] of Quota
+
     # Like `check`, plus the quotas of the rules declared with
     # `headers: true` that counted this request.
     def self.evaluate(context : HTTP::Server::Context) : {Int32?, Array(Quota)}
+      return {nil, EMPTY_QUOTAS} if @@mutex.synchronize { @@rules.empty? }
       quotas = [] of Quota
-      return {nil, quotas} if @@mutex.synchronize { @@rules.empty? }
       return {nil, quotas} if safelisted?(context)
       rules = @@mutex.synchronize { @@rules.dup }
       rules.each do |rule|

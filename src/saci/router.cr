@@ -1301,7 +1301,9 @@ module Saci
 
     private def throttle(context : HTTP::Server::Context) : Int32?
       retry_after, quotas = Throttle.evaluate(context)
-      Throttle.rate_limit_headers(quotas).each { |name, value| context.response.headers[name] = value }
+      unless quotas.empty?
+        Throttle.rate_limit_headers(quotas).each { |name, value| context.response.headers[name] = value }
+      end
       retry_after
     end
 
