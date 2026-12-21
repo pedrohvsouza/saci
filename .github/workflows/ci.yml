@@ -107,18 +107,6 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U saci"
           --health-interval 5s --health-retries 10
-      mysql:
-        image: mysql:8
-        env:
-          MYSQL_USER: saci
-          MYSQL_PASSWORD: saci
-          MYSQL_DATABASE: saci_test
-          MYSQL_ROOT_PASSWORD: saci-root
-        ports:
-          - 3306:3306
-        options: >-
-          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -psaci-root"
-          --health-interval 5s --health-retries 20
     steps:
       - uses: actions/checkout@v4
       - uses: crystal-lang/install-crystal@v1
@@ -126,10 +114,20 @@ jobs:
           crystal: "1.22"
       - name: Install dependencies
         run: shards install
-      - name: MySQL native-password auth (crystal-mysql requirement)
+      # MySQL 8.4+ only loads mysql_native_password (needed by crystal-mysql)
+      # when the server starts with it, which service containers cannot pass.
+      - name: MySQL with native-password auth
         run: |
-          mysql -h 127.0.0.1 -uroot -psaci-root \
-            -e "ALTER USER 'saci'@'%' IDENTIFIED WITH mysql_native_password BY 'saci';"
+          docker run -d --name mysql -p 3306:3306 \
+            -e MYSQL_USER=saci -e MYSQL_PASSWORD=saci -e MYSQL_DATABASE=saci_test \
+            -e MYSQL_ROOT_PASSWORD=saci-root \
+            mysql:8 --mysql-native-password=ON --authentication-policy=mysql_native_password
+          for i in $(seq 1 60); do
+            mysql -h 127.0.0.1 -usaci -psaci -e "SELECT 1" saci_test >/dev/null 2>&1 && exit 0
+            sleep 2
+          done
+          docker logs mysql
+          exit 1
       - name: Live PG + MySQL specs
         run: |
           cc -c live/ossl_shim.c -o live/ossl_shim.o
