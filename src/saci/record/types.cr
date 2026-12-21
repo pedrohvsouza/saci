@@ -116,8 +116,19 @@ module Saci
       end
     end
 
-    @@types = {} of String => TypeBase
-    @@type_logicals = {} of Symbol => TypeBase
+    # Immutable snapshot of the registered custom column types. Writes
+    # copy both maps under `@@types_mutex` and publish a new snapshot;
+    # reads are lock-free and see a consistent pair.
+    class TypeRegistry
+      getter types : Hash(String, TypeBase)
+      getter logicals : Hash(Symbol, TypeBase)
+
+      def initialize(@types : Hash(String, TypeBase), @logicals : Hash(Symbol, TypeBase))
+      end
+    end
+
+    @@type_registry = Atomic(TypeRegistry).new(TypeRegistry.new({} of String => TypeBase, {} of Symbol => TypeBase))
+    @@types_present = Atomic(Bool).new(false)
     @@types_mutex = Mutex.new
 
     # Registers the converter of built-in custom column types (Vector, Geo)
@@ -137,7 +148,13 @@ module Saci
     # Registers a built-in converter (Vector, Geo) that does not use the
     # generic `Type(T)` hierarchy.
     def self.register_builtin_type(name : String, type : TypeBase) : Nil
-      @@types_mutex.synchronize { @@types[name] = type }
+      @@types_mutex.synchronize do
+        current = @@type_registry.get(:relaxed)
+        updated = current.types.dup
+        updated[name] = type
+        @@type_registry.set(TypeRegistry.new(updated, current.logicals), :release)
+        @@types_present.set(true, :release)
+      end
     end
 
     # Registers a converter for the Crystal type *klass*, making
@@ -149,17 +166,31 @@ module Saci
         raise ArgumentError.new("register_type #{klass}: :#{logical} is a built-in column type")
       end
       @@types_mutex.synchronize do
-        @@types[klass.name] = type
-        @@type_logicals[logical] = type if logical
+        current = @@type_registry.get(:relaxed)
+        updated_types = current.types.dup
+        updated_types[klass.name] = type
+        updated_logicals = if logical
+                             loc = current.logicals.dup
+                             loc[logical] = type
+                             loc
+                           else
+                             current.logicals
+                           end
+        @@type_registry.set(TypeRegistry.new(updated_types, updated_logicals), :release)
+        @@types_present.set(true, :release)
       end
     end
 
+    def self.types_registered? : Bool
+      @@types_present.get(:acquire)
+    end
+
     def self.registered_type?(name : String) : TypeBase?
-      @@types_mutex.synchronize { @@types[name]? }
+      @@type_registry.get(:acquire).types[name]?
     end
 
     def self.registered_migration_type?(logical : Symbol) : TypeBase?
-      @@types_mutex.synchronize { @@type_logicals[logical]? }
+      @@type_registry.get(:acquire).logicals[logical]?
     end
 
     # The converter registered for *klass*; raises when none is.

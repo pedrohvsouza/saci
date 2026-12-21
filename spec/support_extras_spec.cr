@@ -199,6 +199,37 @@ describe "Saci::TimeZone" do
     end
   end
 
+  it "caches the resolved default while honoring live env changes" do
+    previous = ENV["SACI_TIME_ZONE"]?
+    begin
+      ENV["SACI_TIME_ZONE"] = "Europe/Madrid"
+      Saci::TimeZone.reset_default!
+      madrid = Saci::TimeZone.default
+      madrid.name.should eq("Europe/Madrid")
+      Saci::TimeZone.default.should be(madrid)
+
+      ENV["SACI_TIME_ZONE"] = "Asia/Tokyo"
+      tokyo = Saci::TimeZone.default
+      tokyo.name.should eq("Asia/Tokyo")
+      tokyo.should_not be(madrid)
+      Saci::TimeZone.default.should be(tokyo)
+
+      ENV.delete("SACI_TIME_ZONE")
+      Saci::TimeZone.reset_default!
+      utc = Saci::TimeZone.default
+      utc.name.should eq("UTC")
+      utc.location.should be(Time::Location::UTC)
+      Saci::TimeZone.default.should be(utc)
+    ensure
+      if previous
+        ENV["SACI_TIME_ZONE"] = previous
+      else
+        ENV.delete("SACI_TIME_ZONE")
+      end
+      Saci::TimeZone.reset_default!
+    end
+  end
+
   it "keeps zone overrides isolated across fibers" do
     done = Channel(String).new(2)
     spawn do

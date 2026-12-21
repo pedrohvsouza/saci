@@ -619,12 +619,10 @@ module Saci
         {% singular = base.ends_with?("s") ? base[0...base.size - 1] : base %}
         {% as_name = locals["as".id] %}
         {% local_name = as_name ? as_name.stringify.gsub(/^:/, "").gsub(/^"/, "").gsub(/"$/, "") : singular %}
-        String.build do |__saci_collection_out|
+        __saci_buffered do |__saci_collection_io|
           ({{locals["collection".id]}}).each do |__saci_item|
             {{local_name.id}} = __saci_item
-            __saci_collection_out << __saci_buffered do |__saci_collection_io|
-              __saci_embed({{views_root + "/" + path.id.stringify + ".ecr"}}, "__saci_collection_io")
-            end
+            __saci_embed({{views_root + "/" + path.id.stringify + ".ecr"}}, "__saci_collection_io")
           end
         end
       {% else %}

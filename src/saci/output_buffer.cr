@@ -9,9 +9,12 @@ module Saci
     # hands the captured text back, which is how `content_for` and
     # `capture` accept ECR blocks.
     class OutputBuffer < IO
-      def initialize
-        @root = IO::Memory.new
-        @sinks = [] of IO::Memory
+      DEFAULT_CAPACITY = 1024
+
+      @sinks : Array(IO::Memory)? = nil
+
+      def initialize(initial_capacity : Int32 = DEFAULT_CAPACITY)
+        @root = IO::Memory.new(initial_capacity)
       end
 
       def read(slice : Bytes) : Int32
@@ -19,18 +22,25 @@ module Saci
       end
 
       def write(slice : Bytes) : Nil
-        (@sinks.last? || @root).write(slice)
+        if sinks = @sinks
+          if sink = sinks.last?
+            sink.write(slice)
+            return
+          end
+        end
+        @root.write(slice)
       end
 
       # Runs the block with every write redirected, and returns what was
       # written in the meantime. Nested captures stack.
       def capture(& : ->) : String
         sink = IO::Memory.new
-        @sinks.push(sink)
+        sinks = (@sinks ||= [] of IO::Memory)
+        sinks.push(sink)
         begin
           yield
         ensure
-          @sinks.pop
+          sinks.pop
         end
         sink.to_s
       end

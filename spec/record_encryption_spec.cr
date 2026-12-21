@@ -146,6 +146,21 @@ describe "Saci::Record encrypts" do
     EncUser.find(user.id.not_nil!).note.should eq("secret note")
   end
 
+  it "does not rewrite untouched encrypted columns on partial update" do
+    user = EncUser.create!(name: "Partial", ssn: "keep-ssn", note: "keep-note", email: "partial@x.io")
+    id = user.id.not_nil!
+    ssn_before = enc_raw(id, "ssn")
+    note_before = enc_raw(id, "note")
+
+    user.name = "Partial 2"
+    user.save!
+
+    enc_raw(id, "ssn").should eq(ssn_before)
+    enc_raw(id, "note").should eq(note_before)
+    EncUser.find(id).name.should eq("Partial 2")
+    EncUser.find(id).ssn.should eq("keep-ssn")
+  end
+
   it "raises on tampered or unencrypted data unless support_unencrypted_data" do
     user = EncUser.create!(ssn: "x")
     id = user.id.not_nil!
