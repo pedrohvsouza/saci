@@ -36,6 +36,7 @@ module Saci
 
   module SecureHeaders
     @@permissions_policy = {} of String => Array(String)
+    @@permissions_snapshot = {} of String => Array(String)
 
     # Global policy, e.g. in a boot initializer:
     #
@@ -48,7 +49,10 @@ module Saci
     #
     # An empty policy (the default) emits no `Permissions-Policy` header.
     def self.permissions_policy(policy : Hash(String, Array(String))) : Nil
-      @@mutex.synchronize { @@permissions_policy = policy.dup }
+      @@mutex.synchronize do
+        @@permissions_policy = policy.dup
+        @@permissions_snapshot = @@permissions_policy
+      end
     end
 
     def self.permissions_policy(**features : Array(String)) : Nil
@@ -74,7 +78,7 @@ module Saci
     # so actions that set the header directly keep the final word.
     def self.apply_permissions_policy(response : HTTP::Server::Response, override : Hash(String, Array(String))? = nil) : Nil
       return if override.nil? && response.headers.has_key?("Permissions-Policy")
-      policy = permissions_policy
+      policy = @@mutex.synchronize { @@permissions_snapshot }
       policy = PermissionsPolicy.merge(policy, override.not_nil!) if override
       if policy.empty?
         response.headers.delete("Permissions-Policy") if override
