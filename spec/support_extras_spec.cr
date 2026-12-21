@@ -108,6 +108,17 @@ class SupportEventsController < Saci::Controller
   end
 end
 
+class SupportCurrentWriteController < Saci::Controller
+  def show
+    Saci::Current.user = "u"
+    Saci::Current.job = "j"
+    Saci::Current.request_id = "id"
+    Saci::Current.locale = "es"
+    Saci::Current.time_zone = "UTC"
+    render text: "ok"
+  end
+end
+
 class SupportSettings
   include Saci::ClassAttributes
   class_attribute theme, String, "light"
@@ -608,6 +619,24 @@ describe "framework instrumentation" do
     io.to_s.should_not contain("stale")
     Saci::Current.request_id?.should be_nil
     Saci::Current.user?.should be_nil
+  end
+
+  it "clears every request-scoped Current attribute after a controller action" do
+    router = Saci::Router.new.draw do |r|
+      r.get "/current", SupportCurrentWriteController, :show
+    end
+    io = IO::Memory.new
+    response = HTTP::Server::Response.new(io)
+    context = HTTP::Server::Context.new(HTTP::Request.new("GET", "/current"), response)
+    router.call(context)
+    response.close
+    io.to_s.should end_with("\r\n\r\nok")
+    Saci::Current.request_set?.should be_false
+    Saci::Current.request_id_set?.should be_false
+    Saci::Current.locale_set?.should be_false
+    Saci::Current.time_zone_set?.should be_false
+    Saci::Current.user_set?.should be_false
+    Saci::Current.job_set?.should be_false
   end
 
   it "publishes process_action events to regex subscribers added after boot" do
