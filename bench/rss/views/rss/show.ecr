@@ -1,0 +1,7 @@
+<% article = @article.not_nil! %>
+<article>
+<h1><%= h(article.title) %></h1>
+<p><%= h(article.body) %></p>
+<p><%= Saci::I18n.t("articles.words", count: (article.score || 0_i64) + 1) %></p>
+<p><%= Saci::I18n.l(Time.utc(2026, 1, 2, 3, 4, 5), format: :short) %></p>
+</article>

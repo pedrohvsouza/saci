@@ -239,6 +239,7 @@ files.each do |file|
   end
 
   parsed = Hash(String, Measurement).new
+  rss_lines = 0
   run_out.to_s.each_line do |line|
     line = line.chomp
     next if line.empty?
@@ -255,15 +256,19 @@ files.each do |file|
       else
         parsed[scenario] = Measurement.new(bytes, ops)
       end
+    elsif parts.size == 3 && parts[1].starts_with?("rss_kb=") && parts[2].starts_with?("heap_kb=")
+      rss_lines += 1
     else
       STDERR.puts "warning: #{file}: ignoring unrecognized output: #{line}"
     end
   end
 
   if parsed.empty?
+    next if rss_lines > 0
     STDERR.puts "error: #{file} printed no benchmark scenarios"
     failed = true
     failed_files << file
+    next
   end
   results[file] = parsed
 end

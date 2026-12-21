@@ -1,0 +1,9 @@
+<!DOCTYPE html>
+<html lang="<%= Saci::I18n.locale %>">
+<head><title><%= h(@page_title || Saci::I18n.t("site.title")) %></title></head>
+<body>
+<header><%= Saci::I18n.t("site.tagline") %></header>
+<main><%= content %></main>
+<footer><%= Saci::I18n.t("site.footer", year: 2026) %></footer>
+</body>
+</html>
