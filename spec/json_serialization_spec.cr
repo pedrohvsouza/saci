@@ -512,7 +512,10 @@ JSON_SPEC_AUDIT_CHANGES_JSON  = %({"title":{"before":"Old","after":"New"},"views
 JSON_SPEC_AUDIT_METADATA_JSON = %({"source":"spec","request_id":"req-1"})
 
 describe "Audit wire compatibility" do
+  previous_primary : DB::Database? = nil
+
   before_all do
+    previous_primary = Saci::Record.configuration_names.includes?("primary") ? Saci::Record.database("primary") : nil
     File.delete(JSON_SPEC_AUDIT_DB) if File.exists?(JSON_SPEC_AUDIT_DB)
     Saci::Record::Base.connection = DB.open("sqlite3://#{JSON_SPEC_AUDIT_DB}")
     Saci::Audit.ensure_schema!
@@ -520,6 +523,7 @@ describe "Audit wire compatibility" do
 
   after_all do
     Saci::Record::Base.connection.as(DB::Database).close
+    previous_primary.try { |db| Saci::Record.assign_primary(db) }
   end
 
   before_each do
