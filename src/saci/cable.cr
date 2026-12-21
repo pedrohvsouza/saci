@@ -785,6 +785,7 @@ module Saci
 
       def initialize(max_connections : Int32 = 0, message_buffer_size : Int32 = Connection::DEFAULT_MESSAGE_BUFFER_SIZE)
         @streams = Hash(String, Array(Subscription)).new { |h, k| h[k] = [] of Subscription }
+        @stream_snapshots = {} of String => Array(Subscription)
         @mutex = Mutex.new
         @max_connections = max_connections
         @message_buffer_size = message_buffer_size < 1 ? 1 : message_buffer_size
@@ -944,7 +945,14 @@ module Saci
       end
 
       private def subscribers_snapshot(stream : String) : Array(Subscription)
-        @mutex.synchronize { @streams[stream]?.try(&.dup) || [] of Subscription }
+        @mutex.synchronize do
+          if cached = @stream_snapshots[stream]?
+            return cached
+          end
+          snapshot = @streams[stream]?.try(&.dup) || [] of Subscription
+          @stream_snapshots[stream] = snapshot
+          snapshot
+        end
       end
 
       private def deliver_to(subs : Array(Subscription), payload, message_json : String?) : Nil
@@ -969,7 +977,9 @@ module Saci
       # the same identifier), so a fan-out to N sockets costs one payload
       # encode plus one frame per distinct identifier.
       private def fan_out_encoded(subs : Array(Subscription), message_json : String, &) : Nil
-        frames = {} of String => String
+        frames : Hash(String, String)? = nil
+        cached_identifier : String? = nil
+        cached_frame : String? = nil
         subs.each do |sub|
           begin
             channel = sub.channel
@@ -977,8 +987,23 @@ module Saci
               payload = yield
               channel.deliver(sub.identifier, payload)
             else
-              frame = frames[sub.identifier] ||= Cable.broadcast_frame(sub.identifier, message_json)
-              channel.deliver_encoded(sub.identifier, message_json, frame)
+              identifier = sub.identifier
+              frame = if cached_identifier == identifier && (cached = cached_frame)
+                        cached
+                      elsif map = frames
+                        map[identifier] ||= Cable.broadcast_frame(identifier, message_json)
+                      elsif cached_identifier.nil?
+                        built = Cable.broadcast_frame(identifier, message_json)
+                        cached_identifier = identifier
+                        cached_frame = built
+                        built
+                      else
+                        map = {} of String => String
+                        map[cached_identifier.not_nil!] = cached_frame.not_nil!
+                        frames = map
+                        map[identifier] ||= Cable.broadcast_frame(identifier, message_json)
+                      end
+              channel.deliver_encoded(identifier, message_json, frame)
             end
           rescue
             remove_subscription(sub.channel.connection, sub, run_hook: false)
@@ -991,6 +1016,7 @@ module Saci
         first = @mutex.synchronize do
           subs = @streams[stream]
           subs << sub
+          @stream_snapshots.delete(stream)
           subs.size == 1
         end
         connection.track(sub)
@@ -1003,6 +1029,7 @@ module Saci
         @mutex.synchronize do
           if found = @streams[stream]?.try { |subs| subs.find { |s| s.channel.same?(channel) } }
             @streams[stream].delete(found)
+            @stream_snapshots.delete(stream)
             sub = found
             last = @streams[stream].empty?
           end
@@ -1039,6 +1066,7 @@ module Saci
                 false
               end
             end
+            @stream_snapshots.delete(name) if subs.size != before
             emptied << name if before > 0 && subs.empty?
           end
         end
@@ -1110,6 +1138,7 @@ module Saci
           if subs = @streams[sub.stream]?
             had = subs.size
             subs.delete(sub)
+            @stream_snapshots.delete(sub.stream)
             had > 0 && subs.empty?
           else
             false
