@@ -61,6 +61,46 @@ def y_hash(pairs : Hash(String, String)) : YAML::Any
   YAML::Any.new(pairs.to_h { |k, v| {YAML::Any.new(k), YAML::Any.new(v)} })
 end
 
+describe Saci::Secrets do
+  it "keeps the signed token format byte-identical and rejects tampering" do
+    old_secret = ENV["SECRET_KEY_BASE"]?
+    secret = "credentials-spec-secret"
+    ENV["SECRET_KEY_BASE"] = secret
+    begin
+      payload = %({"id":"42","pur":"login"})
+      signed = Saci::Secrets.sign(payload)
+      encoded = Base64.urlsafe_encode(payload, false)
+      expected_sig = OpenSSL::HMAC.hexdigest(:sha256, secret, encoded)
+      signed.should eq("#{encoded}--#{expected_sig}")
+      signed.should match(/\A[A-Za-z0-9_-]+--[0-9a-f]{64}\z/)
+      Saci::Secrets.verify_signed(signed).should eq(payload)
+
+      bad_encoded = encoded[0...-1] + (encoded[-1] == 'A' ? 'B' : 'A')
+      Saci::Secrets.verify_signed("#{bad_encoded}--#{expected_sig}").should be_nil
+
+      sig_start = signed.bytesize - 64
+      bad_sig = signed[0, sig_start] + (signed[sig_start] == '0' ? '1' : '0') + signed[sig_start + 1..]
+      Saci::Secrets.verify_signed(bad_sig).should be_nil
+
+      upper_sig = signed[0, sig_start] + signed[sig_start..].upcase
+      Saci::Secrets.verify_signed(upper_sig).should be_nil if upper_sig != signed
+
+      Saci::Secrets.verify_signed("#{signed[0, sig_start - 2]}xx#{signed[sig_start..]}").should be_nil
+      Saci::Secrets.verify_signed(signed[0, signed.bytesize - 1]).should be_nil
+
+      invalid_encoded = "!!!"
+      invalid_sig = OpenSSL::HMAC.hexdigest(:sha256, secret, invalid_encoded)
+      Saci::Secrets.verify_signed("#{invalid_encoded}--#{invalid_sig}").should be_nil
+    ensure
+      if old_secret
+        ENV["SECRET_KEY_BASE"] = old_secret
+      else
+        ENV.delete("SECRET_KEY_BASE")
+      end
+    end
+  end
+end
+
 describe Saci::Credentials do
   it "writes, reads and digs nested values" do
     with_cred_env do
