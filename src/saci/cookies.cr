@@ -295,6 +295,9 @@ module Saci
   # ```
   class CookieJar
     def initialize(@request : HTTP::Request, @response : HTTP::Server::Response)
+      @signed = nil
+      @encrypted = nil
+      @permanent = nil
     end
 
     def [](name : String | Symbol) : String?
@@ -325,16 +328,24 @@ module Saci
     end
 
     def signed(purpose : String = Cookies::DEFAULT_PURPOSE, serializer : Symbol? = nil) : SignedJar
-      SignedJar.new(self, purpose, serializer)
+      if purpose == Cookies::DEFAULT_PURPOSE && serializer.nil?
+        @signed ||= SignedJar.new(self, purpose, serializer)
+      else
+        SignedJar.new(self, purpose, serializer)
+      end
     end
 
     def encrypted(purpose : String = Cookies::DEFAULT_PURPOSE, serializer : Symbol? = nil) : EncryptedJar
-      EncryptedJar.new(self, purpose, serializer)
+      if purpose == Cookies::DEFAULT_PURPOSE && serializer.nil?
+        @encrypted ||= EncryptedJar.new(self, purpose, serializer)
+      else
+        EncryptedJar.new(self, purpose, serializer)
+      end
     end
 
     # Twenty-year cookies (Rails `cookies.permanent`).
     def permanent : PermanentJar
-      PermanentJar.new(self)
+      @permanent ||= PermanentJar.new(self)
     end
 
     private def same_site_value(value : Symbol?) : HTTP::Cookie::SameSite?
