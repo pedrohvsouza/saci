@@ -784,8 +784,8 @@ module Saci
     #
     # Sets validators, replies 304 when the client copy is fresh, and returns
     # false in that case (so the `return unless` idiom skips rendering).
-    # The ETag is weak by default; pass `strong: true` for `"<hash>"`.
-    # `If-None-Match` is compared weakly for GET/HEAD either way.
+    # The ETag is weak by default; pass `strong: true` for a SHA-256
+    # `"<hash>"`. `If-None-Match` is compared weakly for GET/HEAD either way.
     def stale?(etag : String? = nil, last_modified : Time? = nil, strong : Bool = false) : Bool
       validator = etag.try { |tag| strong ? strong_etag(tag) : weak_etag(tag) }
       response.headers["ETag"] = validator if validator
@@ -833,11 +833,11 @@ module Saci
     end
 
     # Formats `fragment` as a strong ETag (`"<hash>"`), dropping `W/` from
-    # an ETag passed in already.
+    # an ETag passed in already. The hash is SHA-256 based.
     def strong_etag(fragment : String) : String
       fragment = fragment[2..] if fragment.starts_with?("W/")
       return fragment if fragment.starts_with?("\"") && fragment.ends_with?("\"")
-      "\"#{Saci.etag_digest(fragment)}\""
+      "\"#{Saci.strong_etag_digest(fragment)}\""
     end
 
     private def cache_fresh?(etag : String?, last_modified : Time?) : Bool

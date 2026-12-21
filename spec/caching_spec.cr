@@ -84,7 +84,8 @@ describe "HTTP caching" do
 
   it "emits strong ETags and still 304s with weak If-None-Match comparison" do
     Saci::TestSession.serve(caching_router) do |app|
-      digest = Saci.etag_digest("abc")
+      digest = Digest::SHA256.hexdigest("abc")
+      weak = Saci.etag_digest("abc")
 
       first = app.get("/strong")
       first.status_code.should eq(200)
@@ -92,6 +93,7 @@ describe "HTTP caching" do
       etag = first.headers["ETag"].not_nil!
       etag.should eq(%("#{digest}"))
       etag.should_not start_with("W/")
+      etag.should_not eq(%("#{weak}"))
 
       app.get("/strong", HTTP::Headers{"If-None-Match" => etag}).status_code.should eq(304)
       app.get("/strong", HTTP::Headers{"If-None-Match" => "W/#{etag}"}).status_code.should eq(304)
@@ -101,7 +103,7 @@ describe "HTTP caching" do
       fresh = app.get("/strong-fresh")
       fresh.status_code.should eq(200)
       fresh_etag = fresh.headers["ETag"].not_nil!
-      fresh_etag.should eq(%("#{Saci.etag_digest("z9")}"))
+      fresh_etag.should eq(%("#{Digest::SHA256.hexdigest("z9")}"))
       fresh_etag.should_not start_with("W/")
       app.get("/strong-fresh", HTTP::Headers{"If-None-Match" => fresh_etag}).status_code.should eq(304)
 
@@ -111,7 +113,7 @@ describe "HTTP caching" do
       record_etag.should_not start_with("W/")
       app.get("/strong-record", HTTP::Headers{"If-None-Match" => record_etag}).status_code.should eq(304)
 
-      app.get("/etag-helpers").body.should eq("\"#{digest}\"|W/\"#{digest}\"")
+      app.get("/etag-helpers").body.should eq(%("#{digest}"|W/"#{weak}"))
     end
   end
 

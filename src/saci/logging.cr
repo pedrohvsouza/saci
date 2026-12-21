@@ -1,4 +1,5 @@
 require "log"
+require "digest/sha256"
 
 module Saci
   # Central logger (`::Log` wrapper) plus request logging support.
@@ -300,16 +301,22 @@ module Saci
     Random.rand(UInt64::MAX).to_s(16, precision: 16)
   end
 
-  # FNV-1a 64-bit hex digest (pure Crystal). Used for ETags: stdlib
-  # `Digest::*` links against OpenSSL symbols (`EVP_MD_size`, …) removed in
-  # OpenSSL ≥ 3.2, so digests are unavailable wherever modern OpenSSL ships.
-  def self.etag_digest(fragment : String) : String
+  # FNV-1a 64-bit hex digest (pure Crystal), the weak ETag digest. With
+  # `strong: true` returns a SHA-256 hex digest; `etag_digest` stays FNV by
+  # default so weak ETags do not change.
+  def self.etag_digest(fragment : String, strong : Bool = false) : String
+    return strong_etag_digest(fragment) if strong
     hash = 0xcbf29ce484222325_u64
     fragment.each_byte do |byte|
       hash ^= byte
       hash &*= 0x100000001b3_u64
     end
     hash.to_s(16).rjust(16, '0')
+  end
+
+  # SHA-256 hex digest used for strong ETags.
+  def self.strong_etag_digest(fragment : String) : String
+    Digest::SHA256.hexdigest(fragment)
   end
 
   # From `APP_ENV`, defaulting to development. Read live (spec-friendly).
