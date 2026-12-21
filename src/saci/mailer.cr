@@ -695,16 +695,22 @@ module Saci
         nil
       end
 
-      def self.mail(to : String | Array(String), subject : String, from : String? = nil, cc : String | Array(String) | Nil = nil, bcc : String | Array(String) | Nil = nil, reply_to : String? = nil, headers : Hash(String, String)? = nil, attachments : Array(Mailer::Attachment)? = nil, &block : FormatCollector -> Nil) : Mail
-        __saci_run_mail do
+      # Builds the mail for the current action. A macro so the action name
+      # comes from the enclosing method at compile time.
+      macro mail(*args, **options, &block)
+        __saci_mail({{@def ? @def.name.stringify : nil}}{% for arg in args %}, {{arg}}{% end %}{% for key, value in options %}, {{key.id}}: {{value}}{% end %}) {% if block %}{{block}}{% end %}
+      end
+
+      def self.__saci_mail(__saci_action : String?, to : String | Array(String), subject : String, from : String? = nil, cc : String | Array(String) | Nil = nil, bcc : String | Array(String) | Nil = nil, reply_to : String? = nil, headers : Hash(String, String)? = nil, attachments : Array(Mailer::Attachment)? = nil, &block : FormatCollector -> Nil) : Mail
+        __saci_run_mail(__saci_action) do
           formats = FormatCollector.new
           block.call(formats)
           build_mail(to, subject, from, cc, bcc, formats.text_body, formats.html_body, reply_to, headers, attachments)
         end
       end
 
-      def self.mail(to : String | Array(String), subject : String, from : String? = nil, cc : String | Array(String) | Nil = nil, bcc : String | Array(String) | Nil = nil, reply_to : String? = nil, headers : Hash(String, String)? = nil, attachments : Array(Mailer::Attachment)? = nil) : Mail
-        __saci_run_mail do
+      def self.__saci_mail(__saci_action : String?, to : String | Array(String), subject : String, from : String? = nil, cc : String | Array(String) | Nil = nil, bcc : String | Array(String) | Nil = nil, reply_to : String? = nil, headers : Hash(String, String)? = nil, attachments : Array(Mailer::Attachment)? = nil) : Mail
+        __saci_run_mail(__saci_action) do
           build_mail(to, subject, from, cc, bcc, "", nil, reply_to, headers, attachments)
         end
       end
@@ -716,15 +722,15 @@ module Saci
 
       # Creates/adopts a fiber-local context, runs before/around/after
       # callbacks, and tears down a context that this mail build owns.
-      private def self.__saci_run_mail(&build : -> Mail) : Mail
+      private def self.__saci_run_mail(action : String?, &build : -> Mail) : Mail
         ctx = Saci::Mailer::Context.current
         created = false
         unless ctx
-          ctx = Saci::Mailer::Context.new(action: __saci_infer_action, mailer: self.name)
+          ctx = Saci::Mailer::Context.new(action: action, mailer: self.name)
           Saci::Mailer::Context.push(ctx)
           created = true
         else
-          ctx.action ||= __saci_infer_action
+          ctx.action ||= action
           ctx.mailer ||= self.name
         end
         begin
@@ -732,22 +738,6 @@ module Saci
         ensure
           Saci::Mailer::Context.pop(ctx) if created || ctx.staged?
         end
-      end
-
-      # Class-method mailers do not have an instance to carry the action name,
-      # so infer it from the immediate non-internal caller. Parameterized
-      # proxies set `ctx.action` explicitly and win.
-      private def self.__saci_infer_action : String?
-        internal = ["mail", "build_mail", "__saci_run_mail", "__saci_run_callbacks",
-                    "__saci_infer_action", "run_callbacks", "with_params", "call", "yield"]
-        caller.each do |frame|
-          if match = frame.match(/ in '([^']+)'/)
-            name = match[1].split(':', 2)[0]
-            next if internal.includes?(name)
-            return name
-          end
-        end
-        nil
       end
 
       private def self.build_mail(to, subject, from, cc, bcc, text, html, reply_to, headers, extra_attachments) : Mail
