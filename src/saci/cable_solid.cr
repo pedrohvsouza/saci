@@ -203,6 +203,7 @@ module Saci
       @last_seen : Int64
       @poll_mutex = Mutex.new
       @poll_count = 0
+      @poller : Fiber? = nil
 
       def initialize(db : DB::Database, adapter : Symbol? = nil,
                      poll_interval : Time::Span = 250.milliseconds,
@@ -229,8 +230,9 @@ module Saci
         @stop = ::Channel(Nil).new(1)
         @wake = ::Channel(Nil).new(1)
         @closed = Atomic(Bool).new(false)
+        @poller_done = ::Channel(Nil).new(1)
         @wake_channel = nil
-        spawn { poll_loop } if start_polling
+        @poller = spawn { poll_loop } if start_polling
         if local_wake
           begin
             @wake_channel = LocalWake.new(@wake_key, wake_port, on_wake: -> { wake })
@@ -336,7 +338,8 @@ module Saci
       end
 
       # Stops the background poller and the wake receiver (idempotent). The
-      # DB handle stays open.
+      # DB handle stays open; once `close` returns the poller no longer uses
+      # it, so the caller may close it.
       def close : Nil
         return if @closed.swap(true)
         @wake_channel.try(&.close)
@@ -345,6 +348,9 @@ module Saci
           # Crystal 1.22, so the channel is never closed.
           @stop.send(nil)
         rescue ::Channel::ClosedError
+        end
+        if (poller = @poller) && !poller.same?(Fiber.current)
+          @poller_done.receive
         end
       end
 
@@ -363,6 +369,8 @@ module Saci
           when timeout(@poll_interval)
           end
         end
+      ensure
+        @poller_done.send(nil)
       end
     end
 

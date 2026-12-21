@@ -31,6 +31,26 @@ class CableWakeProbeChannel < Saci::Cable::Channel
   end
 end
 
+class CableSlowPollServer < Saci::Cable::DbServer
+  @entered = Atomic(Int32).new(0)
+  @finished = Atomic(Int32).new(0)
+
+  def entered : Int32
+    @entered.get
+  end
+
+  def finished : Int32
+    @finished.get
+  end
+
+  def poll : Int32
+    @entered.add(1)
+    sleep 100.milliseconds
+    @finished.add(1)
+    0
+  end
+end
+
 def cable_wake_wait_until(desc : String, timeout : Time::Span = 3.seconds, &) : Nil
   deadline = Time.instant + timeout
   until yield
@@ -223,6 +243,14 @@ describe "Saci::Cable::DbServer same-host wake channel" do
     ensure
       server.close
     end
+  end
+
+  it "waits for an in-flight poll before close returns" do
+    server = CableSlowPollServer.new(CABLE_WAKE_DB, adapter: :sqlite,
+      poll_interval: 1.hour, cleanup_interval: 0, local_wake: false)
+    cable_wake_wait_until("the poller to start polling") { server.entered > 0 }
+    server.close
+    server.finished.should eq(server.entered)
   end
 
   it "stops the wake receiver on close" do
