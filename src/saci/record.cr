@@ -315,31 +315,45 @@ module Saci
     # are never touched. `?` inside single-quoted literals is left alone.
     def self.apply_placeholders(sql : String, adapter : Adapter) : String
       return sql unless adapter == :postgres
-      n = 0
-      in_string = false
-      String.build do |io|
-        chars = sql.chars
+      return sql unless sql.includes?('?')
+      String.build(sql.bytesize + 8) do |io|
+        bytes = sql.to_slice
         i = 0
-        while i < chars.size
-          char = chars[i]
+        n = 0
+        in_string = false
+        while i < bytes.size
+          b = bytes[i]
           if in_string
-            io << char
-            if char == '\''
-              if chars[i + 1]? == '\''
-                io << chars[i + 1]
+            io.write_byte(b)
+            if b == 39_u8
+              if i + 1 < bytes.size && bytes[i + 1] == 39_u8
+                io.write_byte(39_u8)
                 i += 1
               else
                 in_string = false
               end
             end
-          elsif char == '\''
+          elsif b == 39_u8
             in_string = true
-            io << char
-          elsif char == '?'
+            io.write_byte(b)
+          elsif b == 63_u8
             n += 1
-            io << "$" << n
+            io.write_byte('$'.ord.to_u8)
+            digits = uninitialized StaticArray(UInt8, 10)
+            d = 10
+            v = n
+            loop do
+              d -= 1
+              digits[d] = ('0'.ord + (v % 10)).to_u8
+              v //= 10
+              break if v <= 0
+            end
+            while d < 10
+              io.write_byte(digits[d])
+              d += 1
+            end
           else
-            io << char
+            io.write_byte(b)
           end
           i += 1
         end
