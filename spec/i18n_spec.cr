@@ -199,3 +199,139 @@ describe "i18n_json" do
     end
   end
 end
+
+describe "Saci::I18n flattened tables" do
+  it "preserves typed and array leaves for tree and string lookups" do
+    yaml = <<-YAML
+      en:
+        typed:
+          number: 42
+          flag: true
+          ratio: 1.5
+          nothing: ~
+          list: [a, 2, false]
+      YAML
+    with_i18n({"en.yml" => yaml}) do
+      Saci::I18n.t("typed.number").should eq("42")
+      Saci::I18n.t("typed.flag").should eq("true")
+      Saci::I18n.t("typed.ratio").should eq("1.5")
+      Saci::I18n.t("typed.nothing").should eq("")
+      Saci::I18n.raw("typed.list").should eq("[\"a\", 2, false]")
+
+      tree = Saci::I18n.tree("typed")
+      tree["number"].as_i.should eq(42)
+      tree["flag"].as_bool.should be_true
+      tree["ratio"].as_f.should eq(1.5)
+      tree["nothing"].raw.should be_nil
+      list = tree["list"].as_a
+      list[0].as_s.should eq("a")
+      list[1].as_i.should eq(2)
+      list[2].as_bool.should be_false
+
+      list << JSON::Any.new("mutated")
+      Saci::I18n.tree("typed")["list"].as_a.size.should eq(3)
+    end
+  end
+
+  it "keeps the last value when later files change the leaf type" do
+    with_i18n({
+      "a.yml" => "en:\n  thing:\n    value: 42\n    other: [x]\n",
+      "b.yml" => "en:\n  thing:\n    value: \"text\"\n    other: 7\n",
+    }) do
+      Saci::I18n.t("thing.value").should eq("text")
+      Saci::I18n.raw("thing.other").should eq("7")
+      tree = Saci::I18n.tree("thing")
+      tree["value"].as_s.should eq("text")
+      tree["other"].as_i.should eq(7)
+    end
+    with_i18n({
+      "a.yml" => "en:\n  thing:\n    value: \"text\"\n    other: 7\n",
+      "b.yml" => "en:\n  thing:\n    value: 42\n    other: [y]\n",
+    }) do
+      Saci::I18n.t("thing.value").should eq("42")
+      Saci::I18n.raw("thing.other").should eq("[\"y\"]")
+      tree = Saci::I18n.tree("thing")
+      tree["value"].as_i.should eq(42)
+      tree["other"].as_a.map(&.as_s).should eq(["y"])
+    end
+  end
+
+  it "returns a copy of available locales" do
+    with_i18n({"en.yml" => EN_YML, "es.yml" => ES_YML}) do
+      locales = Saci::I18n.available_locales
+      locales.clear
+      Saci::I18n.available_locales.sort.should eq(["en", "es"])
+    end
+  end
+
+  it "stores the locale on the current fiber and clears it" do
+    with_i18n({"en.yml" => EN_YML, "es.yml" => ES_YML}) do
+      Saci::I18n.clear_fiber_locale!
+      Saci::I18n.fiber_locale?.should be_nil
+      Saci::I18n.locale.should eq("en")
+      Saci::I18n.locale = "es"
+      Saci::I18n.fiber_locale?.should eq("es")
+      Saci::I18n.locale.should eq("es")
+      Saci::I18n.clear_fiber_locale!
+      Saci::I18n.fiber_locale?.should be_nil
+      Saci::I18n.locale.should eq("en")
+    end
+  end
+
+  it "keeps previously registered pluralization rules when adding another" do
+    files = {
+      "xx.yml" => "xx:\n  units:\n    few: \"%{count} few\"\n    other: \"%{count} other\"\n",
+      "yy.yml" => "yy:\n  units:\n    many: \"%{count} many\"\n    other: \"%{count} other\"\n",
+    }
+    with_i18n(files) do
+      Saci::I18n.pluralization_rule(:xx) { |count| count == 2 ? "few" : "other" }
+      Saci::I18n.pluralization_rule(:yy) { |count| count == 4 ? "many" : "other" }
+      Saci::I18n.t("units", locale: "xx", count: 2).should eq("2 few")
+      Saci::I18n.t("units", locale: "xx", count: 3).should eq("3 other")
+      Saci::I18n.t("units", locale: "yy", count: 4).should eq("4 many")
+      Saci::I18n.t("units", locale: "yy", count: 5).should eq("5 other")
+    end
+  end
+
+  it "publishes reloaded tables atomically under concurrent lookups" do
+    with_i18n({"en.yml" => EN_YML, "es.yml" => ES_YML}) do
+      results = Channel(String?).new(4)
+      4.times do
+        spawn do
+          failure : String? = nil
+          begin
+            300.times do |i|
+              got = Saci::I18n.t("greeting", name: "Ada")
+              unless got == "Hello, Ada!"
+                failure ||= "got #{got.inspect}"
+                break
+              end
+              Fiber.yield if i % 16 == 0
+            end
+          rescue ex
+            failure ||= "#{ex.class}: #{ex.message}"
+          end
+          results.send(failure)
+        end
+      end
+      reload_result = Channel(String?).new(1)
+      spawn do
+        failure : String? = nil
+        begin
+          20.times do
+            Saci::I18n.reload!
+            Fiber.yield
+          end
+        rescue ex
+          failure = "#{ex.class}: #{ex.message}"
+        end
+        reload_result.send(failure)
+      end
+      failures = [] of String
+      4.times { results.receive.try { |f| failures << f } }
+      reload_result.receive.try { |f| failures << f }
+      failures.should be_empty
+      Saci::I18n.t("hello").should eq("Hello")
+    end
+  end
+end
