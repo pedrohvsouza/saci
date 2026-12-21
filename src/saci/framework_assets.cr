@@ -28,20 +28,31 @@ module Saci
     CACHE_CONTROL = "public, max-age=31536000, immutable"
     PATH_RE       = /\A([a-z_]+)-([0-9a-f]{64})\.js\z/
 
-    # One served file. The digest is the SHA-256 of `body`.
+    # One served file. The digest is the SHA-256 of `body`, computed lazily so
+    # requiring the framework does not initialize OpenSSL at boot.
     class Asset
       getter name : String
       getter body : String
-      getter digest : String
-      getter path : String
-      getter etag : String
+
+      @digest : String? = nil
+      @path : String? = nil
+      @etag : String? = nil
 
       @gz_body : String? = nil
 
       def initialize(@name : String, @body : String)
-        @digest = Digest::SHA256.hexdigest(@body)
-        @path = "#{PREFIX}#{@name}-#{@digest}.js"
-        @etag = %("#{@digest}")
+      end
+
+      def digest : String
+        @digest ||= Digest::SHA256.hexdigest(@body)
+      end
+
+      def path : String
+        @path ||= "#{PREFIX}#{@name}-#{digest}.js"
+      end
+
+      def etag : String
+        @etag ||= %("#{digest}")
       end
 
       # Gzip-compressed body, built once on first use.

@@ -18,26 +18,42 @@ module Saci
     alias Hook = Proc(Symbol, String, Proc(Nil), Nil)
 
     @@hooks = [] of Hook
+    @@hooks_count = Atomic(Int32).new(0)
     @@mutex = Mutex.new
 
     def self.around(hook : Hook) : Hook
-      @@mutex.synchronize { @@hooks << hook }
+      @@mutex.synchronize do
+        @@hooks << hook
+        @@hooks_count.set(@@hooks.size)
+      end
       hook
     end
 
     def self.remove(hook : Hook) : Nil
-      @@mutex.synchronize { @@hooks.delete(hook) }
+      @@mutex.synchronize do
+        before = @@hooks.size
+        @@hooks.delete(hook)
+        @@hooks_count.set(@@hooks.size) if @@hooks.size != before
+      end
     end
 
     def self.clear! : Nil
-      @@mutex.synchronize { @@hooks.clear }
+      @@mutex.synchronize do
+        @@hooks.clear
+        @@hooks_count.set(0)
+      end
     end
 
     def self.hooks? : Bool
       @@mutex.synchronize { !@@hooks.empty? }
     end
 
+    def self.active? : Bool
+      @@hooks_count.get > 0
+    end
+
     def self.run(kind : Symbol, name : String, &work : -> Nil) : Nil
+      return work.call unless active?
       hooks = @@mutex.synchronize { @@hooks.dup }
       if hooks.empty?
         work.call
@@ -47,6 +63,13 @@ module Saci
         -> { hook.call(kind, name, inner); nil }
       end
       chain.call
+    end
+
+    # Controller request variant: builds `"Controller#action"` only when a
+    # hook is registered (the common no-hook path allocates nothing).
+    def self.run_request(controller_name : String, action : Symbol, &work : -> Nil) : Nil
+      return work.call unless active?
+      run(:request, "#{controller_name}##{action}") { work.call }
     end
   end
 

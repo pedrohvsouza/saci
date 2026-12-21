@@ -104,7 +104,18 @@ end
 
 class SupportEventsController < Saci::Controller
   def show
-    render text: "request_id=#{Saci::Current.request_id? || "none"} zone=#{Time.zone.name}"
+    render text: "request_id=#{Saci::Current.request_id? || "none"} zone=#{Time.zone.name} user=#{Saci::Current.user? || "none"}"
+  end
+end
+
+class SupportCurrentWriteController < Saci::Controller
+  def show
+    Saci::Current.user = "u"
+    Saci::Current.job = "j"
+    Saci::Current.request_id = "id"
+    Saci::Current.locale = "es"
+    Saci::Current.time_zone = "UTC"
+    render text: "ok"
   end
 end
 
@@ -606,8 +617,60 @@ describe "framework instrumentation" do
     events.size.should eq(1)
     events.first["controller"].should eq("SupportEventsController")
     events.first["action"].should eq("show")
+    events.first["method"].should eq("GET")
+    events.first["path"].should eq("/events")
     Saci::Current.request_id?.should be_nil
     Time.zone.name.should eq("UTC")
+  end
+
+  it "clears Current attributes left before a request and clears request values after" do
+    Saci::Current.request_id = "stale"
+    Saci::Current.user = "stale"
+    router = Saci::Router.new.draw do |r|
+      r.get "/events", SupportEventsController, :show
+    end
+    io = IO::Memory.new
+    response = HTTP::Server::Response.new(io)
+    context = HTTP::Server::Context.new(HTTP::Request.new("GET", "/events"), response)
+    router.call(context)
+    response.close
+    io.to_s.should contain("user=none")
+    io.to_s.should_not contain("stale")
+    Saci::Current.request_id?.should be_nil
+    Saci::Current.user?.should be_nil
+  end
+
+  it "clears every request-scoped Current attribute after a controller action" do
+    router = Saci::Router.new.draw do |r|
+      r.get "/current", SupportCurrentWriteController, :show
+    end
+    io = IO::Memory.new
+    response = HTTP::Server::Response.new(io)
+    context = HTTP::Server::Context.new(HTTP::Request.new("GET", "/current"), response)
+    router.call(context)
+    response.close
+    io.to_s.should end_with("\r\n\r\nok")
+    Saci::Current.request_set?.should be_false
+    Saci::Current.request_id_set?.should be_false
+    Saci::Current.locale_set?.should be_false
+    Saci::Current.time_zone_set?.should be_false
+    Saci::Current.user_set?.should be_false
+    Saci::Current.job_set?.should be_false
+  end
+
+  it "publishes process_action events to regex subscribers added after boot" do
+    events = [] of Saci::Notifications::Event
+    subscription = Saci::Notifications.subscribe(/process_action\.saci\z/) { |event| events << event }
+    begin
+      router = Saci::Router.new.draw do |r|
+        r.get "/events", SupportEventsController, :show
+      end
+      Saci::TestSession.serve(router) { |app| app.get("/events").status_code.should eq(200) }
+    ensure
+      Saci::Notifications.unsubscribe(subscription)
+    end
+    events.size.should eq(1)
+    events.first["action"].should eq("show")
   end
 
   it "emits enqueue/perform events for jobs" do
