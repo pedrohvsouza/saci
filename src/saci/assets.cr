@@ -1,6 +1,8 @@
+require "compress/gzip"
 require "digest/sha256"
 require "file_utils"
 require "json"
+require "set"
 
 module Saci
   # Minimal asset pipeline (Propshaft/Sprockets equivalent).
@@ -35,8 +37,13 @@ module Saci
   # pass through unchanged. Rooted paths (`/foo`) pass through unchanged
   # too; a missing logical asset gets the `/assets/` prefix.
   module Assets
-    MANIFEST_NAMES = [".manifest.json", "manifest.json"]
-    DEFAULT_PREFIX = "/assets"
+    MANIFEST_NAMES          = [".manifest.json", "manifest.json"]
+    DEFAULT_PREFIX          = "/assets"
+    COMPRESSIBLE_EXTENSIONS = Set{
+      ".js", ".css", ".svg", ".json", ".map",
+      ".txt", ".html", ".xml", ".wasm", ".ico",
+    }
+    PRECOMPRESS_MIN_SIZE = 1024
 
     @@root : String = Dir.current
     @@manifest_path : String? = nil
@@ -236,12 +243,31 @@ module Saci
       end
       clobber(output, source)
       manifest = build_manifest(source, output)
+      manifest.each_value do |digested|
+        precompress(File.join(output, digested))
+      end
       manifest.each_key do |logical|
         dest = File.join(output, logical)
         Dir.mkdir_p(File.dirname(dest))
         File.copy(File.join(source, logical), dest)
+        precompress(dest)
       end
       manifest
+    end
+
+    private def self.precompress(path : String) : Nil
+      ext = File.extname(path).downcase
+      return unless COMPRESSIBLE_EXTENSIONS.includes?(ext)
+      info = File.info?(path)
+      return unless info && info.file? && info.size >= PRECOMPRESS_MIN_SIZE
+      gz_path = "#{path}.gz"
+      Compress::Gzip::Writer.open(gz_path, level: Compress::Gzip::BEST_COMPRESSION) do |gzip|
+        File.open(path, "rb") do |file|
+          IO.copy(file, gzip)
+        end
+      end
+      stamp = File.info(path).modification_time
+      File.utime(stamp, stamp, gz_path)
     end
 
     # `saci assets:clobber`: deletes what `precompile` wrote to *output* —
@@ -262,14 +288,10 @@ module Saci
         separate = File.expand_path(output) != File.expand_path(source)
         entries.each do |logical, hashed|
           digested = File.join(output, hashed.lchop("/").lchop("assets/"))
-          if File.file?(digested)
-            File.delete(digested)
-            removed += 1
-          end
+          removed += delete_with_gz(digested)
           plain = File.join(output, logical)
-          if separate && File.file?(plain) && File.file?(File.join(source, logical))
-            File.delete(plain)
-            removed += 1
+          if separate && File.file?(File.join(source, logical))
+            removed += delete_with_gz(plain)
           end
         end
         File.delete(path)
@@ -278,6 +300,17 @@ module Saci
       prune_empty_dirs(output)
       reset!
       @@mutex.synchronize { @@manifest_path = nil }
+      removed
+    end
+
+    private def self.delete_with_gz(path : String) : Int32
+      removed = 0
+      {path, "#{path}.gz"}.each do |candidate|
+        if File.file?(candidate)
+          File.delete(candidate)
+          removed += 1
+        end
+      end
       removed
     end
 

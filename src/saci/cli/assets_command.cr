@@ -1,4 +1,5 @@
 require "../assets"
+require "./frontend"
 
 module Saci
   module CLI
@@ -17,6 +18,8 @@ module Saci
         asset_path/stylesheet_link_tag use once the manifest exists and which
         is served with `Cache-Control: immutable`, and under its plain name.
         It writes public/assets/.manifest.json and clears earlier output first.
+        Compressible files of at least 1 KB also get a best-compression
+        `.gz` sibling (for the static server to send to gzip clients).
         clobber removes that output again (only files precompile wrote).
 
         When the app has frontend/package.json, precompile first runs its

@@ -1,4 +1,5 @@
 require "spec"
+require "compress/gzip"
 require "file_utils"
 require "../src/saci"
 require "../src/saci/cli/util"
@@ -154,6 +155,78 @@ describe "Saci::Assets.precompile / clobber" do
       File.read(File.join(output, "hand-written.txt")).should eq("keep me")
       Dir.children(output).should eq(["hand-written.txt"])
       Saci::Assets.asset_path("application.css").should eq("/assets/application.css")
+    ensure
+      Saci::Assets.manifest_path = nil
+      FileUtils.rm_rf(root)
+    end
+  end
+
+  it "writes gzip siblings for compressible files of at least 1 KB and removes them on clobber" do
+    root = assets_tmp("precompile-gzip")
+    source = File.join(root, "src", "assets")
+    output = File.join(root, "public", "assets")
+    Dir.mkdir_p(source)
+    big_text = "compress me please\n" * 100
+    compressible = {
+      "app.js"      => big_text,
+      "app.css"     => big_text,
+      "logo.svg"    => big_text,
+      "data.json"   => big_text,
+      "app.js.map"  => big_text,
+      "notes.txt"   => big_text,
+      "page.html"   => big_text,
+      "feed.xml"    => big_text,
+      "mod.wasm"    => big_text,
+      "favicon.ico" => big_text,
+      "small.js"    => "tiny()",
+      "photo.png"   => big_text,
+      "font.woff2"  => big_text,
+    }
+    compressible.each { |name, body| File.write(File.join(source, name), body) }
+    begin
+      manifest = Saci::Assets.precompile(source, output)
+      manifest.each do |logical, digested|
+        [File.join(output, digested), File.join(output, logical)].each do |path|
+          gz = "#{path}.gz"
+          if {"app.js", "app.css", "logo.svg", "data.json", "app.js.map", "notes.txt", "page.html", "feed.xml", "mod.wasm", "favicon.ico"}.includes?(logical)
+            File.file?(gz).should be_true
+            File.info(gz).modification_time.should be >= File.info(path).modification_time
+            Compress::Gzip::Reader.open(File.open(gz)) do |reader|
+              reader.gets_to_end.should eq(compressible[logical])
+            end
+          else
+            File.exists?(gz).should be_false
+          end
+        end
+      end
+
+      removed = Saci::Assets.clobber(output, source)
+      removed.should eq(manifest.size * 2 + 10 * 2 + 1)
+      File.exists?(output).should be_false
+    ensure
+      Saci::Assets.manifest_path = nil
+      FileUtils.rm_rf(root)
+    end
+  end
+
+  it "cleans up stale gzip siblings when a file changes or drops below the threshold" do
+    root = assets_tmp("precompile-stale-gz")
+    source = File.join(root, "src", "assets")
+    output = File.join(root, "public", "assets")
+    Dir.mkdir_p(source)
+    File.write(File.join(source, "app.js"), "first version\n" * 100)
+    begin
+      first = Saci::Assets.precompile(source, output)
+      old_digested = File.join(output, first["app.js"])
+      File.file?("#{old_digested}.gz").should be_true
+      File.file?(File.join(output, "app.js.gz")).should be_true
+
+      File.write(File.join(source, "app.js"), "tiny()")
+      second = Saci::Assets.precompile(source, output)
+      second["app.js"].should_not eq(first["app.js"])
+      File.exists?("#{old_digested}.gz").should be_false
+      File.exists?(File.join(output, "app.js.gz")).should be_false
+      File.file?(File.join(output, second["app.js"])).should be_true
     ensure
       Saci::Assets.manifest_path = nil
       FileUtils.rm_rf(root)
