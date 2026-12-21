@@ -839,13 +839,18 @@ module Saci
       end
 
       def to_a : Array(T)
+        __saci_to_a
+      end
+
+      private def __saci_to_a(limit_override : Int32? = nil) : Array(T)
         if @none_flag
           return [] of T
         end
         if r = @records
           return r.dup
         end
-        if w = @__saci_wiring
+        wiring = limit_override.nil? ? @__saci_wiring : nil
+        if w = wiring
           if (lazy_owner = w.lazy_owner) && (lazy_assoc = w.lazy_assoc)
             Record.notify_lazy_load(lazy_owner, lazy_assoc)
           end
@@ -865,20 +870,20 @@ module Saci
           col_types = merged
         end
         results = [] of T
-        eager_plan = sti_column || @__saci_eager_loads.empty? ? nil : __saci_eager_plan
+        eager_plan = sti_column || @__saci_eager_loads.empty? ? nil : __saci_eager_plan(limit_override)
         eager_rows = nil
         if plan = eager_plan
-          eager_rows = __saci_load_eager(conn, ad, plan, results)
+          eager_rows = __saci_load_eager(conn, ad, plan, results, limit_override)
         else
           if sti_column.nil? && @select_cols.nil?
             columns = @klass.__saci_column_names
-            Record.query_compat(conn, select_sql(ad), query_args) do |rs|
+            Record.query_compat(conn, select_sql(ad, limit_override: limit_override), query_args) do |rs|
               rs.each do
                 results << load_model_row(rs, ad, columns)
               end
             end
           else
-            Record.query_compat(conn, select_sql(ad, col_types.try(&.keys)), query_args) do |rs|
+            Record.query_compat(conn, select_sql(ad, col_types.try(&.keys), limit_override: limit_override), query_args) do |rs|
               layout : Array(LoadColumn)? = nil
               rs.each do
                 row_layout = layout ||= build_load_columns(rs, col_types)
@@ -892,10 +897,10 @@ module Saci
           end
         end
         results.each(&.readonly!) if @readonly_flag
-        lazy_mode = @__saci_wiring.try(&.lazy_owner).try(&.strict_loading_mode)
+        lazy_mode = wiring.try(&.lazy_owner).try(&.strict_loading_mode)
         Record.apply_strict_loading(results, @__saci_strict_loading_flag || lazy_mode)
         Record.notify_records_loaded(@klass, results)
-        if w = @__saci_wiring
+        if w = wiring
           if (owner = w.inverse_owner) && (owner_fk = w.inverse_fk)
             results.each { |r| Record.set_inverse(r, owner, owner_fk) }
           end
@@ -953,7 +958,7 @@ module Saci
       # Targets and owner pk => target pk => record, per eager association.
       private alias EagerRows = Array(Hash(String, Hash(String, Saci::Record::Base)))
 
-      private def __saci_eager_plan : Array(EagerTarget)?
+      private def __saci_eager_plan(limit_override : Int32? = nil) : Array(EagerTarget)?
         return nil if @select_cols || !@group_cols.empty? || @distinct_flag
         return nil unless @klass.__saci_column_names.any? { |(n, _)| n == @klass.__saci_primary_key }
         tables = Set{@klass.table_name}
@@ -971,11 +976,11 @@ module Saci
           has_many ||= meta.kind == :has_many
           plan << EagerTarget.new(name, meta.kind, factory, klass, columns, pk_index)
         end
-        return nil if has_many && (@limit || @offset)
+        return nil if has_many && (limit_override || @limit || @offset)
         plan
       end
 
-      private def __saci_load_eager(conn, ad : Adapter, plan : Array(EagerTarget), results : Array(T)) : EagerRows
+      private def __saci_load_eager(conn, ad : Adapter, plan : Array(EagerTarget), results : Array(T), limit_override : Int32? = nil) : EagerRows
         extra = [] of String
         plan.each_with_index do |target, ti|
           table = Record.quote(target.klass.table_name, ad)
@@ -988,7 +993,7 @@ module Saci
         owners = {} of String => T
         rows = EagerRows.new(plan.size) { {} of String => Hash(String, Saci::Record::Base) }
         shared = Array(Hash(String, Saci::Record::Base)).new(plan.size) { {} of String => Saci::Record::Base }
-        Record.query_compat(conn, select_sql(ad, extra_columns: extra), query_args) do |rs|
+        Record.query_compat(conn, select_sql(ad, extra_columns: extra, limit_override: limit_override), query_args) do |rs|
           rs.each do
             load_eager_row(rs, ad, base_columns, pk_index, plan, owners, rows, shared, results)
           end
@@ -1213,7 +1218,7 @@ module Saci
         end
         return nil if @none_flag
         __saci_notify_lazy_load
-        limit(1).to_a.first?
+        __saci_to_a(1).first?
       end
 
       def first! : T
@@ -1399,7 +1404,7 @@ module Saci
           return r.size > 1
         end
         __saci_notify_lazy_count
-        limit(2).to_a.size > 1
+        __saci_to_a(2).size > 1
       end
 
       def none? : Bool
@@ -1413,7 +1418,7 @@ module Saci
         if r = @records
           return r.size == 1
         end
-        limit(2).to_a.size == 1
+        __saci_to_a(2).size == 1
       end
 
       # `pick(:title)` → first row's value; `pick(:id, :title)` → array of
@@ -1551,7 +1556,7 @@ module Saci
           return !r.empty?
         end
         return false if @none_flag
-        limit(1).to_a.any?
+        __saci_to_a(1).any?
       end
 
       # Scalar aggregates (WHERE + JOINs apply; `ORDER`/`LIMIT` do not).
@@ -2031,8 +2036,8 @@ module Saci
         end
       end
 
-      private def write_limit_sql(io : IO, ad : Adapter) : Nil
-        if l = @limit
+      private def write_limit_sql(io : IO, ad : Adapter, limit_override : Int32? = nil) : Nil
+        if l = limit_override || @limit
           io << " LIMIT " << l
           if o = @offset
             io << " OFFSET " << o
@@ -2134,7 +2139,7 @@ module Saci
         end
       end
 
-      private def select_sql_capacity(ad : Adapter, columns : Array(String)?, extra_columns : Array(String)?) : Int32
+      private def select_sql_capacity(ad : Adapter, columns : Array(String)?, extra_columns : Array(String)?, limit_override : Int32? = nil) : Int32
         cap = 7
         cap += 9 if @distinct_flag
         first = true
@@ -2193,7 +2198,7 @@ module Saci
           cap += 10
           @order.each_with_index { |o, i| cap += o.bytesize + (i > 0 ? 2 : 0) }
         end
-        if l = @limit
+        if l = limit_override || @limit
           cap += 7 + decimal_digits(l)
           if o = @offset
             cap += 8 + decimal_digits(o)
@@ -2208,8 +2213,8 @@ module Saci
 
       # `columns` overrides the model's columns in the default select list
       # (STI loads add the columns subclasses declare).
-      private def select_sql(ad : Adapter, columns : Array(String)? = nil, extra_columns : Array(String)? = nil) : String
-        String.build(select_sql_capacity(ad, columns, extra_columns)) do |io|
+      private def select_sql(ad : Adapter, columns : Array(String)? = nil, extra_columns : Array(String)? = nil, limit_override : Int32? = nil) : String
+        String.build(select_sql_capacity(ad, columns, extra_columns, limit_override)) do |io|
           ann = annotation_sql
           io << ann unless ann.empty?
           io << "SELECT "
@@ -2235,7 +2240,7 @@ module Saci
             io << " ORDER BY "
             write_joined(io, @order, ", ")
           end
-          write_limit_sql(io, ad)
+          write_limit_sql(io, ad, limit_override)
           if clause = @lock_clause
             if emitted = Record.locking_clause(ad, clause)
               io << ' ' << emitted
