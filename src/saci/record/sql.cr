@@ -138,19 +138,23 @@ module Saci
       # `Base.find_by_sql`).
       def __saci_find_by_sql(sql : String, args : Array(Value)) : Array(T)
         ad = adapter
-        col_types = {} of String => String
-        @klass.__saci_column_names.each { |(n, t)| col_types[n] = t }
         sti_column = sti_dispatch_column
+        col_types : Hash(String, String)? = nil
         if sti_column
+          merged = {} of String => String
+          @klass.__saci_column_names.each { |(n, t)| merged[n] = t }
           @klass.sti_names.each do |sti_name|
             next unless entry = Record.sti_class(sti_name)
-            entry.columns.call.each { |(n, t)| col_types[n] ||= t }
+            entry.columns.call.each { |(n, t)| merged[n] ||= t }
           end
+          col_types = merged
         end
         results = [] of T
         Record.query_compat(@klass.connection, sql, args) do |rs|
+          layout : Array(LoadColumn)? = nil
           rs.each do
-            results << (sti_column ? load_sti_row(rs, ad, col_types, sti_column) : load_indexed_row(rs, ad, col_types))
+            row_layout = layout ||= build_load_columns(rs, col_types)
+            results << (sti_column ? load_sti_row(rs, ad, row_layout, sti_column) : load_plan_row(rs, ad, row_layout))
           end
         end
         results

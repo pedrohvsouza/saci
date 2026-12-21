@@ -772,15 +772,17 @@ module Saci
         end
         ad = adapter
         conn = @klass.connection
-        col_types = {} of String => String
-        @klass.__saci_column_names.each { |(n, t)| col_types[n] = t }
         sti_column = @__saci_sti_dispatch ? sti_dispatch_column : nil
+        col_types : Hash(String, String)? = nil
         if sti_column
           # Subclasses may declare columns of their own: read those too.
+          merged = {} of String => String
+          @klass.__saci_column_names.each { |(n, t)| merged[n] = t }
           @klass.sti_names.each do |sti_name|
             next unless entry = Record.sti_class(sti_name)
-            entry.columns.call.each { |(n, t)| col_types[n] ||= t }
+            entry.columns.call.each { |(n, t)| merged[n] ||= t }
           end
+          col_types = merged
         end
         results = [] of T
         eager_plan = sti_column || @__saci_eager_loads.empty? ? nil : __saci_eager_plan
@@ -788,9 +790,11 @@ module Saci
         if plan = eager_plan
           eager_rows = __saci_load_eager(conn, ad, plan, results)
         else
-          Record.query_compat(conn, select_sql(ad, sti_column ? col_types.keys : nil), @params + @having_params) do |rs|
+          Record.query_compat(conn, select_sql(ad, col_types.try(&.keys)), @params + @having_params) do |rs|
+            layout : Array(LoadColumn)? = nil
             rs.each do
-              results << (sti_column ? load_sti_row(rs, ad, col_types, sti_column) : load_indexed_row(rs, ad, col_types))
+              row_layout = layout ||= build_load_columns(rs, col_types)
+              results << (sti_column ? load_sti_row(rs, ad, row_layout, sti_column) : load_plan_row(rs, ad, row_layout))
             end
           end
           unless @__saci_eager_loads.empty? || @select_cols
@@ -962,28 +966,61 @@ module Saci
         Record.notify_preloaded(klass, records, name)
       end
 
+      private struct LoadColumn
+        getter name : String
+        getter type : String?
+        getter extra : Bool
+
+        def initialize(@name : String, @type : String?, @extra : Bool)
+        end
+      end
+
+      # Computed once per result set: per-row metadata (column names and
+      # duplicate tracking) would allocate strings/hashes for every row.
+      private def build_load_columns(rs : DB::ResultSet, col_types : Hash(String, String)?) : Array(LoadColumn)
+        total = rs.column_count
+        plan = Array(LoadColumn).new(total)
+        i = 0
+        while i < total
+          name = rs.column_name(i)
+          t = col_types ? col_types[name]? : @klass.__saci_column_type(name)
+          if t
+            duplicate = false
+            j = 0
+            while j < i
+              prev = plan[j]
+              if prev.type && prev.name == name
+                duplicate = true
+                break
+              end
+              j += 1
+            end
+            plan << (duplicate ? LoadColumn.new(name, nil, false) : LoadColumn.new(name, t, false))
+          else
+            plan << LoadColumn.new(name, nil, true)
+          end
+          i += 1
+        end
+        plan
+      end
+
       # Loads one result row by column name (plain method, not a closure:
       # iterating `column_count` inside a query block ICEs this compiler,
       # so row iteration lives here where `rs` is an ordinary parameter).
       # Unknown columns become extras (`read_attribute`); repeated names
       # keep the first value (later ones are still consumed).
-      private def load_indexed_row(rs : DB::ResultSet, ad : Adapter, col_types : Hash(String, String)) : T
+      private def load_plan_row(rs : DB::ResultSet, ad : Adapter, plan : Array(LoadColumn)) : T
         obj = @klass.new
         obj.__saci_begin_load!
-        seen = {} of String => Bool
         i = 0
-        total = rs.column_count
+        total = plan.size
         while i < total
-          name = rs.column_name(i)
-          if t = col_types[name]?
-            if seen[name]?
-              Record.read_generic(rs)
-            else
-              seen[name] = true
-              obj.__saci_set_attr(name, Record.read_typed(rs, t, ad))
-            end
+          col = plan[i]
+          if t = col.type
+            obj.__saci_set_attr(col.name, Record.read_typed(rs, t, ad))
           else
-            obj.__saci_push_extra(name, Record.read_generic(rs))
+            v = Record.read_generic(rs)
+            obj.__saci_push_extra(col.name, v) if col.extra
           end
           i += 1
         end
@@ -1000,25 +1037,20 @@ module Saci
         @klass.sti_names.size > 1 ? col : nil
       end
 
-      # Like `load_indexed_row`, but instantiates the class named by the
+      # Like `load_plan_row`, but instantiates the class named by the
       # row's inheritance column, so the row has to be read first.
-      private def load_sti_row(rs : DB::ResultSet, ad : Adapter, col_types : Hash(String, String), sti_column : String) : T
+      private def load_sti_row(rs : DB::ResultSet, ad : Adapter, plan : Array(LoadColumn), sti_column : String) : T
         values = [] of Tuple(String, Value)
         extras = [] of Tuple(String, Value)
-        seen = {} of String => Bool
         i = 0
-        total = rs.column_count
+        total = plan.size
         while i < total
-          name = rs.column_name(i)
-          if t = col_types[name]?
-            if seen[name]?
-              Record.read_generic(rs)
-            else
-              seen[name] = true
-              values << {name, Record.read_typed(rs, t, ad)}
-            end
+          col = plan[i]
+          if t = col.type
+            values << {col.name, Record.read_typed(rs, t, ad)}
           else
-            extras << {name, Record.read_generic(rs)}
+            v = Record.read_generic(rs)
+            extras << {col.name, v} if col.extra
           end
           i += 1
         end
