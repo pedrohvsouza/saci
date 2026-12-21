@@ -1,5 +1,6 @@
 require "spec"
 require "../src/saci"
+require "../src/saci/job_dashboard"
 
 class RedisProbeJob < Saci::Job::Base
   queue_as :probes
