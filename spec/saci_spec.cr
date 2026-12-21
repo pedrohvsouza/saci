@@ -701,6 +701,18 @@ describe "router upgrade integration" do
 end
 
 describe "params upgrades" do
+  it "keeps semicolons inside query values and only splits on ampersand" do
+    req = HTTP::Request.new("GET", "/x?d=1,2,3;4,5,6&e=1")
+    params = Saci::Params.build(req, {} of String => String)
+    params["d"].should eq("1,2,3;4,5,6")
+    params["e"].should eq("1")
+
+    req = HTTP::Request.new("GET", "/x?d=1%2C2%3B3+4&e=a%26b")
+    params = Saci::Params.build(req, {} of String => String)
+    params["d"].should eq("1,2;3 4")
+    params["e"].should eq("a&b")
+  end
+
   it "parses nested query hashes and arrays" do
     req = HTTP::Request.new("GET", "/?story[title]=Hi&story[tags][]=a&story[tags][]=b&n=1")
     params = Saci::Params.build(req, {} of String => String)

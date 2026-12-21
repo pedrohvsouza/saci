@@ -12,10 +12,12 @@ module Saci
         getter name : String
         getter service_name : String?
         getter mirror_names : Array(String)
+        getter sanitize : Bool
 
         def initialize(@record : Saci::Record::Base, @name : String,
                        service_name : String | Symbol | Nil = nil,
-                       mirror_names : Array(String) | Array(Symbol) | String | Symbol | Nil = nil)
+                       mirror_names : Array(String) | Array(Symbol) | String | Symbol | Nil = nil,
+                       @sanitize : Bool = false)
           @service_name = service_name.try(&.to_s)
           @mirror_names = case mirror_names
                           when Array(String) then mirror_names
@@ -28,6 +30,10 @@ module Saci
 
         protected def effective_service_name : String
           @service_name || Saci::Storage.service.name
+        end
+
+        def sanitize? : Bool
+          @sanitize
         end
       end
 
@@ -69,7 +75,8 @@ module Saci
             content_type: content_type,
             service_name: effective_service_name,
             mirrors: @mirror_names,
-            public: public
+            public: public,
+            sanitize: @sanitize
           )
           replace_with(blob)
         end
@@ -81,7 +88,8 @@ module Saci
             content_type: file.content_type,
             service_name: effective_service_name,
             mirrors: @mirror_names,
-            public: public
+            public: public,
+            sanitize: @sanitize
           )
           replace_with(blob)
         end
@@ -252,7 +260,8 @@ module Saci
             content_type: content_type,
             service_name: effective_service_name,
             mirrors: @mirror_names,
-            public: public
+            public: public,
+            sanitize: @sanitize
           )
           attach(blob)
         end
@@ -264,7 +273,8 @@ module Saci
             content_type: file.content_type,
             service_name: effective_service_name,
             mirrors: @mirror_names,
-            public: public
+            public: public,
+            sanitize: @sanitize
           )
           attach(blob)
         end
@@ -370,14 +380,17 @@ module Saci
     # ```
     #
     # `service:` selects a registered service; `mirror:` writes the same
-    # key to additional registered services (reads stay on the primary).
-    macro has_one_attached(name, service = nil, mirror = nil)
+    # key to additional registered services (reads stay on the primary);
+    # `sanitize: true` strips image metadata with `Storage::Sanitizer` on
+    # upload.
+    macro has_one_attached(name, service = nil, mirror = nil, sanitize = false)
       def {{name.id}} : Saci::Storage::Attached::One
         Saci::Storage::Attached::One.new(
           self,
           {{name.id.stringify}},
           service_name: {% if service %}{{ service }}{% else %}nil{% end %},
-          mirror_names: {% if mirror %}{% if mirror.is_a?(ArrayLiteral) %}{{ mirror }}{% else %}[{{ mirror }}]{% end %}{% else %}[] of String{% end %}
+          mirror_names: {% if mirror %}{% if mirror.is_a?(ArrayLiteral) %}{{ mirror }}{% else %}[{{ mirror }}]{% end %}{% else %}[] of String{% end %},
+          sanitize: {{ sanitize }}
         )
       end
 
@@ -421,13 +434,14 @@ module Saci
     # message.documents.attach(io, filename: "a.pdf", content_type: "application/pdf")
     # message.documents.attachments # => [Storage::Attachment]
     # ```
-    macro has_many_attached(name, service = nil, mirror = nil)
+    macro has_many_attached(name, service = nil, mirror = nil, sanitize = false)
       def {{name.id}} : Saci::Storage::Attached::Many
         Saci::Storage::Attached::Many.new(
           self,
           {{name.id.stringify}},
           service_name: {% if service %}{{ service }}{% else %}nil{% end %},
-          mirror_names: {% if mirror %}{% if mirror.is_a?(ArrayLiteral) %}{{ mirror }}{% else %}[{{ mirror }}]{% end %}{% else %}[] of String{% end %}
+          mirror_names: {% if mirror %}{% if mirror.is_a?(ArrayLiteral) %}{{ mirror }}{% else %}[{{ mirror }}]{% end %}{% else %}[] of String{% end %},
+          sanitize: {{ sanitize }}
         )
       end
 

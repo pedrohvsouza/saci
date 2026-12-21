@@ -699,18 +699,12 @@ module Saci
 
     private def self.parse_encoded(source : String, & : String, String ->) : Nil
       return if source.empty?
-      if source.includes?('%') || source.includes?('+')
-        URI::Params.parse(source) { |key, value| yield key, value }
-        return
-      end
       bytes = source.to_unsafe
       size = source.bytesize
       i = 0
       while i < size
         part_start = i
-        while i < size
-          byte = bytes[i]
-          break if byte == '&'.ord.to_u8 || byte == ';'.ord.to_u8
+        while i < size && bytes[i] != '&'.ord.to_u8
           i += 1
         end
         part_end = i
@@ -725,14 +719,20 @@ module Saci
             j += 1
           end
           if eq >= 0
-            yield source.byte_slice(part_start, eq - part_start),
-              source.byte_slice(eq + 1, part_end - eq - 1)
+            key = source.byte_slice(part_start, eq - part_start)
+            value = source.byte_slice(eq + 1, part_end - eq - 1)
           else
-            yield source.byte_slice(part_start, part_end - part_start), ""
+            key = source.byte_slice(part_start, part_end - part_start)
+            value = ""
           end
+          yield decode_component(key), decode_component(value)
         end
         i += 1
       end
+    end
+
+    private def self.decode_component(value : String) : String
+      value.includes?('%') || value.includes?('+') ? URI.decode_www_form(value) : value
     end
 
     private def self.assign_nested(root : Hash(String, JSON::Any), key : String, value : String) : Nil

@@ -169,6 +169,86 @@ describe "Saci::Pagination.paginate" do
   end
 end
 
+describe "Saci::Pagination.paginate_sql" do
+  before_all do
+    File.delete(PAGINATION_DB_PATH) if File.exists?(PAGINATION_DB_PATH)
+    Saci::Record::Base.connection = DB.open("sqlite3://#{PAGINATION_DB_PATH}")
+    Saci::Record::Migrator.migrate(
+      Saci::Record::Base.connection.as(DB::Database),
+      [CreatePaginationItems] of Saci::Record::Migration.class
+    )
+  end
+
+  after_all do
+    Saci::Record::Base.connection.as(DB::Database).close
+  end
+
+  before_each do
+    Saci::Record.clean_database!
+  end
+
+  it "paginates a grouped raw SQL query with a wrapped count" do
+    seed_paginate_items(45)
+    sql = "SELECT title, COUNT(*) AS total FROM pagination_items GROUP BY title ORDER BY title"
+    page = Saci::Pagination.paginate_sql(sql, [] of Saci::Record::Value, page: 3, per: 20)
+    page.total_count.should eq(45_i64)
+    page.total_pages.should eq(3)
+    page.current_page.should eq(3)
+    page.per_page.should eq(20)
+    page.records.size.should eq(5)
+    page.next_page.should be_nil
+    page.prev_page.should eq(2)
+    page.records.first["title"].should eq("item-040")
+    page.records.first["total"].should eq(1_i64)
+
+    filtered = Saci::Pagination.paginate_sql(
+      "SELECT title, COUNT(*) AS total FROM pagination_items WHERE published = ? GROUP BY title ORDER BY title;",
+      [true],
+      page: 1, per: 10
+    )
+    filtered.total_count.should eq(45_i64)
+    filtered.records.size.should eq(10)
+  end
+
+  it "reads typed rows with as:" do
+    seed_paginate_items(3)
+    page = Saci::Pagination.paginate_sql(
+      "SELECT title, COUNT(*) AS total FROM pagination_items GROUP BY title ORDER BY title",
+      [] of Saci::Record::Value,
+      as: {title: String, total: Int64},
+      page: 1, per: 2
+    )
+    page.total_count.should eq(3_i64)
+    page.records.size.should eq(2)
+    page.records.first[:title].should eq("item-000")
+    page.records.first[:total].should eq(1_i64)
+  end
+end
+
+describe "Saci::Pagination.page_url" do
+  it "builds page links keeping the other query parameters" do
+    request = HTTP::Request.new("GET", "/items?year=2026&q=x")
+    Saci::Pagination.page_url(request, 2).should eq("/items?year=2026&q=x&page=2")
+    Saci::Pagination.page_url(request, 1).should eq("/items?year=2026&q=x&page=1")
+
+    current = HTTP::Request.new("GET", "/items?year=2026&page=1&q=x%20y&d=1;2")
+    Saci::Pagination.page_url(current, 3).should eq("/items?year=2026&q=x%20y&d=1;2&page=3")
+    Saci::Pagination.page_url(HTTP::Request.new("GET", "/items"), 4).should eq("/items?page=4")
+
+    context = HTTP::Server::Context.new(request, HTTP::Server::Response.new(IO::Memory.new))
+    Saci::Pagination.page_url(context, 5).should eq("/items?year=2026&q=x&page=5")
+  end
+
+  it "keeps query parameters in paginate_nav links" do
+    page = Saci::Pagination::Page(PaginateItem).new([] of PaginateItem, 75_i64, 3_i32, 2_i32, 25_i32, 3, 1)
+    request = HTTP::Request.new("GET", "/items?year=2026&q=x")
+    out = Saci::Pagination.paginate_nav(page, Saci::Pagination.page_url(request, 2))
+    out.should contain("year=2026")
+    out.should contain("q=x")
+    out.should contain("page=3")
+  end
+end
+
 describe "Saci::Pagination.paginate_nav" do
   it "renders nothing for a single page or an empty set" do
     single = Saci::Pagination::Page(PaginateItem).new([] of PaginateItem, 5_i64, 1_i32, 1_i32, 25_i32, nil, nil)

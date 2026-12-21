@@ -277,11 +277,20 @@ module Saci
                                   key : String? = nil,
                                   public : Bool? = nil,
                                   identify : Bool = true,
+                                  sanitize : Bool = false,
                                   metadata : Hash(String, JSON::Any)? = nil) : Blob
         bytes = Storage.read_upload(data)
         safe_name = Storage.sanitize_filename(filename)
         resolved_type = content_type || Storage.content_type_for(safe_name, bytes)
         Storage.validate_upload!(bytes, resolved_type)
+        sanitized_dimensions : Tuple(Int32, Int32)? = nil
+        if sanitize
+          result = Sanitizer.sanitize(bytes)
+          bytes = result.bytes
+          if (w = result.width) && (h = result.height)
+            sanitized_dimensions = {w, h}
+          end
+        end
 
         resolved_service = (service_name || Storage.service.name).to_s
         primary = Storage.service_named(resolved_service)
@@ -308,6 +317,10 @@ module Saci
         if identify
           Analysis.analyze(bytes, resolved_type).each do |name, value|
             merged[name] = JSON::Any.new(value.to_i64)
+          end
+          if dims = sanitized_dimensions
+            merged["width"] = JSON::Any.new(dims[0].to_i64)
+            merged["height"] = JSON::Any.new(dims[1].to_i64)
           end
         end
         unless mirror_list.empty?

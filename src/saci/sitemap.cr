@@ -160,13 +160,94 @@ module Saci
     end
   end
 
+  # Builds a `robots.txt` document with allow/disallow rules and sitemap
+  # references. Normally created through `Router#robots`:
+  #
+  # ```
+  # r.robots "/robots.txt", allow: ["/"], disallow: ["/admin"], sitemap: "/sitemap.xml"
+  # ```
+  class Robots
+    getter user_agents : Array(String)
+    getter allow_rules : Array(String)
+    getter disallow_rules : Array(String)
+    getter sitemaps : Array(String)
+    property crawl_delay : Int32?
+
+    def initialize(*, user_agent : String | Array(String) = "*",
+                   allow : String | Array(String) | Nil = nil,
+                   disallow : String | Array(String) | Nil = nil,
+                   sitemap : String? = nil, sitemaps : Array(String)? = nil,
+                   crawl_delay : Int32? = nil)
+      @user_agents = user_agent.is_a?(Array(String)) ? user_agent.dup : [user_agent]
+      @allow_rules = allow.is_a?(Array(String)) ? allow.dup : (allow ? [allow] : [] of String)
+      @disallow_rules = disallow.is_a?(Array(String)) ? disallow.dup : (disallow ? [disallow] : [] of String)
+      @sitemaps = sitemaps ? sitemaps.dup : [] of String
+      @sitemaps << sitemap if sitemap
+      @crawl_delay = crawl_delay
+    end
+
+    def allow(path : String) : Nil
+      @allow_rules << path unless @allow_rules.includes?(path)
+      nil
+    end
+
+    def disallow(path : String) : Nil
+      @disallow_rules << path unless @disallow_rules.includes?(path)
+      nil
+    end
+
+    def sitemap(url : String) : Nil
+      @sitemaps << url unless @sitemaps.includes?(url)
+      nil
+    end
+
+    # Renders the directives. *sitemap_urls* defaults to the sitemaps added
+    # through `#sitemap` or the initializer.
+    def render(sitemap_urls : Array(String)? = nil) : String
+      urls = sitemap_urls || @sitemaps
+      String.build do |io|
+        @user_agents.each { |agent| io << "User-agent: " << agent << '\n' }
+        if delay = @crawl_delay
+          io << "Crawl-delay: " << delay << '\n'
+        end
+        @allow_rules.each { |path| io << "Allow: " << path << '\n' }
+        @disallow_rules.each { |path| io << "Disallow: " << path << '\n' }
+        urls.each { |url| io << "Sitemap: " << url << '\n' }
+      end
+    end
+
+    def to_s(io : IO) : Nil
+      io << render
+    end
+
+    def to_s : String
+      render
+    end
+  end
+
   class Router
+    @robots_sitemap_path : String? = nil
+    @robots_sitemap_base_url : String? = nil
+
+    # The path of the sitemap declared with `#sitemap`, when any (used as
+    # the default `Sitemap:` line in `#robots`).
+    def robots_sitemap_path : String?
+      @robots_sitemap_path
+    end
+
+    # The base URL passed to `#sitemap`, when any.
+    def robots_sitemap_base_url : String?
+      @robots_sitemap_base_url
+    end
+
     # Serves a sitemap built by the block at *path* (and *path*`.gz`); past
     # one file, *path* is the index and the parts are served next to it.
     # The base URL is `base_url`, `Saci::SEO.base_url`, or the request's
     # scheme and host. `expires_in` caches the built files in memory.
     def sitemap(path : String = "/sitemap.xml", base_url : String? = nil, expires_in : Time::Span? = nil,
                 &block : Sitemap ->) : Nil
+      @robots_sitemap_path = path
+      @robots_sitemap_base_url = base_url
       dir, _, name = path.rpartition('/')
       stem = name.rchop(".xml")
       cache = {files: nil.as(Hash(String, String)?), at: nil.as(Time::Instant?), base: ""}
@@ -206,6 +287,92 @@ module Saci
       get("#{dir}/#{stem}-:sitemap_part.xml", constraints: {"sitemap_part" => /[0-9]+/}) do |ctx, params|
         serve.call(ctx, "#{stem}-#{params["sitemap_part"]}.xml", false)
       end
+    end
+
+    # Serves `/robots.txt` (or *path*) with allow/disallow rules and a
+    # `Sitemap:` line. `sitemap:` defaults to the route declared by
+    # `#sitemap`, falling back to `/sitemap.xml`; relative sitemap paths are
+    # made absolute with `base_url`, the sitemap's base URL,
+    # `Saci::SEO.base_url` or the request's scheme and host.
+    #
+    # ```
+    # r.robots "/robots.txt", allow: ["/"], disallow: ["/admin", "/private"]
+    #
+    # r.robots "/robots.txt" do |robots|
+    #   robots.allow "/"
+    #   robots.disallow "/admin"
+    #   robots.sitemap "/sitemap.xml"
+    # end
+    # ```
+    def robots(path : String = "/robots.txt", *, sitemap : String? = nil, sitemaps : Array(String)? = nil,
+               allow : String | Array(String) | Nil = nil,
+               disallow : String | Array(String) | Nil = nil,
+               user_agent : String | Array(String) = "*",
+               crawl_delay : Int32? = nil,
+               base_url : String? = nil,
+               as name_as : String | Symbol? = "robots") : Nil
+      rules = Robots.new(
+        user_agent: user_agent,
+        allow: normalize_robots_rules(allow),
+        disallow: normalize_robots_rules(disallow),
+        sitemaps: sitemaps,
+        crawl_delay: crawl_delay
+      )
+      rules.sitemap(sitemap) if sitemap
+      register_robots_route(path, rules, base_url, name_as)
+    end
+
+    # Block form of `#robots` for adding rules incrementally.
+    def robots(path : String = "/robots.txt", *, sitemap : String? = nil, sitemaps : Array(String)? = nil,
+               allow : String | Array(String) | Nil = nil,
+               disallow : String | Array(String) | Nil = nil,
+               user_agent : String | Array(String) = "*",
+               crawl_delay : Int32? = nil,
+               base_url : String? = nil,
+               as name_as : String | Symbol? = "robots",
+               &block : Robots ->) : Nil
+      rules = Robots.new(
+        user_agent: user_agent,
+        allow: normalize_robots_rules(allow),
+        disallow: normalize_robots_rules(disallow),
+        sitemaps: sitemaps,
+        crawl_delay: crawl_delay
+      )
+      rules.sitemap(sitemap) if sitemap
+      yield rules
+      register_robots_route(path, rules, base_url, name_as)
+    end
+
+    private def register_robots_route(path : String, rules : Robots, base_url : String?, name_as : String | Symbol?) : Nil
+      router = self
+      get(path, as: name_as) do |ctx, _params|
+        urls = rules.sitemaps
+        if urls.empty?
+          fallback = router.robots_sitemap_path || "/sitemap.xml"
+          sitemap_base = base_url || router.robots_sitemap_base_url
+          urls = [robots_absolute_url(fallback, sitemap_base, ctx.request)]
+        else
+          sitemap_base = base_url || router.robots_sitemap_base_url
+          urls = urls.map { |url| robots_absolute_url(url, sitemap_base, ctx.request) }.uniq
+        end
+        ctx.response.headers["Cache-Control"] ||= "public, max-age=3600"
+        ctx.response.content_type = "text/plain; charset=utf-8"
+        ctx.response.print(rules.render(urls))
+      end
+    end
+
+    private def normalize_robots_rules(value : String | Array(String) | Nil) : Array(String)
+      case value
+      when String        then [value]
+      when Array(String) then value
+      else                    [] of String
+      end
+    end
+
+    private def robots_absolute_url(path : String, base_url : String?, request : HTTP::Request) : String
+      return path if path.matches?(/\A[a-zA-Z][a-zA-Z0-9+\-.]*:\/\//)
+      base = base_url || SEO.base_url || RouteHelpers.full_url("/", request).rchop('/')
+      "#{base.rchop('/')}#{path.starts_with?('/') ? path : "/#{path}"}"
     end
   end
 end
