@@ -560,6 +560,25 @@ describe "Saci::Notifications" do
     names.should eq(["one.saci", "two.saci"])
   end
 
+  it "reports matching subscribers and publishes owned payloads without sharing" do
+    Saci::Notifications.unsubscribe_all
+    Saci::Notifications.subscribed?("work.saci").should be_false
+    Saci::Notifications.subscribe("other.saci") { |_event| }
+    Saci::Notifications.subscribed?("work.saci").should be_false
+    Saci::Notifications.subscribed?("other.saci").should be_true
+
+    events = [] of Saci::Notifications::Event
+    sub = Saci::Notifications.subscribe(/work\.saci\z/) { |event| events << event }
+    Saci::Notifications.subscribed?("work.saci").should be_true
+
+    payload = Saci::Notifications::Payload{"name" => "ada"}
+    Saci::Notifications.publish_owned("work.saci", payload)
+    events.size.should eq(1)
+    events.first["name"].should eq("ada")
+    events.first.payload.same?(payload).should be_true
+    Saci::Notifications.unsubscribe(sub).should be_true
+  end
+
   it "provides Saci.event.notify with context" do
     seen = [] of String
     Saci.event.subscribe("user.created") { |event| seen << "#{event["user"]}:#{event["trace"]?}" }
@@ -632,6 +651,31 @@ describe "framework instrumentation" do
     end
     events.size.should eq(1)
     events.first["sql"].should eq("SELECT 1")
+  end
+
+  it "skips sql.saci payloads with no subscriber and supports subscribing later" do
+    Saci::Notifications.unsubscribe_all
+    db = DB.open("sqlite3::memory:")
+    begin
+      Saci::Record.exec_compat(db, "SELECT 1")
+      Saci::Notifications.subscribed?("sql.saci").should be_false
+
+      events = [] of Saci::Notifications::Event
+      sub = Saci::Notifications.subscribe("sql.saci") { |event| events << event }
+      Saci::Record.query_compat(db, "SELECT 1") { |_rs| }
+      events.size.should eq(1)
+      event = events.first
+      event["sql"].should eq("SELECT 1")
+      event["adapter"].should eq("sqlite")
+      event["binds"].should eq(0)
+
+      Saci::Notifications.unsubscribe(sub)
+      Saci::Record.exec_compat(db, "SELECT 1")
+      events.size.should eq(1)
+    ensure
+      db.close
+      Saci::Notifications.unsubscribe_all
+    end
   end
 end
 

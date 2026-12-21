@@ -99,42 +99,53 @@ module Saci
       snapshot.select { |entry| matches?(entry.subscription.pattern, name) }.map(&.subscription)
     end
 
+    def self.subscribed?(name : String) : Bool
+      @@mutex.synchronize do
+        @@entries.any? { |entry| matches?(entry.subscription.pattern, name) }
+      end
+    end
+
     # Publishes an already-measured event (used by `Saci.event.notify`).
     def self.publish(name : String, payload : Payload = Payload.new, duration : Float64 = 0.0) : Nil
-      publish_payload(name, payload, duration)
+      publish_payload(name, payload, duration, true)
     end
 
     def self.publish(name : String, payload : Hash(String, V), duration : Float64 = 0.0) : Nil forall V
-      publish_payload(name, to_payload(payload), duration)
+      publish_payload(name, to_payload(payload), duration, true)
     end
 
-    private def self.publish_payload(name : String, payload : Payload, duration : Float64) : Nil
+    # For freshly built payloads that are not shared after publication.
+    def self.publish_owned(name : String, payload : Payload, duration : Float64 = 0.0) : Nil
+      publish_payload(name, payload, duration, false)
+    end
+
+    private def self.publish_payload(name : String, payload : Payload, duration : Float64, copy_payload : Bool) : Nil
       entries = @@mutex.synchronize { @@entries.empty? ? nil : @@entries.dup }
       return unless entries
-      event = Event.new(name, payload.dup, duration)
+      event = Event.new(name, copy_payload ? payload.dup : payload, duration)
       entries.each do |entry|
         entry.callback.call(event) if matches?(entry.subscription.pattern, name)
       end
     end
 
     def self.notify(name : String, payload : Payload = Payload.new) : Nil
-      publish_payload(name, payload, 0.0)
+      publish_payload(name, payload, 0.0, true)
     end
 
     def self.notify(name : String, payload : Hash(String, V)) : Nil forall V
-      publish_payload(name, to_payload(payload), 0.0)
+      publish_payload(name, to_payload(payload), 0.0, true)
     end
 
     def self.instrument(name : String, payload : Payload = Payload.new, & : -> T) : T forall T
       started = Time.instant
       begin
         result = yield
-        publish_payload(name, payload, elapsed_ms(started))
+        publish_payload(name, payload, elapsed_ms(started), true)
         result
       rescue ex
         payload["exception"] = ex.class.name
         payload["exception_message"] = ex.message
-        publish_payload(name, payload, elapsed_ms(started))
+        publish_payload(name, payload, elapsed_ms(started), true)
         raise ex
       end
     end
@@ -144,12 +155,12 @@ module Saci
       converted = to_payload(payload)
       begin
         result = yield
-        publish_payload(name, converted, elapsed_ms(started))
+        publish_payload(name, converted, elapsed_ms(started), true)
         result
       rescue ex
         converted["exception"] = ex.class.name
         converted["exception_message"] = ex.message
-        publish_payload(name, converted, elapsed_ms(started))
+        publish_payload(name, converted, elapsed_ms(started), true)
         raise ex
       end
     end
