@@ -314,7 +314,12 @@ module Saci
         end
 
         def self.__saci_table_name : String
-          __saci_sti_child? ? {{@type.superclass}}.table_name : super
+          @@__saci_table_name_cache ||=
+            if __saci_sti_child?
+              {{@type.superclass}}.table_name
+            else
+              Saci::Record::Inflector.tableize({{@type.name.stringify}}.split("::").last)
+            end
         end
 
         {% unless @type.abstract? %}
@@ -760,6 +765,7 @@ module Saci
       end
 
       @@__saci_column_names_cache : Array(Tuple(String, String))? = nil
+      @@__saci_table_name_cache : String? = nil
 
       EMPTY_COLUMN_NAMES = [] of Tuple(String, String)
 
