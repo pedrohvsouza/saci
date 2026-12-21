@@ -80,6 +80,7 @@ module Saci
     @@default_locale : String = "en"
     @@load_path : Array(String) = ["config/locales/*.yml"]
     @@translations = {} of String => YAML::Any
+    @@lookup_cache = {} of Tuple(String, String) => YAML::Any
     @@mutex = Mutex.new
     @@fiber_locales = {} of UInt64 => String
     @@fl_mutex = Mutex.new
@@ -212,7 +213,10 @@ module Saci
           load_file_into(fresh, file)
         end
       end
-      @@mutex.synchronize { @@translations = fresh }
+      @@mutex.synchronize do
+        @@translations = fresh
+        @@lookup_cache.clear
+      end
     end
 
     # Looks up `key` ("a.b.c") with optional pluralization (`count:` picks a
@@ -232,14 +236,11 @@ module Saci
         template = raw.as_s? || raw.to_s
         if values.empty? && count.nil?
           return template unless template.includes?("%{")
-          return interpolate(template, {} of String => String)
         end
-        merged = build_values(values, count)
-        return interpolate(template, merged)
+        return interpolate_values(template, values, count)
       end
-      merged = build_values(values, count)
       return default if default
-      missing_translation(loc, key.to_s, merged)
+      missing_translation(loc, key.to_s, build_values(values, count))
     end
 
     private def self.build_values(values, count : Int | Float | Nil) : Hash(String, String)
@@ -446,10 +447,6 @@ module Saci
       end
     end
 
-    private def self.lookup(full_key : String) : YAML::Any?
-      @@mutex.synchronize { @@translations[full_key]? }
-    end
-
     private def self.lookup_in_chain(locale : String, key : String) : YAML::Any?
       if raw = lookup_with_prefix(locale, key)
         return raw
@@ -484,10 +481,20 @@ module Saci
     end
 
     private def self.lookup_with_prefix(locale : String, key : String) : YAML::Any?
-      full_key = String.build(locale.bytesize + key.bytesize + 1) do |io|
-        io << locale << '.' << key
+      cache_key = {locale, key}
+      @@mutex.synchronize do
+        if raw = @@lookup_cache[cache_key]?
+          return raw
+        end
+        full_key = String.build(locale.bytesize + key.bytesize + 1) do |io|
+          io << locale << '.' << key
+        end
+        if raw = @@translations[full_key]?
+          @@lookup_cache[cache_key] = raw
+          return raw
+        end
+        nil
       end
-      @@mutex.synchronize { @@translations[full_key]? }
     end
 
     private def self.load_file_into(store : Hash(String, YAML::Any), path : String) : Nil
@@ -521,12 +528,69 @@ module Saci
       end
     end
 
-    private def self.interpolate(template : String, values : Hash(String, String)) : String
+    private def self.interpolate_values(template : String, values, count : Int | Float | Nil) : String
       return template unless template.includes?("%{")
-      template.gsub(/\%\{([^}]+)\}/) do |match|
-        key = match[2...-1]
-        values[key]? || raise MissingInterpolation.new("missing interpolation argument #{key.inspect} in #{template.inspect}")
+      bytes = template.to_slice
+      count_string = count.nil? ? nil : count.to_s
+      String.build(template.bytesize) do |io|
+        pos = 0
+        last = 0
+        while start = find_percent_brace(bytes, pos)
+          close = start + 2
+          while close < bytes.size && bytes[close] != 125_u8
+            close += 1
+          end
+          break if close >= bytes.size
+          if close == start + 2
+            pos = start + 2
+            next
+          end
+          io.write(bytes[last, start - last]) if start > last
+          value = interpolation_value(bytes, start + 2, close, values, count_string)
+          unless value
+            key = String.new(bytes[start + 2, close - start - 2])
+            raise MissingInterpolation.new("missing interpolation argument #{key.inspect} in #{template.inspect}")
+          end
+          io << value
+          last = close + 1
+          pos = close + 1
+        end
+        io.write(bytes[last, bytes.size - last]) if last < bytes.size
       end
+    end
+
+    private def self.find_percent_brace(bytes : Bytes, from : Int32) : Int32?
+      index = from
+      limit = bytes.size - 1
+      while index < limit
+        return index if bytes[index] == 37_u8 && bytes[index + 1] == 123_u8
+        index += 1
+      end
+      nil
+    end
+
+    private def self.interpolation_value(bytes : Bytes, start : Int32, finish : Int32, values, count_string : String?) : String?
+      length = finish - start
+      if length == 5 && bytes[start] == 99_u8 && bytes[start + 1] == 111_u8 &&
+         bytes[start + 2] == 117_u8 && bytes[start + 3] == 110_u8 && bytes[start + 4] == 116_u8
+        return count_string if count_string
+      end
+      values.each do |name, raw|
+        name_string = name.to_s
+        next unless name_string.bytesize == length
+        name_bytes = name_string.to_slice
+        matched = true
+        offset = 0
+        while offset < length
+          if bytes[start + offset] != name_bytes[offset]
+            matched = false
+            break
+          end
+          offset += 1
+        end
+        return raw.to_s if matched
+      end
+      nil
     end
   end
 end
