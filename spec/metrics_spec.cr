@@ -7,6 +7,11 @@ class SaciMetricsDemoController < Saci::Controller
   end
 end
 
+class SaciMetricsDiagItem < Saci::Record::Base
+  column id : Int64, primary: true
+  column name : String
+end
+
 def saci_metrics_router : Saci::Router
   Saci::Router.new.draw do |r|
     r.get "/hello", SaciMetricsDemoController, :index
@@ -150,5 +155,102 @@ describe Saci::Metrics do
   it "db_info never raises without a database" do
     info = Saci::Metrics.db_info
     info.is_a?(NamedTuple(pending: Int64?, dead: Int64?, size_bytes: Int64?)).should be_true
+  end
+
+  it "keeps diagnostics disabled by default and returns 404 when mounted" do
+    Saci::Metrics.reset_diagnostics_settings!
+    router = Saci::Router.new.draw do |r|
+      r.get "/diagnostics", Saci::Metrics::DiagnosticsController, :index
+    end
+    Saci::TestSession.serve(router) do |app|
+      app.get("/diagnostics").status_code.should eq(404)
+    end
+  end
+
+  it "reports process, GC, pool and cache diagnostics on loopback when enabled" do
+    Saci::Metrics.diagnostics_enabled = true
+    db_path = File.join(Dir.tempdir, "saci-metrics-diag-#{Process.pid}-#{Random.rand(1_000_000)}.db")
+    Saci::Record.establish_connection("metrics_diag", "sqlite3://#{db_path}")
+    SaciMetricsDiagItem.clear_sql_cache
+    SaciMetricsDiagItem.__saci_sql_cache.store("k", "SELECT 1")
+    begin
+      router = Saci::Router.new.draw do |r|
+        r.get "/diagnostics", Saci::Metrics::DiagnosticsController, :index
+      end
+      Saci::TestSession.serve(router) do |app|
+        response = app.get("/diagnostics")
+        response.status_code.should eq(200)
+        response.headers["Content-Type"].should contain("application/json")
+        body = JSON.parse(response.body)
+
+        process = body["process"]
+        process["pid"].as_i64.should eq(Process.pid.to_i64)
+        if threads = process["threads"].as_i64?
+          threads.should be >= 1
+        end
+        if rss = process["rss_bytes"].as_i64?
+          rss.should be > 0
+          process["rss_kb"].as_i64.not_nil!.should eq(rss // 1024)
+        end
+
+        gc = body["gc"]
+        gc["heap_size"].as_i64.should be >= 0
+        gc["free_bytes"].as_i64.should be >= 0
+        gc["total_bytes"].as_i64.should be >= 0
+        body.as_h.has_key?("fibers").should be_true
+        if fibers = body["fibers"].as_i64?
+          fibers.should be >= 1
+        end
+
+        pools = body["db"]["pools"]
+        pool = pools["metrics_diag"]
+        pool["open_connections"].as_i64.should be >= 1
+        pool["idle_connections"].as_i64.should be >= 0
+        pool["in_flight_connections"].as_i64.should be >= 0
+        pool.as_h.has_key?("max_connections").should be_true
+
+        caches = body["caches"]
+        sql = caches["sql"]
+        sql["models"].as_i64.should be >= 1
+        sql["entries"].as_i64.should be >= 1
+        sql["by_model"]["SaciMetricsDiagItem"].as_i64.should eq(1)
+        manifests = caches["manifests"]
+        if assets = manifests["assets"].as_i64?
+          assets.should be >= 0
+        end
+        manifests.as_h.has_key?("vite").should be_true
+        manifests.as_h.has_key?("importmap_pins").should be_true
+        manifests.as_h.has_key?("stimulus_controllers").should be_true
+        i18n = caches["i18n"]
+        i18n["locales"].as_i64.should be >= 0
+        i18n["translations"].as_i64.should be >= 0
+      end
+    ensure
+      SaciMetricsDiagItem.clear_sql_cache
+      Saci::Record.remove_connection("metrics_diag")
+      File.delete(db_path) if File.exists?(db_path)
+      File.delete("#{db_path}-wal") if File.exists?("#{db_path}-wal")
+      File.delete("#{db_path}-shm") if File.exists?("#{db_path}-shm")
+    end
+  end
+
+  it "requires the configured token and fails closed without local-only or token" do
+    Saci::Metrics.diagnostics_enabled = true
+    Saci::Metrics.diagnostics_token = "diag-secret"
+    router = Saci::Router.new.draw do |r|
+      r.get "/diagnostics", Saci::Metrics::DiagnosticsController, :index
+    end
+    Saci::TestSession.serve(router) do |app|
+      app.get("/diagnostics").status_code.should eq(403)
+      app.get("/diagnostics", HTTP::Headers{"X-Saci-Diagnostics-Token" => "wrong"}).status_code.should eq(403)
+      app.get("/diagnostics", HTTP::Headers{"X-Saci-Diagnostics-Token" => "diag-secret"}).status_code.should eq(200)
+      app.get("/diagnostics?token=diag-secret").status_code.should eq(200)
+    end
+
+    Saci::Metrics.diagnostics_token = nil
+    Saci::Metrics.diagnostics_local_only = false
+    Saci::TestSession.serve(router) do |app|
+      app.get("/diagnostics").status_code.should eq(403)
+    end
   end
 end

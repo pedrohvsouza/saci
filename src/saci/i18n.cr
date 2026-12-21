@@ -111,6 +111,11 @@ module Saci
       end
     end
 
+    # Number of flattened translation entries currently loaded (diagnostics).
+    def self.translation_count : Int32
+      @@mutex.synchronize { @@translations.size }
+    end
+
     def self.locale : String
       @@fl_mutex.synchronize { @@fiber_locales[Fiber.current.object_id]? } || @@default_locale
     end

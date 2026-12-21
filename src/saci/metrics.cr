@@ -1,3 +1,5 @@
+require "crypto/subtle"
+
 module Saci
   # In-process operational metrics + mountable endpoint (no dependencies).
   #
@@ -78,6 +80,7 @@ module Saci
         @@cache_hits = 0_i64
         @@cache_misses = 0_i64
       end
+      reset_diagnostics_settings!
     end
 
     # Records one request (`route` is `"Controller#action"`). No-op (one
@@ -319,6 +322,258 @@ module Saci
       (accept || "").includes?("text/plain")
     end
 
+    alias PoolStats = NamedTuple(
+      open_connections: Int32,
+      idle_connections: Int32,
+      in_flight_connections: Int32,
+      max_connections: Int32,
+    )
+
+    @@diagnostics_enabled : Bool? = nil
+    @@diagnostics_token : String? = nil
+    @@diagnostics_local_only : Bool = true
+    @@diagnostics_mutex = Mutex.new
+
+    # Production diagnostics are opt-in and disabled by default.
+    def self.diagnostics_enabled? : Bool
+      @@diagnostics_mutex.synchronize do
+        case value = @@diagnostics_enabled
+        when Nil then ENV["SACI_DIAGNOSTICS"]? == "1"
+        else          value
+        end
+      end
+    end
+
+    def self.diagnostics_enabled=(value : Bool) : Bool
+      @@diagnostics_mutex.synchronize { @@diagnostics_enabled = value }
+      value
+    end
+
+    def self.diagnostics_token : String?
+      @@diagnostics_mutex.synchronize do
+        raw = @@diagnostics_token
+        raw = ENV["SACI_DIAGNOSTICS_TOKEN"]? if raw.nil?
+        raw = raw.try(&.strip)
+        raw.nil? || raw.empty? ? nil : raw
+      end
+    end
+
+    def self.diagnostics_token=(value : String?) : Nil
+      @@diagnostics_mutex.synchronize { @@diagnostics_token = value }
+    end
+
+    def self.diagnostics_local_only : Bool
+      @@diagnostics_mutex.synchronize { @@diagnostics_local_only }
+    end
+
+    def self.diagnostics_local_only=(value : Bool) : Nil
+      @@diagnostics_mutex.synchronize { @@diagnostics_local_only = value }
+    end
+
+    def self.reset_diagnostics_settings! : Nil
+      @@diagnostics_mutex.synchronize do
+        @@diagnostics_enabled = nil
+        @@diagnostics_token = nil
+        @@diagnostics_local_only = true
+      end
+    end
+
+    def self.loopback_address?(address : Socket::Address?) : Bool
+      case address
+      when Socket::IPAddress
+        ip = address.address
+        ip == "::1" || ip == "0:0:0:0:0:0:0:1" || ip.starts_with?("127.")
+      else
+        false
+      end
+    end
+
+    # A configured token is required when present; otherwise only loopback
+    # requests are accepted while `diagnostics_local_only` is true.
+    def self.diagnostics_authorized?(context : HTTP::Server::Context) : Bool
+      if token = diagnostics_token
+        supplied = context.request.headers["X-Saci-Diagnostics-Token"]?
+        unless supplied && !supplied.empty?
+          supplied = context.request.query_params["token"]?
+        end
+        return false unless supplied && supplied.bytesize == token.bytesize
+        return ::Crypto::Subtle.constant_time_compare(supplied, token)
+      end
+      return false unless diagnostics_local_only
+      loopback_address?(context.remote_address)
+    end
+
+    private def self.process_status : Hash(String, Int64)
+      result = {} of String => Int64
+      begin
+        File.each_line("/proc/self/status") do |line|
+          key, rest = line.split(':', 2)
+          next unless rest
+          next unless key == "VmRSS" || key == "VmHWM" || key == "Threads"
+          if value = rest.strip.split.first?.try(&.to_i64?)
+            result[key] = value
+          end
+        end
+      rescue
+      end
+      result
+    end
+
+    private def self.fiber_count : Int32?
+      {% if flag?(:preview_mt) || flag?(:execution_context) %}
+        nil
+      {% else %}
+        begin
+          count = 0
+          Fiber.each { |_| count += 1 }
+          count
+        rescue
+          nil
+        end
+      {% end %}
+    end
+
+    private def self.db_pool_stats : Hash(String, PoolStats)
+      result = {} of String => PoolStats
+      names = begin
+        Saci::Record.configuration_names
+      rescue
+        [] of String
+      end
+      names << "primary" unless names.includes?("primary")
+      names.uniq.sort.each do |name|
+        begin
+          db = Saci::Record.connection_for(name)
+          next unless db.is_a?(DB::Database)
+          stats = db.pool.stats
+          result[name] = {
+            open_connections:      stats.open_connections,
+            idle_connections:      stats.idle_connections,
+            in_flight_connections: stats.in_flight_connections,
+            max_connections:       stats.max_connections,
+          }
+        rescue
+        end
+      end
+      result
+    end
+
+    private def self.sql_cache_sizes : Hash(String, Int32)
+      sizes = {} of String => Int32
+      Saci::Record.models.each do |model|
+        size = begin
+          model.__saci_sql_cache.size
+        rescue
+          0
+        end
+        sizes[model.name] = size
+      end
+      sizes.to_a.sort { |a, b| b[1] <=> a[1] }.to_h
+    end
+
+    private def self.safe_size(& : -> Int32) : Int32?
+      yield
+    rescue
+      nil
+    end
+
+    private def self.i18n_translation_count : Int32?
+      Saci::I18n.translation_count
+    rescue
+      nil
+    end
+
+    # Snapshot JSON for the opt-in diagnostics endpoint: process RSS/threads,
+    # GC heap stats, fiber count (single-thread builds), DB pool stats and the
+    # largest in-process caches Saci owns.
+    def self.diagnostics_json : String
+      process = process_status
+      gc = GC.stats
+      sql_caches = sql_cache_sizes
+      JSON.build do |json|
+        json.object do
+          json.field "enabled", diagnostics_enabled?
+          json.field "process" do
+            json.object do
+              json.field "pid", Process.pid
+              if rss_kb = process["VmRSS"]?
+                json.field "rss_kb", rss_kb
+                json.field "rss_bytes", rss_kb * 1024
+              else
+                json.field "rss_kb", nil
+                json.field "rss_bytes", nil
+              end
+              if hwm_kb = process["VmHWM"]?
+                json.field "vm_hwm_kb", hwm_kb
+                json.field "vm_hwm_bytes", hwm_kb * 1024
+              else
+                json.field "vm_hwm_kb", nil
+                json.field "vm_hwm_bytes", nil
+              end
+              json.field "threads", process["Threads"]?
+            end
+          end
+          json.field "gc" do
+            json.object do
+              json.field "heap_size", gc.heap_size
+              json.field "free_bytes", gc.free_bytes
+              json.field "unmapped_bytes", gc.unmapped_bytes
+              json.field "bytes_since_gc", gc.bytes_since_gc
+              json.field "total_bytes", gc.total_bytes
+            end
+          end
+          json.field "fibers", fiber_count
+          json.field "db" do
+            json.object do
+              json.field "pools" do
+                json.object do
+                  db_pool_stats.each do |name, stats|
+                    json.field name do
+                      json.object do
+                        json.field "open_connections", stats[:open_connections]
+                        json.field "idle_connections", stats[:idle_connections]
+                        json.field "in_flight_connections", stats[:in_flight_connections]
+                        json.field "max_connections", stats[:max_connections]
+                      end
+                    end
+                  end
+                end
+              end
+            end
+          end
+          json.field "caches" do
+            json.object do
+              json.field "sql" do
+                json.object do
+                  json.field "models", sql_caches.size
+                  json.field "entries", sql_caches.values.sum(0_i64)
+                  json.field "by_model" do
+                    json.object do
+                      sql_caches.each { |name, size| json.field name, size }
+                    end
+                  end
+                end
+              end
+              json.field "manifests" do
+                json.object do
+                  json.field "assets", safe_size { Saci::Assets.manifest.size }
+                  json.field "vite", safe_size { Saci::Vite.manifest.size }
+                  json.field "importmap_pins", safe_size { Saci::Importmap.default.pins.size }
+                  json.field "stimulus_controllers", safe_size { Saci::Stimulus.default.stimulus_controllers.size }
+                end
+              end
+              json.field "i18n" do
+                json.object do
+                  json.field "locales", Saci::I18n.available_locales.size
+                  json.field "translations", i18n_translation_count
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+
     # Mountable endpoint (no auth built-in — put it behind an admin gate):
     # `r.get "/metrics", Saci::Metrics::Controller, :index`.
     class Controller < Saci::Controller
@@ -328,6 +583,25 @@ module Saci
         else
           render text: Saci::Metrics.snapshot_json, content_type: "application/json; charset=utf-8"
         end
+      end
+    end
+
+    # Opt-in diagnostics endpoint (`diagnostics_enabled = true` or
+    # `SACI_DIAGNOSTICS=1`). Mount with:
+    # `r.get "/diagnostics", Saci::Metrics::DiagnosticsController, :index`.
+    # Disabled by default (404); otherwise token-protected when a token is
+    # configured, or loopback-only by default.
+    class DiagnosticsController < Saci::Controller
+      def index
+        unless Saci::Metrics.diagnostics_enabled?
+          render text: "Not Found", status: :not_found, content_type: "text/plain; charset=utf-8"
+          return
+        end
+        unless Saci::Metrics.diagnostics_authorized?(context)
+          render text: "Forbidden", status: :forbidden, content_type: "text/plain; charset=utf-8"
+          return
+        end
+        render text: Saci::Metrics.diagnostics_json, content_type: "application/json; charset=utf-8"
       end
     end
   end

@@ -2145,6 +2145,36 @@ slow-query logger subscribes to them. Metrics are kept in process
 (requests, routes, jobs, cache, database gauges) and have no built-in
 auth, so mount them behind your own gate.
 
+### Production diagnostics
+
+The opt-in diagnostics endpoint reports process RSS/threads from
+`/proc/self/status`, `GC.stats` (heap size, free bytes, total bytes,
+unmapped bytes, bytes since GC), the fiber count (single-threaded builds),
+DB pool stats per registered database, and the largest in-process caches
+Saci owns: per-model SQL text cache sizes, asset/Vite/importmap/Stimulus
+manifest sizes and the I18n table size. It is disabled by default and
+costs nothing unless you mount the route:
+
+```crystal
+# config/initializers/diagnostics.cr
+Saci::Metrics.diagnostics_enabled = true
+# Optional: require a token instead of trusting loopback only.
+Saci::Metrics.diagnostics_token = ENV["SACI_DIAGNOSTICS_TOKEN"]?
+
+# routes
+r.get "/diagnostics", Saci::Metrics::DiagnosticsController, :index
+```
+
+`SACI_DIAGNOSTICS=1` enables it without an initializer and
+`SACI_DIAGNOSTICS_TOKEN` sets the token. While disabled it answers `404`.
+With a token configured, requests must send it in
+`X-Saci-Diagnostics-Token` or `?token=` (timing-safe comparison). Without a
+token only loopback clients (`127.0.0.0/8`, `::1`) are allowed; setting
+`diagnostics_local_only = false` without a token denies every request.
+The JSON response has `process` (`pid`, `rss_bytes`, `rss_kb`,
+`vm_hwm_kb`, `vm_hwm_bytes`, `threads`), `gc`, `fibers`, `db.pools` and
+`caches` (`sql`, `manifests`, `i18n`).
+
 ## Multithreading
 
 ```sh
