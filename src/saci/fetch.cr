@@ -210,6 +210,7 @@ module Saci
       {% end %}
 
       CHUNK          = 64 * 1024
+      STREAM_CHUNK   = 8 * 1024
       REDIRECTS      = {301, 302, 303, 307, 308}
       ERROR_BODY_MAX = 64 * 1024
       FORM_TYPE      = "application/x-www-form-urlencoded"
@@ -543,9 +544,9 @@ module Saci
         expected = response.headers["Content-Length"]?.try(&.to_i64?)
         received = 0_i64
         if body = response.body_io?
-          buffer = Bytes.new(CHUNK)
-          while (count = body.read(buffer)) > 0
-            chunk = buffer[0, count]
+          buffer = uninitialized UInt8[STREAM_CHUNK]
+          while (count = body.read(buffer.to_slice)) > 0
+            chunk = buffer.to_slice[0, count]
             received += count
             total += count
             if (max = @max_bytes) && total > max
@@ -612,9 +613,9 @@ module Saci
       end
 
       private def copy_digest(io : IO, digest : Digest::SHA256) : Nil
-        buffer = Bytes.new(CHUNK)
-        while (count = io.read(buffer)) > 0
-          digest.update(buffer[0, count])
+        buffer = uninitialized UInt8[STREAM_CHUNK]
+        while (count = io.read(buffer.to_slice)) > 0
+          digest.update(buffer.to_slice[0, count])
         end
       end
 
@@ -742,9 +743,9 @@ module Saci
       private def copy_stream(source : IO, sink : IO, digest : Digest::SHA256, url : String,
                               offset : Int64) : Int64
         total = offset
-        buffer = Bytes.new(CHUNK)
-        while (count = source.read(buffer)) > 0
-          chunk = buffer[0, count]
+        buffer = uninitialized UInt8[STREAM_CHUNK]
+        while (count = source.read(buffer.to_slice)) > 0
+          chunk = buffer.to_slice[0, count]
           total += count
           if (max = @max_bytes) && total > max
             raise TooLarge.new("GET #{url}: body is larger than #{max} bytes")
