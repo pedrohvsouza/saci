@@ -1,3 +1,28 @@
+class Fiber
+  @__saci_no_touching : Int32 = 0
+  @__saci_unscoped_models : Array(String)? = nil
+
+  @[AlwaysInline]
+  def __saci_no_touching : Int32
+    @__saci_no_touching
+  end
+
+  @[AlwaysInline]
+  def __saci_no_touching=(count : Int32) : Int32
+    @__saci_no_touching = count
+  end
+
+  @[AlwaysInline]
+  def __saci_unscoped_models : Array(String)?
+    @__saci_unscoped_models
+  end
+
+  @[AlwaysInline]
+  def __saci_unscoped_models=(models : Array(String)?) : Array(String)?
+    @__saci_unscoped_models = models
+  end
+end
+
 module Saci
   module Record
     # Raised by `lock!` / `with_lock` when no transaction is open (Rails:
@@ -50,56 +75,43 @@ module Saci
 
     # Fiber-local `no_touching` nesting depth (G238). `touch` and
     # `belongs_to touch:` writes are suppressed while this is non-zero.
-    @@no_touching = {} of UInt64 => Int32
-    @@no_touching_mutex = Mutex.new
-
     def self.no_touching? : Bool
-      @@no_touching_mutex.synchronize { (@@no_touching[Fiber.current.object_id]? || 0) > 0 }
+      Fiber.current.__saci_no_touching > 0
     end
 
     # `Saci::Record.no_touching { ... }` — suppresses `updated_at` bumps
     # caused by `touch`/`belongs_to touch:` inside the block. Normal saves
     # still maintain their own timestamps (Rails semantics). Nestable.
     def self.no_touching(&block : -> T) : T forall T
-      key = Fiber.current.object_id
-      @@no_touching_mutex.synchronize { @@no_touching[key] = (@@no_touching[key]? || 0) + 1 }
+      fiber = Fiber.current
+      fiber.__saci_no_touching = fiber.__saci_no_touching + 1
       begin
         yield
       ensure
-        @@no_touching_mutex.synchronize do
-          count = (@@no_touching[key]? || 1) - 1
-          if count <= 0
-            @@no_touching.delete(key)
-          else
-            @@no_touching[key] = count
-          end
-        end
+        count = fiber.__saci_no_touching - 1
+        fiber.__saci_no_touching = count > 0 ? count : 0
       end
     end
 
     # Fiber-local stack of model names whose `default_scope` is off
     # (`Model.unscoped { ... }`).
-    @@unscoped_models = {} of UInt64 => Array(String)
-    @@unscoped_mutex = Mutex.new
-
     def self.default_scope_skipped?(model : String) : Bool
-      @@unscoped_mutex.synchronize do
-        @@unscoped_models[Fiber.current.object_id]?.try(&.includes?(model)) || false
-      end
+      Fiber.current.__saci_unscoped_models.try(&.includes?(model)) || false
     end
 
     def self.without_default_scope(model : String, &block : -> T) : T forall T
-      key = Fiber.current.object_id
-      @@unscoped_mutex.synchronize { (@@unscoped_models[key] ||= [] of String) << model }
+      fiber = Fiber.current
+      stack = fiber.__saci_unscoped_models
+      unless stack
+        stack = [] of String
+        fiber.__saci_unscoped_models = stack
+      end
+      stack << model
       begin
         yield
       ensure
-        @@unscoped_mutex.synchronize do
-          if stack = @@unscoped_models[key]?
-            stack.pop?
-            @@unscoped_models.delete(key) if stack.empty?
-          end
-        end
+        stack.pop?
+        fiber.__saci_unscoped_models = nil if stack.empty?
       end
     end
 

@@ -79,13 +79,6 @@ module Saci
       end
     end
 
-    @@contexts : Hash(UInt64, Context)? = nil
-    @@context_mutex = Mutex.new
-
-    private def self.contexts_map : Hash(UInt64, Context)
-      @@contexts ||= {} of UInt64 => Context
-    end
-
     # One immutable audit row. `changes` is a field => {before, after} map,
     # matching the shape used by the `audited` Ruby gem.
     class Entry
@@ -241,8 +234,13 @@ module Saci
     end
 
     def self.context : Context
-      key = Fiber.current.object_id
-      @@context_mutex.synchronize { contexts_map[key] ||= Context.new }
+      fiber = Fiber.current
+      ctx = fiber.__saci_audit_context
+      unless ctx
+        ctx = Context.new
+        fiber.__saci_audit_context = ctx
+      end
+      ctx
     end
 
     def self.current_user : Saci::Record::Base?
@@ -322,8 +320,7 @@ module Saci
     end
 
     def self.clear_context! : Nil
-      key = Fiber.current.object_id
-      @@context_mutex.synchronize { @@contexts.try(&.delete(key)) }
+      Fiber.current.__saci_audit_context = nil
     end
 
     def self.id_of(record : Saci::Record::Base?) : Int64?
@@ -776,4 +773,18 @@ end
 
 class Saci::Record::Base
   include Saci::Auditable
+end
+
+class Fiber
+  @__saci_audit_context : Saci::Audit::Context? = nil
+
+  @[AlwaysInline]
+  def __saci_audit_context : Saci::Audit::Context?
+    @__saci_audit_context
+  end
+
+  @[AlwaysInline]
+  def __saci_audit_context=(context : Saci::Audit::Context?) : Saci::Audit::Context?
+    @__saci_audit_context = context
+  end
 end

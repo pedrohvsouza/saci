@@ -30,6 +30,42 @@ require "./record/read_only"
 require "./record/session_locks"
 require "./record/tenant"
 
+class Fiber
+  @__saci_tx_stack : Array(Tuple(DB::Database, DB::Connection))? = nil
+  @__saci_after_commit_hooks : Array(Tuple(UInt64, Proc(Nil)))? = nil
+  @__saci_connected_db : String? = nil
+
+  @[AlwaysInline]
+  def __saci_tx_stack : Array(Tuple(DB::Database, DB::Connection))?
+    @__saci_tx_stack
+  end
+
+  @[AlwaysInline]
+  def __saci_tx_stack=(stack : Array(Tuple(DB::Database, DB::Connection))?) : Array(Tuple(DB::Database, DB::Connection))?
+    @__saci_tx_stack = stack
+  end
+
+  @[AlwaysInline]
+  def __saci_after_commit_hooks : Array(Tuple(UInt64, Proc(Nil)))?
+    @__saci_after_commit_hooks
+  end
+
+  @[AlwaysInline]
+  def __saci_after_commit_hooks=(hooks : Array(Tuple(UInt64, Proc(Nil)))?) : Array(Tuple(UInt64, Proc(Nil)))?
+    @__saci_after_commit_hooks = hooks
+  end
+
+  @[AlwaysInline]
+  def __saci_connected_db : String?
+    @__saci_connected_db
+  end
+
+  @[AlwaysInline]
+  def __saci_connected_db=(database : String?) : String?
+    @__saci_connected_db = database
+  end
+end
+
 module Saci
   # ActiveRecord-equivalent ORM (crystal-db: SQLite, PostgreSQL, MySQL).
   #
@@ -162,11 +198,9 @@ module Saci
     # assigned on `Base` would be invisible to subclasses.
     @@connection : DB::Database? = nil
 
-    # Open transactions: (database, connection) pairs keyed by fiber, so
+    # Open transactions: (database, connection) pairs stored on the fiber, so
     # concurrent fibers never share one and nested blocks reuse the right
     # database's transaction. Entries push/pop symmetrically — no leaks.
-    @@tx_stacks = Atomic(Hash(UInt64, Array(Tuple(DB::Database, DB::Connection)))).new({} of UInt64 => Array(Tuple(DB::Database, DB::Connection)))
-    @@tx_mutex = Mutex.new
 
     # Named databases. `"primary"` is the default; `connection=` assigns it.
     # Additional databases (other SQLite files, …) are registered explicitly:
@@ -239,7 +273,10 @@ module Saci
           end
         end
       else
-        if owner = tx_database_for(db)
+        owner = Fiber.current.__saci_tx_stack.try do |stack|
+          stack.find { |(_, conn)| conn == db }.try(&.[0])
+        end
+        if owner
           adapter_of(owner)
         elsif (context = db.context).is_a?(DB::Database)
           adapter_of(context)
@@ -391,8 +428,6 @@ module Saci
     end
 
     # Fiber-local default-database override (`connected_to`).
-    @@connected_db = Atomic(Hash(UInt64, String)).new({} of UInt64 => String)
-    @@connected_mutex = Mutex.new
 
     # `search_path:` (PostgreSQL only) sets the schema search path of
     # every pooled connection, like a `?search_path=staging,public` URL
@@ -512,33 +547,18 @@ module Saci
     # explicit `connects_to` keep theirs). Nestable.
     def self.connected_to(database : String, & : -> T) : T forall T
       self.database(database) # fail fast on typos
-      key = Fiber.current.object_id
-      prev : String? = nil
-      @@connected_mutex.synchronize do
-        current = @@connected_db.get(:relaxed)
-        prev = current[key]?
-        updated = current.dup
-        updated[key] = database
-        @@connected_db.set(updated, :release)
-      end
+      fiber = Fiber.current
+      prev = fiber.__saci_connected_db
+      fiber.__saci_connected_db = database
       begin
         yield
       ensure
-        @@connected_mutex.synchronize do
-          current = @@connected_db.get(:relaxed)
-          updated = current.dup
-          if before = prev
-            updated[key] = before
-          else
-            updated.delete(key)
-          end
-          @@connected_db.set(updated, :release)
-        end
+        fiber.__saci_connected_db = prev
       end
     end
 
     def self.current_database_name : String
-      @@connected_db.get(:acquire)[Fiber.current.object_id]? || "primary"
+      Fiber.current.__saci_connected_db || "primary"
     end
 
     # Connection for a named database, joining its open transaction when
@@ -624,7 +644,7 @@ module Saci
 
     # Connection of this fiber's open transaction on `db` (`nil` when none).
     def self.tx_for_database(db : DB::Database?) : DB::Connection?
-      if stack = @@tx_stacks.get(:acquire)[Fiber.current.object_id]?
+      if stack = Fiber.current.__saci_tx_stack
         found = nil
         stack.reverse_each do |entry_db, conn|
           if db.nil? || entry_db == db
@@ -637,71 +657,59 @@ module Saci
     end
 
     private def self.tx_push(db : DB::Database, conn : DB::Connection) : Nil
-      key = Fiber.current.object_id
-      @@tx_mutex.synchronize do
-        current = @@tx_stacks.get(:relaxed)
-        stack = current[key]? || [] of Tuple(DB::Database, DB::Connection)
-        updated_stack = stack.dup
-        updated_stack << {db, conn}
-        updated = current.dup
-        updated[key] = updated_stack
-        @@tx_stacks.set(updated, :release)
+      fiber = Fiber.current
+      stack = fiber.__saci_tx_stack
+      unless stack
+        stack = [] of Tuple(DB::Database, DB::Connection)
+        fiber.__saci_tx_stack = stack
       end
+      stack << {db, conn}
     end
 
     private def self.tx_pop : Nil
-      key = Fiber.current.object_id
-      @@tx_mutex.synchronize do
-        current = @@tx_stacks.get(:relaxed)
-        if stack = current[key]?
-          updated = current.dup
-          if stack.size > 1
-            updated[key] = stack[0, stack.size - 1]
-          else
-            updated.delete(key)
-          end
-          @@tx_stacks.set(updated, :release)
-        end
+      fiber = Fiber.current
+      if stack = fiber.__saci_tx_stack
+        stack.pop if stack.any?
+        fiber.__saci_tx_stack = nil if stack.empty?
       end
     end
 
     # Owning database behind a transaction connection (`nil` when the
     # connection is not part of this fiber's transaction stack).
     def self.tx_database_for(conn : DB::Connection) : DB::Database?
-      if stack = @@tx_stacks.get(:acquire)[Fiber.current.object_id]?
+      Fiber.current.__saci_tx_stack.try do |stack|
         stack.find { |(_, c)| c == conn }.try(&.[0])
       end
     end
 
-    # Deferred `after_commit` hooks, keyed by fiber. Each entry records the
+    # Deferred `after_commit` hooks for this fiber. Each entry records the
     # database it belongs to so per-database commits/rollbacks only affect
     # their own hooks.
-    @@after_commit_hooks = {} of UInt64 => Array(Tuple(UInt64, Proc(Nil)))
-
     # Registers a hook to run when the current outermost transaction on
     # `db` commits (call only while inside that transaction).
     def self.defer_after_commit(db : DB::Database, &block : -> Nil) : Nil
-      key = Fiber.current.object_id
-      @@tx_mutex.synchronize do
-        (@@after_commit_hooks[key] ||= [] of Tuple(UInt64, Proc(Nil))) << {db.object_id, block}
+      fiber = Fiber.current
+      hooks = fiber.__saci_after_commit_hooks
+      unless hooks
+        hooks = [] of Tuple(UInt64, Proc(Nil))
+        fiber.__saci_after_commit_hooks = hooks
       end
+      hooks << {db.object_id, block}
     end
 
     private def self.take_after_commit(db : DB::Database) : Array(Proc(Nil))
-      key = Fiber.current.object_id
-      @@tx_mutex.synchronize do
-        if arr = @@after_commit_hooks[key]?
-          mine = arr.select { |(id, _)| id == db.object_id }.map(&.[1])
-          rest = arr.reject { |(id, _)| id == db.object_id }
-          if rest.empty?
-            @@after_commit_hooks.delete(key)
-          else
-            @@after_commit_hooks[key] = rest
-          end
-          mine
+      fiber = Fiber.current
+      if arr = fiber.__saci_after_commit_hooks
+        mine = arr.select { |(id, _)| id == db.object_id }.map(&.[1])
+        rest = arr.reject { |(id, _)| id == db.object_id }
+        if rest.empty?
+          fiber.__saci_after_commit_hooks = nil
         else
-          [] of Proc(Nil)
+          fiber.__saci_after_commit_hooks = rest
         end
+        mine
+      else
+        [] of Proc(Nil)
       end
     end
 

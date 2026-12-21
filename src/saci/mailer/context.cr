@@ -156,34 +156,29 @@ module Saci
         @attachments = Attachments.new
       end
 
-      @@stacks = {} of UInt64 => Array(Context)
-      @@stack_mutex = Mutex.new
-
-      private def self.key : UInt64
-        Fiber.current.object_id
-      end
-
       def self.current : Context?
-        stack = @@stack_mutex.synchronize { @@stacks[key]? }
-        stack.try(&.last?)
+        Fiber.current.__saci_mailer_context_stack.try(&.last?)
       end
 
       def self.push(context : Context) : Nil
-        @@stack_mutex.synchronize do
-          (@@stacks[key] ||= [] of Context) << context
+        fiber = Fiber.current
+        stack = fiber.__saci_mailer_context_stack
+        unless stack
+          stack = [] of Context
+          fiber.__saci_mailer_context_stack = stack
         end
+        stack << context
       end
 
       def self.pop(context : Context) : Nil
-        @@stack_mutex.synchronize do
-          stack = @@stacks[key]?
-          return unless stack
+        fiber = Fiber.current
+        if stack = fiber.__saci_mailer_context_stack
           if stack.last?.try(&.same?(context))
             stack.pop
           else
             stack.delete(context)
           end
-          @@stacks.delete(key) if stack.empty?
+          fiber.__saci_mailer_context_stack = nil if stack.empty?
         end
       end
 
@@ -225,5 +220,19 @@ module Saci
         Context.with(self) { yield }
       end
     end
+  end
+end
+
+class Fiber
+  @__saci_mailer_context_stack : Array(Saci::Mailer::Context)? = nil
+
+  @[AlwaysInline]
+  def __saci_mailer_context_stack : Array(Saci::Mailer::Context)?
+    @__saci_mailer_context_stack
+  end
+
+  @[AlwaysInline]
+  def __saci_mailer_context_stack=(stack : Array(Saci::Mailer::Context)?) : Array(Saci::Mailer::Context)?
+    @__saci_mailer_context_stack = stack
   end
 end
