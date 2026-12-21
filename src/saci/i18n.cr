@@ -145,7 +145,7 @@ module Saci
 
     # Number of flattened translation entries currently loaded (diagnostics).
     def self.translation_count : Int32
-      @@mutex.synchronize { @@translations.size }
+      @@table.get.tables.sum { |_, table| table.size }
     end
 
     def self.locale : String

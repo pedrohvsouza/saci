@@ -26,7 +26,7 @@ module Saci
       @@registry : Hash(String, Batch)? = nil
       @@mutex = Mutex.new
 
-      private def self.registry_map : Hash(String, Batch)
+      private def registry_map : Hash(String, Batch)
         @@registry ||= {} of String => Batch
       end
 
