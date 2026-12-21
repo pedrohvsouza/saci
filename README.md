@@ -1535,9 +1535,11 @@ WelcomeJob.set(wait: 5.minutes, queue: :low).perform_later({email: "a@b.c"})
   `Recurring.start`. Missed ticks collapse into a single run. Each cron
   entry has a time zone (`time_zone: "America/Sao_Paulo"`, a sixth field
   as in `"0 3 * * * America/Sao_Paulo"`, or `Recurring.time_zone`;
-  `Recurring.daily("03:00 America/Sao_Paulo", "etl") { ... }` is short for
-  the same). Across DST changes a skipped time runs shifted by the gap
-  and a repeated time runs once.
+  `Recurring.daily("03:00 America/Sao_Paulo", "etl") { ... }` and
+  `Recurring.monthly("03:00 America/Sao_Paulo", "billing", day: 1) { ... }`
+  (`day:` 1..28 or `:last`) are short for the matching cron expression).
+  Across DST changes a skipped time runs shifted by the gap and a repeated
+  time runs once.
 - `Recurring.configure(store: :db)` keeps schedule state and a run log
   in the database (`saci_recurring_tasks`, `saci_recurring_runs`, created
   on first use). Every replica can run `Recurring.start`: each slot is
@@ -1684,11 +1686,11 @@ def show
 end
 ```
 
-- `stale?` and `fresh_when` emit weak ETags (`W/"<hash>"`) by default;
-  pass `strong: true` (`stale?(etag: digest, strong: true)`) for a strong
-  `"<hash>"` validator, as CDNs and range requests expect. `If-None-Match`
-  is still compared weakly for GET and HEAD. `weak_etag(fragment)` and
-  `strong_etag(fragment)` format an ETag directly.
+- `stale?` and `fresh_when` emit weak ETags (`W/"<hash>"`, FNV-1a) by
+  default; pass `strong: true` (`stale?(etag: digest, strong: true)`) for a
+  SHA-256 strong `"<hash>"` validator, as CDNs and range requests expect.
+  `If-None-Match` is still compared weakly for GET and HEAD.
+  `weak_etag(fragment)` and `strong_etag(fragment)` format an ETag directly.
 - Stores: `MemoryStore` (LRU, with stampede protection through
   `race_condition_ttl:`), `RedisStore`, and `DbStore` (one portable table;
   `trim` and `prune_expired` handle cleanup).
@@ -1969,11 +1971,23 @@ head.url             # => final URL after redirects
 local = Saci::Fetch.get("file:///srv/mirror/data.json", allow_file_urls: true)
 Saci::Fetch.download("file:///srv/mirror/census.csv", to: "data/raw/census.csv", allow_file_urls: true)
 
-cache = Saci::Fetch::FileCache.new("tmp/fetch")       # or MemoryCache.new
+cache = Saci::Fetch::FileCache.new("tmp/fetch", ttl: 1.day) # or MemoryCache.new
 census = Saci::Fetch.download("https://example.org/census.zip",
   to: "data/raw/census.zip", cache: cache, max_bytes: 2_000_000_000)
 census.path           # => "data/raw/census.zip"
 census.not_modified?  # => true when the server answered 304 (the file is kept)
+
+# Within the TTL the cached body is served without a request; after it the
+# stored ETag revalidates. offline: true (on FileCache or Client) never
+# touches the network.
+offline_cache = Saci::Fetch::FileCache.new("tmp/fetch", ttl: 1.day, offline: true)
+cached = Saci::Fetch.get(url, cache: offline_cache)
+
+# Paging (limit/offset + hasMore, or next links) with retries and pacing:
+Saci::Fetch.get_paginated(url, {"q" => "census"}, limit: 1000, delay: 1.second) do |page|
+  page.items.each { |row| import(row) }
+end
+slow_client = Saci::Fetch::Client.new(min_interval: 200.milliseconds) # same-host spacing
 
 # Conditional GET with validators kept elsewhere (e.g. a raw-data table):
 Saci::Fetch.get(url, etag: row.etag, last_modified: row.last_modified).not_modified?
