@@ -159,7 +159,7 @@ module Saci
 
     private def self.json_string(value : String) : String
       value.each_byte do |byte|
-        return value.to_json if byte == '"'.ord || byte == '\\'.ord || byte < 0x20 || byte >= 0x80
+        return value.to_json if byte == '"'.ord || byte == '\\'.ord || byte < 0x20 || byte >= 0x7f
       end
       String.build(value.bytesize + 2) do |io|
         io << '"' << value << '"'
@@ -173,7 +173,7 @@ module Saci
         simple = true
         while index < size - 1
           byte = raw.byte_at(index)
-          if byte == '"'.ord.to_u8 || byte == '\\'.ord.to_u8 || byte < 0x20 || byte >= 0x80
+          if byte == '"'.ord.to_u8 || byte == '\\'.ord.to_u8 || byte < 0x20 || byte >= 0x7f
             simple = false
             break
           end
