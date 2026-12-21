@@ -348,9 +348,6 @@ module Saci
   # ```
   class CookieJar
     def initialize(@request : HTTP::Request, @response : HTTP::Server::Response)
-      @signed = nil
-      @encrypted = nil
-      @permanent = nil
     end
 
     def [](name : String | Symbol) : String?
@@ -381,24 +378,16 @@ module Saci
     end
 
     def signed(purpose : String = Cookies::DEFAULT_PURPOSE, serializer : Symbol? = nil) : SignedJar
-      if purpose == Cookies::DEFAULT_PURPOSE && serializer.nil?
-        @signed ||= SignedJar.new(self, purpose, serializer)
-      else
-        SignedJar.new(self, purpose, serializer)
-      end
+      SignedJar.new(self, purpose, serializer)
     end
 
     def encrypted(purpose : String = Cookies::DEFAULT_PURPOSE, serializer : Symbol? = nil) : EncryptedJar
-      if purpose == Cookies::DEFAULT_PURPOSE && serializer.nil?
-        @encrypted ||= EncryptedJar.new(self, purpose, serializer)
-      else
-        EncryptedJar.new(self, purpose, serializer)
-      end
+      EncryptedJar.new(self, purpose, serializer)
     end
 
     # Twenty-year cookies (Rails `cookies.permanent`).
     def permanent : PermanentJar
-      @permanent ||= PermanentJar.new(self)
+      PermanentJar.new(self)
     end
 
     private def same_site_value(value : Symbol?) : HTTP::Cookie::SameSite?
@@ -413,7 +402,7 @@ module Saci
   end
 
   # Plain cookies with a twenty-year expiry.
-  class PermanentJar
+  struct PermanentJar
     TWENTY_YEARS = 20 * 365 * 24 * 60 * 60
 
     def initialize(@jar : CookieJar)
@@ -436,7 +425,7 @@ module Saci
   # Values are serialized with `Cookies.serializer` unless `serializer:` is
   # passed. A `purpose:` scopes the signature so one jar cannot read values
   # from another.
-  class SignedJar
+  struct SignedJar
     def initialize(@jar : CookieJar, @purpose : String = Cookies::DEFAULT_PURPOSE, @serializer : Symbol? = nil)
     end
 
@@ -472,7 +461,7 @@ module Saci
   # purpose (`"cookie"` by default), so session payloads never decrypt as
   # cookies. Old rotation secrets are accepted and the value is re-encrypted
   # with the current secret on read.
-  class EncryptedJar
+  struct EncryptedJar
     def initialize(@jar : CookieJar, @purpose : String = Cookies::DEFAULT_PURPOSE, @serializer : Symbol? = nil)
     end
 
