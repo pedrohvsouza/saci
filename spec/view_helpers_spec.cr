@@ -272,6 +272,49 @@ describe "tag builders" do
       .should eq(%(<div id="view_helper_saved_author_7" class="view_helper_saved_author"><span>x</span></div>))
   end
 
+  it "handles nested attributes, arrays, nil/false booleans and large content" do
+    Saci::Views.tag("div", {data: {foo_bar: "a&b", count: 3}, aria: {hidden: true}, class: ["a", "b<c"], hidden: nil, disabled: false})
+      .should eq(%(<div data-foo-bar="a&amp;b" data-count="3" aria-hidden class="a b&lt;c">))
+    Saci::Views.tag("div", data: {turbo_frame: "x"}, disabled: true)
+      .should eq(%(<div data-turbo-frame="x" disabled>))
+    Saci::Views.tag("div", {data: {a: {b_c: true}}}).should eq(%(<div data-a-b-c>))
+
+    large = "a" * 300 + "<&"
+    Saci::Views.content_tag("p", large).should eq("<p>#{large.gsub("&", "&amp;").gsub("<", "&lt;")}</p>")
+    Saci::Views.link_to("Hi <x>", "/a?b=1&c=2", class: ["btn", "big"], data: {turbo: false, id: 7}, title: nil, hidden: false)
+      .should eq(%(<a class="btn big" data-id="7" href="/a?b=1&amp;c=2">Hi &lt;x&gt;</a>))
+    Saci::Views.link_to("X", "/real", href: "/ignored", class: "c")
+      .should eq(%(<a href="/real" class="c">X</a>))
+  end
+
+  it "renders non-model form helpers without intermediate attribute hashes" do
+    Saci::Views.text_field_tag("q", "a&b", class: ["x", "y"], data: {turbo: true}, disabled: nil)
+      .should eq(%(<input class="x y" data-turbo type="text" name="q" id="q" value="a&amp;b">))
+    Saci::Views.check_box_tag("agree", "yes", true, class: "check")
+      .should eq(%(<input class="check" type="checkbox" name="agree" id="agree" value="yes" checked>))
+    Saci::Views.text_area_tag("bio", "<b>x</b>", rows: 4, id: "custom")
+      .should eq(%(<textarea rows="4" id="custom" name="bio">&lt;b&gt;x&lt;/b&gt;</textarea>))
+    Saci::Views.label_tag("user[name]", "Name", class: "lbl")
+      .should eq(%(<label class="lbl" for="user_name">Name</label>))
+    Saci::Views.select_tag("kind", "opt", multiple: true)
+      .should eq(%(<select multiple name="kind" id="kind">opt</select>))
+  end
+
+  it "builds safe ids for scoped FormBuilder fields and honors attribute overrides" do
+    builder = Saci::FormBuilder.new("/x", "post", nil, nil, "user_")
+    builder.text_field("first-name").should eq(%(<input type="text" name="user_[first-name]" id="user_first-name">))
+
+    plain = Saci::FormBuilder.new("/x", "post", nil, nil, "post")
+    plain.text_field("title", "T", id: "custom", required: true)
+      .should eq(%(<input id="custom" required type="text" name="post[title]" value="T">))
+    plain.check_box("published", true, value: "yes")
+      .should eq(%(<input type="hidden" name="post[published]" value="0"><input value="yes" type="checkbox" name="post[published]" id="post_published" checked>))
+    plain.select("category", ["tech", "news"], "news")
+      .should eq(%(<select name="post[category]" id="post_category"><option value="tech">tech</option><option value="news" selected>news</option></select>))
+    upper = Saci::FormBuilder.new("/x", "PATCH", nil, nil, "post")
+    upper.build("").should eq(%(<form action="/x" method="post"><input type="hidden" name="_method" value="PATCH"></form>))
+  end
+
   it "renders button_to with method override and CSRF through a controller" do
     Saci::TestSession.serve(view_helper_router) do |app|
       body = app.get("/tags").body
@@ -394,6 +437,9 @@ describe "form helpers" do
       body.should contain(%(name="_method" value="DELETE"))
       body.should contain(%(name="authenticity_token"))
       body.should contain(%(name="_method" value="PATCH"))
+      body.should contain(%(<form class="search" action="/search" method="get">))
+      direct = Saci::Views.form_tag("/go", method: :delete, class: "f") { "<b>x</b>" }
+      direct.should eq(%(<form class="f" action="/go" method="post"><input type="hidden" name="_method" value="DELETE"><b>x</b></form>))
     end
   end
 

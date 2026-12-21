@@ -77,8 +77,10 @@ module Saci
         getter json : String
         getter escaped_json : String
         getter preload_urls : Array(String)
+        getter tags_preload : String
+        getter tags_no_preload : String
 
-        def initialize(@pins, @assets_revision, @assets_root, @json, @escaped_json, @preload_urls)
+        def initialize(@pins, @assets_revision, @assets_root, @json, @escaped_json, @preload_urls, @tags_preload, @tags_no_preload)
         end
       end
 
@@ -201,6 +203,13 @@ module Saci
         {entry.escaped_json, entry.preload_urls}
       end
 
+      # :nodoc:
+      def render_cached_tags(*, groups : Enumerable(Symbol), preload : Bool, nonce : String?) : String?
+        return nil if nonce && !nonce.empty?
+        entry = fetch_render(groups)
+        preload ? entry.tags_preload : entry.tags_no_preload
+      end
+
       private def fetch_render(groups : Enumerable(Symbol)?) : CachedRender
         if entry = cached_render(groups)
           return entry
@@ -270,7 +279,9 @@ module Saci
         resolved.each do |item|
           preload_urls << item[1] if item[2]
         end
-        CachedRender.new(@pins.dup, revision, root, json, escaped, preload_urls)
+        tags_preload = Importmap.render_tags(escaped, preload_urls, true, nil)
+        tags_no_preload = Importmap.render_tags(escaped, preload_urls, false, nil)
+        CachedRender.new(@pins.dup, revision, root, json, escaped, preload_urls, tags_preload, tags_no_preload)
       end
     end
 
@@ -346,9 +357,15 @@ module Saci
     # controller helper passes the request's nonce when the policy uses
     # one); the preload links carry it too, as in Rails.
     def self.importmap_tags(manifest : Manifest = default, preload : Bool = true, *, groups : Enumerable(Symbol) = EMPTY_GROUPS, nonce : String? = nil) : String
+      if tags = manifest.render_cached_tags(groups: groups, preload: preload, nonce: nonce)
+        return tags
+      end
       data = manifest.render_data(groups: groups)
-      json = data[0]
-      urls = data[1]
+      render_tags(data[0], data[1], preload, nonce)
+    end
+
+    # :nodoc:
+    def self.render_tags(json : String, urls : Array(String), preload : Bool, nonce : String?) : String
       nonce_bytes = nonce && !nonce.empty? ? nonce.bytesize + 9 : 0
       capacity = 34 + json.bytesize + nonce_bytes
       if preload

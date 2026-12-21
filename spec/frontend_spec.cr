@@ -263,6 +263,22 @@ describe "Saci::Importmap" do
     end
   end
 
+  it "caches plain tags while honoring per-call preload and nonce options" do
+    Saci::Importmap.reset!
+    manifest = Saci::Importmap.draw do |map|
+      map.pin "application", to: "app/javascript/application.js", preload: true
+    end
+    plain = Saci::Importmap.importmap_tags(manifest)
+    Saci::Importmap.importmap_tags(manifest).should eq(plain)
+    no_preload = Saci::Importmap.importmap_tags(manifest, preload: false)
+    no_preload.should_not contain("modulepreload")
+    no_preload.should contain("/assets/application.js")
+    nonced = Saci::Importmap.importmap_tags(manifest, nonce: %(n"1))
+    nonced.should contain(%(<script type="importmap" nonce="n&quot;1">))
+    nonced.should contain(%(<link rel="modulepreload" href="/assets/application.js" nonce="n&quot;1">))
+    plain.should_not contain("nonce")
+  end
+
   it "renders modulepreload links for flagged pins" do
     Saci::Importmap.reset!
     Saci::Importmap.pin("application", to: "app/javascript/application.js", preload: true)
@@ -407,6 +423,19 @@ describe "Saci::Stimulus" do
 
     manifest.stimulus_controllers << Saci::Stimulus::ControllerEntry.new("direct")
     Saci::Stimulus.stimulus_tags(manifest).should contain("direct")
+  end
+
+  it "caches external tags and applies per-call nonce and inline options" do
+    Saci::Stimulus.reset!
+    manifest = Saci::Stimulus.draw do |map|
+      map.controller "hello"
+    end
+    plain = Saci::Stimulus.stimulus_tags(manifest)
+    Saci::Stimulus.stimulus_tags(manifest).should eq(plain)
+    plain.should contain(%(<script type="module" src="#{Saci::FrameworkAssets.stimulus.path}" data-stimulus></script>))
+    nonced = Saci::Stimulus.stimulus_tags(manifest, nonce: "abc")
+    nonced.should contain(%(src="#{Saci::FrameworkAssets.stimulus.path}" data-stimulus nonce="abc">))
+    Saci::Stimulus.stimulus_tags(manifest, inline: true).should contain("SaciStimulus")
   end
 
   it "serves concurrent cache hits and group caches identically" do

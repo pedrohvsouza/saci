@@ -11,7 +11,7 @@ module Saci
     class OutputBuffer < IO
       DEFAULT_CAPACITY = 1024
 
-      @sinks : Array(IO::Memory)? = nil
+      @sinks : Array(String::Builder)? = nil
 
       def initialize(initial_capacity : Int32 = DEFAULT_CAPACITY)
         @root = IO::Memory.new(initial_capacity)
@@ -34,8 +34,8 @@ module Saci
       # Runs the block with every write redirected, and returns what was
       # written in the meantime. Nested captures stack.
       def capture(& : ->) : String
-        sink = IO::Memory.new
-        sinks = (@sinks ||= [] of IO::Memory)
+        sink = String::Builder.new
+        sinks = (@sinks ||= [] of String::Builder)
         sinks.push(sink)
         begin
           yield

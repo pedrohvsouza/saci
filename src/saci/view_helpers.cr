@@ -80,12 +80,14 @@ module Saci
 
     # `<button>` with `type="submit"` by default. String content is escaped;
     # block content is raw HTML.
+    BUTTON_DEFAULT_ATTRIBUTES = {"type" => "submit"} of String => String
+
     def self.button_tag(content : String? = nil, **attributes) : String
-      build_tag("button", attributes, content || "Save", escape_content: true, defaults: {"type" => "submit"})
+      build_tag("button", attributes, content || "Save", escape_content: true, defaults: BUTTON_DEFAULT_ATTRIBUTES)
     end
 
     def self.button_tag(**attributes, &block : -> String) : String
-      build_tag("button", attributes, block.call, escape_content: false, defaults: {"type" => "submit"})
+      build_tag("button", attributes, block.call, escape_content: false, defaults: BUTTON_DEFAULT_ATTRIBUTES)
     end
 
     # `<form>` mini-form containing a submit button. Non-GET/POST methods are
@@ -468,33 +470,42 @@ module Saci
       build_link(url, attributes, block.call, escape_content: false)
     end
 
-    private def self.build_link(url : String, attributes, content : String, *, escape_content : Bool) : String
-      String.build do |io|
-        io << "<a"
-        wrote_href = false
-        attributes.each do |key, value|
-          name = key.to_s
-          if name == "href"
-            wrote_href = true
-            io << %( href=")
-            HTML.escape(url, io)
-            io << '"'
-          else
-            append_attribute(io, name, normalize_attribute_value(value))
-          end
-        end
-        unless wrote_href
-          io << %( href=")
-          HTML.escape(url, io)
-          io << '"'
-        end
-        io << '>'
-        if escape_content
-          HTML.escape(content, io)
+    private def self.write_link(w, url : String, attributes, content : String, *, escape_content : Bool) : Nil
+      write_text(w, "<a")
+      wrote_href = false
+      attributes.each do |key, value|
+        name = key.to_s
+        if name == "href"
+          wrote_href = true
+          write_text(w, %( href="))
+          write_escaped(w, url)
+          write_char(w, '"')
         else
-          io << content
+          append_attribute(w, name, value)
         end
-        io << "</a>"
+      end
+      unless wrote_href
+        write_text(w, %( href="))
+        write_escaped(w, url)
+        write_char(w, '"')
+      end
+      write_char(w, '>')
+      if escape_content
+        write_escaped(w, content)
+      else
+        write_text(w, content)
+      end
+      write_text(w, "</a>")
+      nil
+    end
+
+    private def self.build_link(url : String, attributes, content : String, *, escape_content : Bool) : String
+      size = 0
+      write_link(SizeWriter.new(pointerof(size)), url, attributes, content, escape_content: escape_content)
+      written = 0
+      String.new(size) do |pointer|
+        write_link(SliceWriter.new(pointer, pointerof(written)), url, attributes, content, escape_content: escape_content)
+        {written, 0}
       end
     end
 
@@ -656,9 +667,8 @@ module Saci
     end
 
     # :nodoc:
-    def self.build_tag_with_overrides(name : String, attributes, overrides : Tuple, content : String? = nil, *, escape_content : Bool = true) : String
-      String.build do |io|
-        io << '<' << name
+    def self.write_attributes_with_overrides(w, attributes, overrides : Tuple) : Nil
+      if attributes
         attributes.each do |key, value|
           key_string = key.to_s
           overridden = false
@@ -666,133 +676,436 @@ module Saci
             if pair[0] == key_string
               overridden = true
               if pair[1].nil?
-                append_attribute(io, key_string, normalize_attribute_value(value))
+                append_attribute(w, key_string, value)
               else
-                append_attribute(io, key_string, pair[1])
+                append_attribute(w, key_string, pair[1])
               end
               break
             end
           end
-          unless overridden
-            append_attribute(io, key_string, normalize_attribute_value(value))
-          end
-        end
-        overrides.each do |pair|
-          next if pair[1].nil?
-          key_string = pair[0]
-          next if has_attribute?(attributes, key_string)
-          append_attribute(io, key_string, pair[1])
-        end
-        io << '>'
-        if content
-          if escape_content
-            HTML.escape(content, io)
-          else
-            io << content
-          end
-          io << "</" << name << '>'
+          append_attribute(w, key_string, value) unless overridden
         end
       end
+      overrides.each do |pair|
+        next if pair[1].nil?
+        key_string = pair[0]
+        next if has_attribute?(attributes, key_string)
+        append_attribute(w, key_string, pair[1])
+      end
+      nil
+    end
+
+    # :nodoc:
+    def self.write_tag_with_overrides(w, name : String, attributes, overrides : Tuple, content : String?, *, escape_content : Bool) : Nil
+      write_char(w, '<')
+      write_text(w, name)
+      write_attributes_with_overrides(w, attributes, overrides)
+      write_char(w, '>')
+      if content
+        if escape_content
+          write_escaped(w, content)
+        else
+          write_text(w, content)
+        end
+        write_text(w, "</")
+        write_text(w, name)
+        write_char(w, '>')
+      end
+      nil
+    end
+
+    # :nodoc:
+    def self.build_tag_with_overrides(name : String, attributes, overrides : Tuple, content : String? = nil, *, escape_content : Bool = true) : String
+      size = 0
+      write_tag_with_overrides(SizeWriter.new(pointerof(size)), name, attributes, overrides, content, escape_content: escape_content)
+      written = 0
+      String.new(size) do |pointer|
+        write_tag_with_overrides(SliceWriter.new(pointer, pointerof(written)), name, attributes, overrides, content, escape_content: escape_content)
+        {written, 0}
+      end
+    end
+
+    # :nodoc:
+    struct ScopedFieldName
+      getter scope : String?
+      getter name : String
+
+      def initialize(@scope : String?, @name : String)
+      end
+    end
+
+    # :nodoc:
+    struct ScopedFieldId
+      getter scope : String?
+      getter name : String
+
+      def initialize(@scope : String?, @name : String)
+      end
+    end
+
+    # Stack-allocated writers used to compute the exact output size first and
+    # then fill a String buffer of that exact size, avoiding the intermediate
+    # reallocations and shrinking of a growing builder on every tag.
+    # :nodoc:
+    struct SizeWriter
+      def initialize(@pos : Pointer(Int32))
+      end
+
+      def pos : Int32
+        @pos.value
+      end
+
+      def write(slice : Bytes) : Nil
+        @pos.value &+= slice.size
+        nil
+      end
+
+      def write_byte(byte : UInt8) : Nil
+        @pos.value &+= 1
+        nil
+      end
+    end
+
+    # :nodoc:
+    struct SliceWriter
+      def initialize(@pointer : Pointer(UInt8), @pos : Pointer(Int32))
+      end
+
+      def pos : Int32
+        @pos.value
+      end
+
+      def write(slice : Bytes) : Nil
+        count = slice.size
+        return if count == 0
+        slice.copy_to(@pointer + @pos.value, count)
+        @pos.value &+= count
+        nil
+      end
+
+      def write_byte(byte : UInt8) : Nil
+        @pointer[@pos.value] = byte
+        @pos.value &+= 1
+        nil
+      end
+    end
+
+    # :nodoc:
+    def self.write_text(w, text : String) : Nil
+      w.write(text.to_slice) unless text.empty?
+      nil
+    end
+
+    # :nodoc:
+    def self.write_char(w, char : Char) : Nil
+      code = char.ord
+      if code < 0x80
+        w.write_byte(code.to_u8)
+      elsif code < 0x800
+        w.write_byte((0xC0 | (code >> 6)).to_u8)
+        w.write_byte((0x80 | (code & 0x3F)).to_u8)
+      elsif code < 0x10000
+        w.write_byte((0xE0 | (code >> 12)).to_u8)
+        w.write_byte((0x80 | ((code >> 6) & 0x3F)).to_u8)
+        w.write_byte((0x80 | (code & 0x3F)).to_u8)
+      else
+        w.write_byte((0xF0 | (code >> 18)).to_u8)
+        w.write_byte((0x80 | ((code >> 12) & 0x3F)).to_u8)
+        w.write_byte((0x80 | ((code >> 6) & 0x3F)).to_u8)
+        w.write_byte((0x80 | (code & 0x3F)).to_u8)
+      end
+      nil
+    end
+
+    private def self.write_int(w, value : Int) : Nil
+      signed = value.to_i128
+      if signed == 0
+        w.write_byte(48_u8)
+        return nil
+      end
+      if signed < 0
+        w.write_byte(45_u8)
+        magnitude = -(signed + 1)
+        write_unsigned(w, magnitude.to_u128 + 1_u128)
+      else
+        write_unsigned(w, signed.to_u128)
+      end
+      nil
+    end
+
+    private def self.write_unsigned(w, value : UInt128) : Nil
+      digits = uninitialized StaticArray(UInt8, 40)
+      index = 40
+      while value > 0
+        index -= 1
+        digits[index] = (48_u128 + value % 10_u128).to_u8
+        value //= 10_u128
+      end
+      slice = digits.to_slice
+      w.write(slice[index, 40 - index])
+      nil
+    end
+
+    private def self.write_float(w, value : Float) : Nil
+      write_text(w, value.to_s)
+    end
+
+    # :nodoc:
+    def self.write_escaped(w, text : String) : Nil
+      slice = text.to_slice
+      size = slice.size
+      last = 0
+      index = 0
+      while index < size
+        replacement = case slice[index]
+                      when 38_u8 then "&amp;"
+                      when 60_u8 then "&lt;"
+                      when 62_u8 then "&gt;"
+                      when 34_u8 then "&quot;"
+                      when 39_u8 then "&#39;"
+                      else            nil
+                      end
+        if replacement
+          w.write(slice[last, index - last]) if index > last
+          w.write(replacement.to_slice)
+          last = index + 1
+        end
+        index += 1
+      end
+      w.write(slice[last, size - last]) if last < size
+      nil
+    end
+
+    private def self.write_attribute_name(w, key : String) : Nil
+      slice = key.to_slice
+      size = slice.size
+      last = 0
+      index = 0
+      while index < size
+        replacement = case slice[index]
+                      when 95_u8 then "-"
+                      when 38_u8 then "&amp;"
+                      when 60_u8 then "&lt;"
+                      when 62_u8 then "&gt;"
+                      when 34_u8 then "&quot;"
+                      when 39_u8 then "&#39;"
+                      else            nil
+                      end
+        if replacement
+          w.write(slice[last, index - last]) if index > last
+          w.write(replacement.to_slice)
+          last = index + 1
+        end
+        index += 1
+      end
+      w.write(slice[last, size - last]) if last < size
+      nil
+    end
+
+    private def self.write_attribute_value(w, value) : Nil
+      case value
+      when String
+        write_escaped(w, value)
+      when Int
+        write_int(w, value)
+      when Float
+        write_float(w, value)
+      when Bool
+        write_text(w, value ? "true" : "false")
+      when Nil
+        # empty
+      when Symbol
+        write_escaped(w, value.to_s)
+      when ScopedFieldName
+        write_scoped_field_name(w, value.scope, value.name)
+      when ScopedFieldId
+        write_scoped_field_id(w, value.scope, value.name)
+      else
+        write_escaped(w, value.to_s)
+      end
+      nil
+    end
+
+    # :nodoc:
+    def self.write_scoped_field_name(w, scope : String?, name : String) : Nil
+      if scope
+        write_escaped(w, scope)
+        write_char(w, '[')
+        write_escaped(w, name)
+        write_char(w, ']')
+      else
+        write_escaped(w, name)
+      end
+      nil
+    end
+
+    # :nodoc:
+    def self.write_scoped_field_id(w, scope : String?, name : String) : Nil
+      if scope
+        if tag_id_clean_parts?(scope, name)
+          write_escaped(w, scope)
+          write_char(w, '_')
+          write_escaped(w, name)
+        else
+          raw_size = scope.bytesize + name.bytesize + 1
+          raw = String.new(raw_size) do |buffer|
+            buffer.copy_from(scope.to_unsafe, scope.bytesize)
+            buffer[scope.bytesize] = 95_u8
+            (buffer + scope.bytesize + 1).copy_from(name.to_unsafe, name.bytesize)
+            {raw_size, 0}
+          end
+          write_escaped(w, tag_id(raw))
+        end
+      elsif tag_id_clean?(name)
+        write_escaped(w, name)
+      else
+        write_escaped(w, tag_id(name))
+      end
+      nil
+    end
+
+    private def self.tag_id_clean_parts?(scope : String, name : String) : Bool
+      return false if scope.empty? || name.empty?
+      previous_underscore = true
+      scope.each_byte do |byte|
+        if byte == 95_u8
+          return false if previous_underscore
+          previous_underscore = true
+        elsif byte < 0x80 && tag_id_char?(byte.unsafe_chr)
+          previous_underscore = false
+        else
+          return false
+        end
+      end
+      return false if previous_underscore
+      previous_underscore = true
+      name.each_byte do |byte|
+        if byte == 95_u8
+          return false if previous_underscore
+          previous_underscore = true
+        elsif byte < 0x80 && tag_id_char?(byte.unsafe_chr)
+          previous_underscore = false
+        else
+          return false
+        end
+      end
+      !previous_underscore
+    end
+
+    private def self.write_tag(w, name : String, options, content : String?, *, escape_content : Bool, defaults : Hash(String, String)? = nil) : Nil
+      write_char(w, '<')
+      write_text(w, name)
+      if defaults
+        defaults.each do |key, value|
+          next if has_attribute?(options, key)
+          w.write_byte(32_u8)
+          write_text(w, key)
+          write_text(w, %(="))
+          write_escaped(w, value)
+          write_char(w, '"')
+        end
+      end
+      render_attributes(w, options) if options
+      write_char(w, '>')
+      if content
+        if escape_content
+          write_escaped(w, content)
+        else
+          write_text(w, content)
+        end
+        write_text(w, "</")
+        write_text(w, name)
+        write_char(w, '>')
+      end
+      nil
     end
 
     private def self.build_tag(name : String, options, content : String?, *, escape_content : Bool, defaults : Hash(String, String)? = nil) : String
-      if content && content.bytesize > 256
-        head = String.build do |io|
-          io << '<' << name
-          if defaults
-            defaults.each do |key, value|
-              next if has_attribute?(options, key)
-              io << ' ' << key << %(=")
-              HTML.escape(value, io)
-              io << '"'
-            end
-          end
-          render_attributes(io, options) if options
-          io << '>'
-        end
-        body_size = escape_content ? escaped_bytesize(content) : content.bytesize
-        return String.build(head.bytesize + body_size + name.bytesize + 3) do |io|
-          io << head
-          if escape_content
-            HTML.escape(content, io)
-          else
-            io << content
-          end
-          io << "</" << name << '>'
-        end
-      end
-      String.build do |io|
-        io << '<' << name
-        if defaults
-          defaults.each do |key, value|
-            next if has_attribute?(options, key)
-            io << ' ' << key << %(=")
-            HTML.escape(value, io)
-            io << '"'
-          end
-        end
-        render_attributes(io, options) if options
-        io << '>'
-        if content
-          if escape_content
-            HTML.escape(content, io)
-          else
-            io << content
-          end
-          io << "</" << name << '>'
-        end
+      size = 0
+      write_tag(SizeWriter.new(pointerof(size)), name, options, content, escape_content: escape_content, defaults: defaults)
+      written = 0
+      String.new(size) do |pointer|
+        write_tag(SliceWriter.new(pointer, pointerof(written)), name, options, content, escape_content: escape_content, defaults: defaults)
+        {written, 0}
       end
     end
 
-    private def self.escaped_bytesize(string : String) : Int32
-      total = 0
-      string.each_byte do |byte|
-        total += case byte
-                 when '&'.ord  then 5
-                 when '<'.ord  then 4
-                 when '>'.ord  then 4
-                 when '"'.ord  then 6
-                 when '\''.ord then 5
-                 else               1
-                 end
-      end
-      total
-    end
-
-    private def self.render_attributes(io : IO, options) : Nil
+    private def self.render_attributes(w, options) : Nil
+      return nil unless options
       options.each do |key, value|
-        append_attribute(io, key.to_s, value)
+        append_attribute(w, key.to_s, value)
       end
+      nil
     end
 
-    private def self.append_attribute(io : IO, key : String, value) : Nil
+    private def self.append_attribute(w, key : String, value) : Nil
       case value
       when Nil, false
-        return
+        return nil
       when true
-        io << ' '
-        write_attribute_name(io, key)
-      when Hash
-        value.each { |k, v| append_attribute(io, "#{key}-#{k}", v) }
-      when NamedTuple
-        value.each { |k, v| append_attribute(io, "#{key}-#{k}", v) }
+        w.write_byte(32_u8)
+        write_attribute_name(w, key)
+      when Hash, NamedTuple
+        append_nested_attributes(w, key, value)
       when Array
-        append_attribute(io, key, value.join(" "))
+        w.write_byte(32_u8)
+        write_attribute_name(w, key)
+        write_text(w, %(="))
+        first = true
+        value.each do |item|
+          w.write_byte(32_u8) unless first
+          first = false
+          write_attribute_value(w, item)
+        end
+        w.write_byte(34_u8)
       else
-        io << ' '
-        write_attribute_name(io, key)
-        io << %(=")
-        HTML.escape(value.to_s, io)
-        io << '"'
+        w.write_byte(32_u8)
+        write_attribute_name(w, key)
+        write_text(w, %(="))
+        write_attribute_value(w, value)
+        w.write_byte(34_u8)
       end
+      nil
     end
 
-    private def self.write_attribute_name(io : IO, key : String) : Nil
-      if key.includes?('_')
-        HTML.escape(key.gsub('_', '-'), io)
-      else
-        HTML.escape(key, io)
+    private def self.append_nested_attributes(w, prefix : String, nested) : Nil
+      nested.each do |key, value|
+        suffix = key.to_s
+        case value
+        when Nil, false
+          next
+        when true
+          w.write_byte(32_u8)
+          write_nested_attribute_name(w, prefix, suffix)
+        when Hash, NamedTuple
+          append_attribute(w, "#{prefix}-#{suffix}", value)
+        when Array
+          w.write_byte(32_u8)
+          write_nested_attribute_name(w, prefix, suffix)
+          write_text(w, %(="))
+          first = true
+          value.each do |item|
+            w.write_byte(32_u8) unless first
+            first = false
+            write_attribute_value(w, item)
+          end
+          w.write_byte(34_u8)
+        else
+          w.write_byte(32_u8)
+          write_nested_attribute_name(w, prefix, suffix)
+          write_text(w, %(="))
+          write_attribute_value(w, value)
+          w.write_byte(34_u8)
+        end
       end
+      nil
+    end
+
+    private def self.write_nested_attribute_name(w, prefix : String, suffix : String) : Nil
+      write_attribute_name(w, prefix)
+      w.write_byte(45_u8)
+      write_attribute_name(w, suffix)
+      nil
     end
 
     # :nodoc:
