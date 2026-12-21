@@ -68,6 +68,9 @@ module Saci
     "salt", "certificate", "otp", "ssn", "cvv", "cvc",
   ]
   @@filter_parameters : Array(String | Regex) = DEFAULT_FILTER_PARAMETERS.map { |key| key.as(String | Regex) }
+  @@filter_exact : Array(String) = [] of String
+  @@filter_contains : Array(String) = DEFAULT_FILTER_PARAMETERS.map(&.downcase)
+  @@filter_regex : Array(Regex) = [] of Regex
   @@unfiltered_path_parameters : Array(String) = [] of String
   @@filter_mutex = Mutex.new
 
@@ -76,11 +79,43 @@ module Saci
   end
 
   def self.filter_parameters=(keys : Array(String)) : Nil
-    @@filter_mutex.synchronize { @@filter_parameters = keys.map { |key| key.as(String | Regex) } }
+    converted = keys.map { |key| key.as(String | Regex) }
+    exact, contains, regexes = compile_filters(converted)
+    @@filter_mutex.synchronize do
+      @@filter_parameters = converted
+      @@filter_exact = exact
+      @@filter_contains = contains
+      @@filter_regex = regexes
+    end
   end
 
   def self.filter_parameters=(keys : Array(String | Regex)) : Nil
-    @@filter_mutex.synchronize { @@filter_parameters = keys }
+    exact, contains, regexes = compile_filters(keys)
+    @@filter_mutex.synchronize do
+      @@filter_parameters = keys
+      @@filter_exact = exact
+      @@filter_contains = contains
+      @@filter_regex = regexes
+    end
+  end
+
+  private def self.compile_filters(keys : Array(String | Regex)) : {Array(String), Array(String), Array(Regex)}
+    exact = [] of String
+    contains = [] of String
+    regexes = [] of Regex
+    keys.each do |filter|
+      case filter
+      when Regex
+        regexes << filter
+      else
+        if filter.starts_with?("=")
+          exact << filter[1..].downcase
+        else
+          contains << filter.downcase
+        end
+      end
+    end
+    {exact, contains, regexes}
   end
 
   # Route path parameter names whose value is still logged when a filter
@@ -95,29 +130,92 @@ module Saci
     @@filter_mutex.synchronize { @@unfiltered_path_parameters = keys }
   end
 
-  def self.filter_params(values : Hash(String, String), path_params : Hash(String, String)? = nil) : Hash(String, String)
-    filters = filter_parameters
-    unfiltered = unfiltered_path_parameters
-    values.to_h do |key, value|
-      kept_path = path_params && path_params.has_key?(key) && unfiltered.includes?(key)
-      {key, kept_path || !filter_parameter_key?(key, filters) ? value : "[FILTERED]"}
+  private def self.filter_snapshot : {Array(String), Array(String), Array(Regex), Array(String)}
+    @@filter_mutex.synchronize do
+      {@@filter_exact, @@filter_contains, @@filter_regex, @@unfiltered_path_parameters}
     end
   end
 
-  private def self.filter_parameter_key?(key : String, filters : Array(String | Regex)) : Bool
-    downcased = key.downcase
-    filters.any? do |filter|
-      case filter
-      when Regex
-        filter.matches?(key)
-      else
-        if filter.starts_with?("=")
-          downcased == filter[1..].downcase
-        else
-          downcased.includes?(filter.downcase)
-        end
-      end
+  def self.filter_params(values : Hash(String, String), path_params : Hash(String, String)? = nil) : Hash(String, String)
+    exact, contains, regexes, unfiltered = filter_snapshot
+    out = Hash(String, String).new(initial_capacity: values.size)
+    values.each do |key, value|
+      out[key] = filter_param_value(key, value, path_params, unfiltered, exact, contains, regexes)
     end
+    out
+  end
+
+  private def self.filter_param_value(key : String, value : String, path_params : Hash(String, String)?,
+                                      unfiltered : Array(String), exact : Array(String),
+                                      contains : Array(String), regexes : Array(Regex)) : String
+    if path_params && !unfiltered.empty? && unfiltered.includes?(key) && path_params.has_key?(key)
+      return value
+    end
+    filter_parameter_key?(key, exact, contains, regexes) ? "[FILTERED]" : value
+  end
+
+  private def self.filter_params_inspect(values : Hash(String, String), path_params : Hash(String, String)?) : String
+    exact, contains, regexes, unfiltered = filter_snapshot
+    String.build do |io|
+      io << '{'
+      first = true
+      values.each do |key, value|
+        unless first
+          io << ", "
+        end
+        first = false
+        key.inspect(io)
+        io << " => "
+        filter_param_value(key, value, path_params, unfiltered, exact, contains, regexes).inspect(io)
+      end
+      io << '}'
+    end
+  end
+
+  private def self.filter_parameter_key?(key : String, exact : Array(String), contains : Array(String), regexes : Array(Regex)) : Bool
+    if key.ascii_only?
+      return true if exact.any? { |filter| ascii_equals_ignore_case?(key, filter) }
+      return true if contains.any? { |filter| ascii_includes_ignore_case?(key, filter) }
+    else
+      downcased = key.downcase
+      return true if exact.any? { |filter| downcased == filter }
+      return true if contains.any? { |filter| downcased.includes?(filter) }
+    end
+    regexes.any? { |regex| regex.matches?(key) }
+  end
+
+  private def self.ascii_downcase(byte : UInt8) : UInt8
+    (65_u8 <= byte <= 90_u8) ? byte + 32_u8 : byte
+  end
+
+  private def self.ascii_equals_ignore_case?(value : String, downcased : String) : Bool
+    return false if value.bytesize != downcased.bytesize
+    bytes = value.to_unsafe
+    expected = downcased.to_unsafe
+    value.bytesize.times do |i|
+      return false unless ascii_downcase(bytes[i]) == expected[i]
+    end
+    true
+  end
+
+  private def self.ascii_includes_ignore_case?(value : String, downcased : String) : Bool
+    needle_size = downcased.bytesize
+    return true if needle_size == 0
+    haystack_size = value.bytesize
+    return false if needle_size > haystack_size
+    bytes = value.to_unsafe
+    needle = downcased.to_unsafe
+    limit = haystack_size - needle_size
+    i = 0
+    while i <= limit
+      j = 0
+      while j < needle_size && ascii_downcase(bytes[i + j]) == needle[j]
+        j += 1
+      end
+      return true if j == needle_size
+      i += 1
+    end
+    false
   end
 
   # Redirect URLs whose query string must not be logged (Rails
@@ -162,7 +260,27 @@ module Saci
   end
 
   def self.current_tags : Array(String)
-    @@tag_mutex.synchronize { (@@tag_stacks[Fiber.current.object_id]? || [] of String).dup }
+    tags = @@tag_mutex.synchronize { @@tag_stacks[Fiber.current.object_id]? }
+    tags ? tags.dup : [] of String
+  end
+
+  private def self.tagged_prefix(request_id : String) : String
+    tags = @@tag_mutex.synchronize { @@tag_stacks[Fiber.current.object_id]? }
+    String.build do |io|
+      io << '['
+      if tags && !tags.empty?
+        tags.each_with_index do |tag, index|
+          io << "] [" if index > 0
+          io << tag
+        end
+        unless tags.includes?(request_id)
+          io << "] [" << request_id
+        end
+      else
+        io << request_id
+      end
+      io << "] "
+    end
   end
 
   # Array form of `tagged` (Crystal cannot splat an `Array` into `*tags`).
@@ -273,8 +391,8 @@ module Saci
   # Pure log-line builder (unit-tested; `Router#call` fills it in). Honors
   # `SACI_LOG_FORMAT=json` and the fiber-local tag stack.
   def self.request_log_line(method : String, path : String, status : Int32, elapsed_ms : Float64, params : Hash(String, String), request_id : String, path_params : Hash(String, String)? = nil) : String
-    filtered = filter_params(params, path_params)
     if log_json?
+      filtered = filter_params(params, path_params)
       {
         "time"        => Time.utc.to_rfc3339,
         "level"       => "INFO",
@@ -287,15 +405,8 @@ module Saci
         "tags"        => current_tags,
       }.to_json
     else
-      tags = current_tags
-      prefix = if tags.empty?
-                 "[#{request_id}] "
-               elsif tags.includes?(request_id)
-                 "[#{tags.join("] [")}] "
-               else
-                 "[#{tags.join("] [")}] [#{request_id}] "
-               end
-      "#{prefix}Completed #{status} in #{elapsed_ms.round(1)}ms | #{method} #{path} | params=#{filtered.inspect}"
+      prefix = tagged_prefix(request_id)
+      "#{prefix}Completed #{status} in #{elapsed_ms.round(1)}ms | #{method} #{path} | params=#{filter_params_inspect(params, path_params)}"
     end
   end
 end
