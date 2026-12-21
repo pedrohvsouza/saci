@@ -446,6 +446,62 @@ module Saci
       cron(daily_expr(at), name, time_zone, &block)
     end
 
+    # Monthly entry at a wall-clock time on day *day* (`1..28`, or `:last`
+    # for the last day of each month): `monthly("03:00", "billing", day: 1)`
+    # or `monthly("03:00 America/Sao_Paulo", "billing", day: 15, time_zone: ...)`.
+    # Same as the matching cron expression for numbered days.
+    def self.monthly(at : String, name : String, day : Int | Symbol = 1,
+                     time_zone : String | Time::Location | Nil = nil, &block : ->) : Entry
+      case day
+      when Int
+        unless 1 <= day <= 28
+          raise ArgumentError.new("recurring: monthly day must be 1..28 or :last (got #{day})")
+        end
+        cron(monthly_expr(at, day.to_i32), name, time_zone, &block)
+      when Symbol
+        unless day == :last
+          raise ArgumentError.new("recurring: monthly day must be 1..28 or :last (got #{day.inspect})")
+        end
+        expr = daily_expr(at)
+        register(name, MonthlyLast.new(expr, schedule_location(expr, time_zone)), &block)
+      else
+        raise ArgumentError.new("recurring: monthly day must be 1..28 or :last (got #{day.inspect})")
+      end
+    end
+
+    # `monthly` schedule for `day: :last`: a daily cron that skips ahead
+    # until the occurrence falls on the month's last day.
+    class MonthlyLast < Cron
+      def next_after(after : Time) : Time
+        t = after
+        loop do
+          candidate = super(t)
+          local = candidate.in(@location)
+          return candidate if local.day == Time.days_in_month(local.year, local.month)
+          t = candidate
+        end
+      end
+
+      def key : String
+        "cron:last:#{@source}@#{@location.name}"
+      end
+
+      def description : String
+        base = "last day of month at #{@source}"
+        @location.name == "UTC" ? base : "#{base} (#{@location.name})"
+      end
+    end
+
+    # `"03:00 America/Sao_Paulo"` with day 1 → `"0 3 1 * * America/Sao_Paulo"`.
+    def self.monthly_expr(at : String, day : Int32 = 1) : String
+      unless 1 <= day <= 28
+        raise ArgumentError.new("recurring: monthly day must be 1..28 or :last (got #{day})")
+      end
+      parts = daily_expr(at).split
+      parts[2] = day.to_s
+      parts.join(" ")
+    end
+
     # Keeps the time partitions of `table` (made with `create_table ...,
     # partition_by: {range: :column}`) created ahead of time: registers a
     # cron entry, `"partitions:<table>"` by default, that runs

@@ -200,6 +200,33 @@ describe Saci::Recurring do
     expect_raises(ArgumentError, /out of range/) { Saci::Recurring.daily("24:00", "bad") { } }
   end
 
+  it "registers monthly entries on a day or on the last day" do
+    sp = Saci::Recurring.location("America/Sao_Paulo")
+    Saci::Recurring.monthly_expr("03:00").should eq("0 3 1 * *")
+    Saci::Recurring.monthly_expr("03:00 America/Sao_Paulo", day: 15).should eq("0 3 15 * * America/Sao_Paulo")
+
+    entry = Saci::Recurring.monthly("03:00 America/Sao_Paulo", "monthly", day: 1) { }
+    entry.time_zone.name.should eq("America/Sao_Paulo")
+    next_local = entry.schedule.next_after(Time.utc(2026, 1, 31, 12, 0)).in(sp)
+    {next_local.month, next_local.day, next_local.hour}.should eq({2, 1, 3})
+
+    entry.next_due = Time.utc(2026, 1, 31, 12, 0)
+    Saci::Recurring.run_due(Time.utc(2026, 1, 31, 12, 0)).should eq(1)
+    after_local = entry.next_due.in(sp)
+    {after_local.month, after_local.day, after_local.hour}.should eq({2, 1, 3})
+
+    last = Saci::Recurring.monthly("03:00 America/Sao_Paulo", "month-end", day: :last) { }
+    last.time_zone.name.should eq("America/Sao_Paulo")
+    feb = last.schedule.next_after(Time.utc(2026, 1, 31, 12, 0)).in(sp)
+    {feb.month, feb.day, feb.hour}.should eq({2, 28, 3})
+    leap = last.schedule.next_after(Time.utc(2028, 1, 31, 12, 0)).in(sp)
+    {leap.month, leap.day}.should eq({2, 29})
+
+    expect_raises(ArgumentError, /monthly day/) { Saci::Recurring.monthly("03:00", "bad-monthly-0", day: 0) { } }
+    expect_raises(ArgumentError, /monthly day/) { Saci::Recurring.monthly("03:00", "bad-monthly-29", day: 29) { } }
+    expect_raises(ArgumentError, /monthly day/) { Saci::Recurring.monthly("03:00", "bad-monthly-last", day: :first) { } }
+  end
+
   it "rejects unknown or conflicting zones" do
     expect_raises(ArgumentError, /unknown time zone/) { Saci::Recurring.cron("0 3 * * *", "x", time_zone: "Mars/Olympus") { } }
     expect_raises(ArgumentError, /unknown time zone/) { Saci::Recurring.cron("0 3 * * * Nowhere/City", "y") { } }
