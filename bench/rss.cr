@@ -5,8 +5,6 @@ ENV["SACI_LOG_SETUP"] = "0"
 require "file_utils"
 require "../src/saci"
 
-QUICK = ARGV.includes?("--quick") || ENV["SACI_BENCH_QUICK"]? == "1"
-
 class BenchRssLogBackend < ::Log::Backend
   def initialize
     super(::Log::DispatchMode::Direct)
@@ -319,9 +317,7 @@ response = HTTP::Server::Response.new(BenchRssSink.new)
 
 report_rss("boot")
 
-first = QUICK ? 200 : 1000
-second = QUICK ? 2_000 : 10_000
-run_mixed(response, 0, first)
+run_mixed(response, 0, 1000)
 report_rss("after_1000")
-run_mixed(response, first, second - first)
+run_mixed(response, 1000, 9000)
 report_rss("after_10000")
