@@ -69,6 +69,14 @@ def system_test_router : Saci::Router
 end
 
 describe Saci::SystemTest do
+  it "fails fast with a clear error when the browser exits at once" do
+    started = Time.instant
+    expect_raises(Saci::SystemTest::Error, /exited before exposing a page/) do
+      Saci::SystemTest.new("http://127.0.0.1:1", browser: "/bin/false")
+    end
+    (Time.instant - started).should be < 5.seconds
+  end
+
   it "drives a page with forms, clicks, scopes and screenshots" do
     pending! "Chrome/Chromium not found (set CHROME_BIN)" unless Saci::SystemTest.available?
 

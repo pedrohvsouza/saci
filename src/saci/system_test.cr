@@ -92,28 +92,11 @@ module Saci
       @messages = Channel(JSON::Any).new(256)
       @stderr = IO::Memory.new
       executable = browser || self.class.browser || raise Error.new("Chrome/Chromium not found. Set CHROME_BIN.")
-      @profile = File.join(Dir.tempdir, "saci-chrome-#{Process.pid}-#{Random::Secure.hex(4)}")
-      Dir.mkdir_p(@profile)
-      @port = free_port
-      args = [
-        "--headless=new",
-        "--no-sandbox",
-        "--disable-gpu",
-        "--disable-dev-shm-usage",
-        "--hide-scrollbars",
-        "--mute-audio",
-        "--no-first-run",
-        "--no-default-browser-check",
-        "--disable-background-networking",
-        "--disable-extensions",
-        "--window-size=#{window_size}",
-        "--remote-debugging-port=#{@port}",
-        "--user-data-dir=#{@profile}",
-        "about:blank",
-      ]
-      @process = Process.new(executable, args: args, output: Process::Redirect::Close, error: Process::Redirect::Pipe)
-      spawn { drain_stderr }
-      @socket = HTTP::WebSocket.new(URI.parse(wait_for_page_ws))
+      launch = self.class.launch(executable, window_size, @timeout, @stderr)
+      @process = launch.process
+      @profile = launch.profile
+      @port = launch.port
+      @socket = HTTP::WebSocket.new(URI.parse(launch.ws_url))
       spawn { read_messages }
       command("Page.enable")
     end
@@ -563,40 +546,104 @@ module Saci
       @messages.close
     end
 
-    private def drain_stderr : Nil
-      IO.copy(@process.error, @stderr)
-    rescue
+    private record Launch, process : Process, profile : String, port : Int32, ws_url : String
+
+    LAUNCH_ATTEMPTS = 3
+
+    protected def self.launch(executable : String, window_size : String, timeout : Time::Span, stderr : IO::Memory) : Launch
+      failure = nil
+      LAUNCH_ATTEMPTS.times do
+        profile = File.join(Dir.tempdir, "saci-chrome-#{Process.pid}-#{Random::Secure.hex(4)}")
+        Dir.mkdir_p(profile)
+        process = Process.new(executable, args: chrome_args(window_size, profile),
+          output: Process::Redirect::Close, error: Process::Redirect::Pipe)
+        log = IO::Memory.new
+        error = process.error
+        spawn do
+          IO.copy(error, log)
+        rescue
+        end
+        begin
+          port, ws_url = wait_for_page(process, profile, timeout, log)
+          stderr.write(log.to_slice)
+          return Launch.new(process, profile, port, ws_url)
+        rescue ex : Error
+          failure = ex
+          stop_browser(process, profile)
+          stderr.write(log.to_slice)
+        end
+      end
+      log = stderr.to_s.lines.last(10).join("\n")
+      raise Error.new("#{failure.try(&.message)}\n#{log}")
     end
 
-    private def wait_for_page_ws : String
-      deadline = Time.instant + [@timeout, 10.seconds].max
+    private def self.chrome_args(window_size : String, profile : String) : Array(String)
+      [
+        "--headless=new",
+        "--no-sandbox",
+        "--disable-gpu",
+        "--disable-dev-shm-usage",
+        "--hide-scrollbars",
+        "--mute-audio",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-background-networking",
+        "--disable-extensions",
+        "--window-size=#{window_size}",
+        "--remote-debugging-port=0",
+        "--user-data-dir=#{profile}",
+        "about:blank",
+      ]
+    end
+
+    # Chrome picks a free port itself (no race for a port chosen up front)
+    # and reports it in DevToolsActivePort and on stderr; sandboxed builds
+    # such as snap's Chromium only show the stderr line.
+    private def self.wait_for_page(process : Process, profile : String, timeout : Time::Span, log : IO::Memory) : {Int32, String}
+      deadline = Time.instant + [timeout, 10.seconds].max
+      port_file = File.join(profile, "DevToolsActivePort")
+      port = 0
       last_error = nil
       loop do
-        begin
-          response = HTTP::Client.get("http://127.0.0.1:#{@port}/json/list")
-          if response.status_code == 200
-            pages = JSON.parse(response.body).as_a
-            page = pages.find { |entry| entry["type"]?.try(&.as_s) == "page" }
-            if page
-              return page["webSocketDebuggerUrl"].as_s
-            end
-          end
-        rescue ex
-          last_error = ex
+        if port == 0
+          port = devtools_port(port_file, log)
         end
+        if port > 0
+          begin
+            response = HTTP::Client.get("http://127.0.0.1:#{port}/json/list")
+            if response.status_code == 200
+              page = JSON.parse(response.body).as_a.find { |entry| entry["type"]?.try(&.as_s) == "page" }
+              return {port, page["webSocketDebuggerUrl"].as_s} if page
+            end
+          rescue ex
+            last_error = ex
+          end
+        end
+        raise Error.new("Chrome exited before exposing a page (#{process.wait.exit_code})") if process.terminated?
         if Time.instant >= deadline
-          log = @stderr.to_s.lines.last(10).join("\n")
-          raise Error.new("Chrome did not expose a page on port #{@port}: #{last_error}\n#{log}")
+          where = port > 0 ? " on port #{port}" : ""
+          raise Error.new("Chrome did not expose a page#{where}: #{last_error}")
         end
         sleep 50.milliseconds
       end
     end
 
-    private def free_port : Int32
-      server = TCPServer.new("127.0.0.1", 0)
-      port = server.local_address.port
-      server.close
-      port
+    private def self.devtools_port(port_file : String, log : IO::Memory) : Int32
+      if File.exists?(port_file)
+        if port = File.read(port_file).lines.first?.try(&.strip.to_i?)
+          return port
+        end
+      end
+      log.to_s.match(/DevTools listening on ws:\/\/[^\/]+:(\d+)\//).try(&.[1].to_i?) || 0
+    end
+
+    private def self.stop_browser(process : Process, profile : String) : Nil
+      begin
+        process.terminate unless process.terminated?
+        process.wait
+      rescue
+      end
+      FileUtils.rm_rf(profile)
     end
   end
 end
