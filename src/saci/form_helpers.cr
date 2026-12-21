@@ -10,7 +10,50 @@ module Saci
 
     # `id` attribute derived from a field name: `"user[name]"` -> `"user_name"`.
     def self.tag_id(name : String) : String
-      cleaned = name.gsub(/[^-a-zA-Z0-9:.]/, "_").gsub(/_+/, "_").gsub(/\A_+|_+\z/, "")
+      clean = true
+      previous_underscore = false
+      first = true
+      name.each_byte do |byte|
+        if byte == '_'.ord
+          if first || previous_underscore
+            clean = false
+            break
+          end
+          previous_underscore = true
+        elsif (byte >= 'a'.ord && byte <= 'z'.ord) ||
+              (byte >= 'A'.ord && byte <= 'Z'.ord) ||
+              (byte >= '0'.ord && byte <= '9'.ord) ||
+              byte == ':'.ord || byte == '.'.ord
+          previous_underscore = false
+        else
+          clean = false
+          break
+        end
+        first = false
+      end
+      clean = false if previous_underscore
+      return name if clean
+
+      cleaned = String.build(name.bytesize) do |io|
+        pending_underscore = false
+        wrote = false
+        name.each_char do |ch|
+          if ch.ascii_alphanumeric? || ch == ':' || ch == '.' || ch == '_'
+            if ch == '_'
+              pending_underscore = true
+              next
+            end
+            if pending_underscore && wrote
+              io << '_'
+            end
+            pending_underscore = false
+            wrote = true
+            io << ch
+          else
+            pending_underscore = true
+          end
+        end
+      end
       cleaned.empty? ? "field" : cleaned
     end
 
@@ -28,10 +71,14 @@ module Saci
         render_attributes(io, attrs)
         io << '>'
         if form_method == "post" && verb != "post"
-          io << %(<input type="hidden" name="_method" value=") << HTML.escape(verb.upcase) << %(">)
+          io << %(<input type="hidden" name="_method" value=")
+          HTML.escape(verb.upcase, io)
+          io << %(">)
         end
         if token = authenticity_token
-          io << %(<input type="hidden" name=") << CSRF::PARAM_NAME << %(" value=") << HTML.escape(token) << %(">)
+          io << %(<input type="hidden" name=") << CSRF::PARAM_NAME << %(" value=")
+          HTML.escape(token, io)
+          io << %(">)
         end
         io << block.call
         io << "</form>"
@@ -178,9 +225,13 @@ module Saci
                          else
                            {item.to_s, item.to_s}
                          end
-          io << %(<option value=") << HTML.escape(value) << '"'
+          io << %(<option value=")
+          HTML.escape(value, io)
+          io << '"'
           io << " selected" if selected_values.includes?(value)
-          io << '>' << HTML.escape(label) << "</option>"
+          io << '>'
+          HTML.escape(label, io)
+          io << "</option>"
         end
       end
     end
@@ -224,7 +275,9 @@ module Saci
           else
             label = group.to_s
           end
-          io << %(<optgroup label=") << HTML.escape(label) << %(">)
+          io << %(<optgroup label=")
+          HTML.escape(label, io)
+          io << %(">)
           io << options_for_select(items, selected)
           io << "</optgroup>"
         end

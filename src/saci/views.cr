@@ -284,14 +284,20 @@ module Saci
       method = @http_method.downcase
       form_method = (method == "get" || method == "post") ? method : "post"
       String.build do |io|
-        io << %(<form action=") << HTML.escape(@url) << %(" method=") << form_method << %(")
+        io << %(<form action=")
+        HTML.escape(@url, io)
+        io << %(" method=") << form_method << %(")
         io << %( enctype="multipart/form-data") if @multipart
         io << ">"
         unless form_method == method
-          io << %(<input type="hidden" name="_method" value=") << HTML.escape(method.upcase) << %(">)
+          io << %(<input type="hidden" name="_method" value=")
+          HTML.escape(method.upcase, io)
+          io << %(">)
         end
         if token = @authenticity_token
-          io << %(<input type="hidden" name="authenticity_token" value=") << HTML.escape(token) << %(">)
+          io << %(<input type="hidden" name="authenticity_token" value=")
+          HTML.escape(token, io)
+          io << %(">)
         end
         io << content
         io << "</form>"
@@ -346,12 +352,20 @@ module Saci
     def select(name : String, options : Array(String) | Array(Tuple(String, String)), selected : String? = nil) : String
       current = selected || model_string(name)
       String.build do |io|
-        io << %(<select name=") << HTML.escape(field_name(name)) << %(" id=") << HTML.escape(field_id(name)) << %(") << error_class(name) << ">"
+        io << %(<select name=")
+        HTML.escape(field_name(name), io)
+        io << %(" id=")
+        HTML.escape(field_id(name), io)
+        io << %(") << error_class(name) << ">"
         options.each do |opt|
           label, value = opt.is_a?(Tuple) ? {opt[0], opt[1]} : {opt, opt}
-          io << %(<option value=") << HTML.escape(value) << %(")
+          io << %(<option value=")
+          HTML.escape(value, io)
+          io << %(")
           io << " selected" if current == value
-          io << ">" << HTML.escape(label) << "</option>"
+          io << ">"
+          HTML.escape(label, io)
+          io << "</option>"
         end
         io << "</select>"
       end
@@ -381,7 +395,11 @@ module Saci
       return "" if messages.empty?
       String.build do |io|
         io << %(<div class="errors"><ul>)
-        messages.each { |msg| io << "<li>" << HTML.escape(msg) << "</li>" }
+        messages.each do |msg|
+          io << "<li>"
+          HTML.escape(msg, io)
+          io << "</li>"
+        end
         io << "</ul></div>"
       end
     end
@@ -635,10 +653,18 @@ module Saci
       if verb = method
         token = form_authenticity_token
         String.build do |io|
-          io << %(<form action=") << HTML.escape(url) << %(" method="post" class="saci-inline-form">)
-          io << %(<input type="hidden" name="_method" value=") << HTML.escape(verb.to_s.upcase) << %(">)
-          io << %(<input type="hidden" name="authenticity_token" value=") << HTML.escape(token) << %(">)
-          io << %(<button type="submit">) << HTML.escape(text) << %(</button></form>)
+          io << %(<form action=")
+          HTML.escape(url, io)
+          io << %(" method="post" class="saci-inline-form">)
+          io << %(<input type="hidden" name="_method" value=")
+          HTML.escape(verb.to_s.upcase, io)
+          io << %(">)
+          io << %(<input type="hidden" name="authenticity_token" value=")
+          HTML.escape(token, io)
+          io << %(">)
+          io << %(<button type="submit">)
+          HTML.escape(text, io)
+          io << %(</button></form>)
         end
       else
         Views.link_to(text, url, **attributes)
