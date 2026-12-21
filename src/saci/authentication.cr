@@ -121,13 +121,17 @@ module Saci
       end
     end
 
-    @@configs : Hash(Symbol, Config) = {DEFAULT_SCOPE => Config.new}
+    @@configs : Hash(Symbol, Config)? = nil
     @@mutex = Mutex.new
+
+    private def self.configs : Hash(Symbol, Config)
+      @@configs ||= {DEFAULT_SCOPE => Config.new}
+    end
 
     # Configures the default scope.
     def self.configure(& : Config ->) : Nil
       @@mutex.synchronize do
-        yield @@configs[DEFAULT_SCOPE]
+        yield configs[DEFAULT_SCOPE]
         check_keys!
       end
     end
@@ -146,7 +150,7 @@ module Saci
     # collide with another scope's keys.
     def self.scope(name : Symbol, & : Config ->) : Config
       @@mutex.synchronize do
-        config = (@@configs[name] ||= Config.new(name))
+        config = (configs[name] ||= Config.new(name))
         yield config
         check_keys!
         config
@@ -158,7 +162,7 @@ module Saci
     # `memoize_current_user Staff, scope: :staff`, ...) call it at boot.
     def self.scope(name : Symbol) : Config
       @@mutex.synchronize do
-        config = (@@configs[name] ||= Config.new(name))
+        config = (configs[name] ||= Config.new(name))
         check_keys!
         config
       end
@@ -168,24 +172,24 @@ module Saci
     # that was never declared (typos must not create a fresh, empty scope).
     def self.config(scope : Symbol = DEFAULT_SCOPE) : Config
       @@mutex.synchronize do
-        @@configs[scope]? || raise UnknownScopeError.new(
+        configs[scope]? || raise UnknownScopeError.new(
           "Saci::Auth: unknown scope :#{scope}; declare it with `Saci::Auth.scope(:#{scope})`")
       end
     end
 
     def self.scope?(name : Symbol) : Bool
-      @@mutex.synchronize { @@configs.has_key?(name) }
+      @@mutex.synchronize { configs.has_key?(name) }
     end
 
     def self.scopes : Array(Symbol)
-      @@mutex.synchronize { @@configs.keys }
+      @@mutex.synchronize { configs.keys }
     end
 
     # Restores every declared scope to its defaults. Declared scope names
     # are kept, since controller macros declare them once at boot.
     def self.reset! : Nil
       @@mutex.synchronize do
-        @@configs = @@configs.keys.to_h { |name| {name, Config.new(name)} }
+        @@configs = configs.keys.to_h { |name| {name, Config.new(name)} }
       end
     end
 
@@ -215,7 +219,7 @@ module Saci
 
     private def self.check_keys! : Nil
       seen = {} of String => Symbol
-      @@configs.each do |name, config|
+      configs.each do |name, config|
         config.keys.uniq.each do |key|
           if owner = seen[key]?
             raise ArgumentError.new(

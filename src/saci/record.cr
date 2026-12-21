@@ -1006,7 +1006,7 @@ module Saci
     end
 
     # -- single-table inheritance registry ---------------------------------
-    # Every concrete model registers its class name, the names of its
+    # Every concrete STI model registers its class name, the names of its
     # ancestors, a factory and its columns from `Base.inherited`. Queries
     # use it to list a model's subclasses (`WHERE type IN (...)`) and to
     # instantiate each row as the class its `type` column names.
@@ -1052,7 +1052,18 @@ module Saci
     # ```
     # Saci::Record.register_polymorphic("Comment") { |ids| Comment.where(...).to_a.map(&.as(Base)) }
     # ```
-    @@poly_fetchers = {} of String => Proc(Array(Value), Array(Base))
+    # Auto-registered model classes are stored as class objects and turned
+    # into a fetcher only when polymorphic resolution asks for them.
+    struct PolymorphicModelEntry
+      getter klass : Base.class
+
+      def initialize(@klass : Base.class)
+      end
+    end
+
+    alias PolymorphicEntry = Proc(Array(Value), Array(Base)) | PolymorphicModelEntry
+
+    @@poly_fetchers = {} of String => PolymorphicEntry
     @@poly_mutex = Mutex.new
 
     def self.register_polymorphic(name : String, &fetcher : Array(Value) -> Array(Base)) : Nil
@@ -1063,8 +1074,34 @@ module Saci
       end
     end
 
+    def self.register_polymorphic_model(name : String, klass : Base.class) : Nil
+      @@poly_mutex.synchronize do
+        entry = PolymorphicModelEntry.new(klass)
+        @@poly_fetchers[name] = entry
+        short = name.split("::").last
+        @@poly_fetchers[short] = entry unless @@poly_fetchers.has_key?(short)
+      end
+    end
+
+    private def self.fetch_polymorphic(klass : Base.class, ids : Array(Value)) : Array(Base)
+      return [] of Base if ids.empty?
+      ad = adapter_of(klass.connection)
+      ph = Array(String).new(ids.size, "?").join(", ")
+      klass.where(quote(klass.primary_key_name, ad) + " IN (" + ph + ")", ids).to_a
+    end
+
+    private def self.fetcher_for(entry : Proc(Array(Value), Array(Base))) : Proc(Array(Value), Array(Base))
+      entry
+    end
+
+    private def self.fetcher_for(entry : PolymorphicModelEntry) : Proc(Array(Value), Array(Base))
+      klass = entry.klass
+      ->(ids : Array(Value)) : Array(Base) { fetch_polymorphic(klass, ids) }
+    end
+
     def self.polymorphic_fetcher(type : String) : Proc(Array(Value), Array(Base))?
-      @@poly_mutex.synchronize { @@poly_fetchers[type]? || @@poly_fetchers[type.split("::").last]? }
+      entry = @@poly_mutex.synchronize { @@poly_fetchers[type]? || @@poly_fetchers[type.split("::").last]? }
+      entry ? fetcher_for(entry) : nil
     end
 
     # Single-record polymorphic load (nil id/type → nil; unknown type or

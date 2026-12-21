@@ -121,8 +121,40 @@ module Saci
   end
 
   module Record
+    # Value stored in the `Value` union for a vector column.
+    class VectorValue < CustomValue
+      getter value : Saci::Vector
+
+      def initialize(@value : Saci::Vector)
+      end
+
+      def to_db(adapter : Adapter) : Value
+        @value.to_s
+      end
+
+      def as_json : JSON::Any
+        JSON::Any.new(@value.values.map { |v| JSON::Any.new(v.to_f64) })
+      end
+
+      def to_s(io : IO) : Nil
+        @value.to_s(io)
+      end
+
+      def ==(other : VectorValue) : Bool
+        @value == other.value
+      end
+
+      def ==(other) : Bool
+        false
+      end
+
+      def hash(hasher)
+        @value.hash(hasher)
+      end
+    end
+
     # Column type of `Saci::Vector`.
-    class VectorType < Type(Saci::Vector)
+    class VectorType < TypeBase
       def db_type(adapter : Adapter) : String
         adapter == :postgres ? "vector" : "TEXT"
       end
@@ -133,13 +165,13 @@ module Saci
 
       def from_db(raw : Value) : Saci::Vector?
         case raw = raw.as(Value)
-        when String                   then Saci::Vector.parse?(raw)
-        when Bytes                    then Saci::Vector.from_binary?(raw) || Saci::Vector.parse?(String.new(raw))
-        when Array(Float64)           then Saci::Vector.new(raw)
-        when Array(Int32)             then Saci::Vector.new(raw)
-        when Array(Int64)             then Saci::Vector.new(raw)
-        when TypedValue(Saci::Vector) then raw.value
-        else                               nil
+        when String         then Saci::Vector.parse?(raw)
+        when Bytes          then Saci::Vector.from_binary?(raw) || Saci::Vector.parse?(String.new(raw))
+        when Array(Float64) then Saci::Vector.new(raw)
+        when Array(Int32)   then Saci::Vector.new(raw)
+        when Array(Int64)   then Saci::Vector.new(raw)
+        when VectorValue    then raw.value
+        else                     nil
         end
       rescue ArgumentError
         nil
@@ -154,12 +186,42 @@ module Saci
         end
       end
 
+      def read_value(rs : DB::ResultSet, adapter : Adapter) : Value
+        value = read(rs, adapter)
+        value.nil? ? nil : VectorValue.new(value)
+      end
+
+      def cast_value(raw : Value) : Value
+        value = raw.nil? ? nil : from_db(raw)
+        value.nil? ? nil : VectorValue.new(value)
+      end
+
       def as_json(value : Saci::Vector) : JSON::Any
         JSON::Any.new(value.values.map { |v| JSON::Any.new(v.to_f64) })
       end
     end
 
-    register_type(Saci::Vector, VectorType.new)
+    def self.register_vector_type! : Nil
+      unless registered_type?(Saci::Vector.name)
+        register_builtin_type(Saci::Vector.name, VectorType.new)
+      end
+    end
+
+    def self.type_for(klass : Saci::Vector.class) : VectorType
+      register_vector_type!
+      type = registered_type?(Saci::Vector.name) || raise ArgumentError.new(
+        "No column type registered for #{klass}; call Saci::Record.register_type(#{klass}, ...) at boot")
+      type.as(VectorType)
+    end
+
+    def self.cast_custom(klass : Saci::Vector.class, value : Value) : Saci::Vector?
+      converted = type_for(klass).cast_value(value)
+      converted.is_a?(VectorValue) ? converted.value : nil
+    end
+
+    def self.wrap_custom(value : Saci::Vector?, type : TypeBase) : Value
+      value.nil? ? nil : VectorValue.new(value)
+    end
 
     # SQL of a nearest-neighbor search: `{distance expression, ORDER BY
     # expression}`. `distance` is `:cosine`, `:l2` (`:euclidean`),

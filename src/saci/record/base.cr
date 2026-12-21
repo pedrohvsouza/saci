@@ -141,14 +141,14 @@ module Saci
         Record.connection
       end
 
-      @@__saci_sql_cache = Saci::Record::SqlCache.new
+      @@__saci_sql_cache : Saci::Record::SqlCache? = nil
 
       def self.__saci_sql_cache : Saci::Record::SqlCache
-        @@__saci_sql_cache
+        @@__saci_sql_cache ||= Saci::Record::SqlCache.new
       end
 
       def self.clear_sql_cache : Nil
-        @@__saci_sql_cache.clear
+        @@__saci_sql_cache.try(&.clear)
       end
 
       # Runs the block in a transaction. `isolation:` (G21) accepts
@@ -374,15 +374,7 @@ module Saci
 
         # Auto-register every model for polymorphic resolution (full name +
         # short name). Batch fetcher runs one `WHERE pk IN (...)` query.
-        Saci::Record.register_polymorphic({{@type.name.stringify}}) do |ids|
-          if ids.empty?
-            [] of Saci::Record::Base
-          else
-            ad = Saci::Record.adapter_of({{@type}}.connection)
-            ph = Array(String).new(ids.size, "?").join(", ")
-            {{@type}}.where(Saci::Record.quote({{@type}}.primary_key_name, ad) + " IN (" + ph + ")", ids).to_a.map { |r| r.as(Saci::Record::Base) }
-          end
-        end
+        Saci::Record.register_polymorphic_model({{@type.name.stringify}}, self)
 
         # Single-table inheritance: a subclass of a model whose table has the
         # inheritance column (`type`) shares that table and is filtered by it.
@@ -400,11 +392,26 @@ module Saci
         end
 
         {% unless @type.abstract? %}
-          Saci::Record.register_sti_class(
-            {{@type.name.stringify}},
-            ({{@type.ancestors.select { |a| a < ::Saci::Record::Base }.map(&.name.stringify)}} of String),
-            -> { {{@type}}.new.as(Saci::Record::Base) },
-            -> { {{@type}}.__saci_column_names })
+          macro finished
+            {% marker = @type.all_methods.find { |m| m.name.stringify == "__saci_inheritance_column_name" } %}
+            {% col = nil %}
+            {% if marker %}
+              {% body = marker.body %}
+              {% if body.is_a?(Expressions) && body.expressions.size == 1 %}
+                {% body = body.expressions[0] %}
+              {% end %}
+              {% if body.is_a?(StringLiteral) %}
+                {% col = body.id.stringify %}
+              {% end %}
+            {% end %}
+            {% if col && @type.all_methods.any? { |m| m.name.stringify == col && m.args.empty? } %}
+              Saci::Record.register_sti_class(
+                {{@type.name.stringify}},
+                ({{@type.ancestors.select { |a| a < ::Saci::Record::Base }.map(&.name.stringify)}} of String),
+                -> { {{@type}}.new.as(Saci::Record::Base) },
+                -> { {{@type}}.__saci_column_names })
+            {% end %}
+          end
         {% end %}
       end
 
@@ -460,9 +467,21 @@ module Saci
             {{name.id.stringify}}
           {% end %}
         end
+
+        private def __saci_inheritance_column_name : String?
+          {% if name.is_a?(NilLiteral) %}
+            nil
+          {% else %}
+            {{name.id.stringify}}
+          {% end %}
+        end
       end
 
       def self.__saci_inheritance_column : String?
+        "type"
+      end
+
+      private def __saci_inheritance_column_name : String?
         "type"
       end
 
@@ -549,12 +568,15 @@ module Saci
                       "Array(String)", "Array(Int32)", "Array(Int64)", "Array(Float64)", "Hash(String, String)",
                       "BigDecimal"].includes?(ptype) %}
         {% if custom %}
-          macro finished
-            \{% t = {{decl.type}}.resolve %}
-            \{% unless Saci::Record::TypeBase.all_subclasses.any? { |s| s.superclass.type_vars.size == 1 && t <= s.superclass.type_vars.first.resolve } %}
-              \{% raise "Saci::Record.column {{decl.var}} in #{@type}: #{t} is not a built-in column type and no Saci::Record::Type(#{t}) converter is defined. Built-in: Int16, Int32, Int64, Float32, Float64, String, Bool, Time, Date, Bytes, UUID, Decimal, JSON, Array(String), Array(Int32), Array(Int64), Array(Float64), Hash(String, String). For another type, subclass Saci::Record::Type(#{t}) and call Saci::Record.register_type." %}
-            \{% end %}
-          end
+          Saci::Record.ensure_column_type_registered({{ptype.id}})
+          {% if ptype != "Saci::Vector" && !ptype.starts_with?("Saci::Geo::") %}
+            macro finished
+              \{% t = {{decl.type}}.resolve %}
+              \{% unless Saci::Record::TypeBase.all_subclasses.any? { |s| s.superclass.type_vars.size == 1 && t <= s.superclass.type_vars.first.resolve } %}
+                \{% raise "Saci::Record.column {{decl.var}} in #{@type}: #{t} is not a built-in column type and no Saci::Record::Type(#{t}) converter is defined. Built-in: Int16, Int32, Int64, Float32, Float64, String, Bool, Time, Date, Bytes, UUID, Decimal, JSON, Array(String), Array(Int32), Array(Int64), Array(Float64), Hash(String, String). For another type, subclass Saci::Record::Type(#{t}) and call Saci::Record.register_type." %}
+              \{% end %}
+            end
+          {% end %}
         {% end %}
         @{{decl.var.id}} : {{ptype.id}}?
 
@@ -620,7 +642,11 @@ module Saci
 
         def {{decl.var.id}}_was : {{ptype.id}}?
           %was = __saci_attribute_was({{decl.var.stringify}})
-          {% if custom %}
+          {% if ptype == "Saci::Vector" %}
+            %was.is_a?(Saci::Record::VectorValue) ? %was.value : nil
+          {% elsif ptype.starts_with?("Saci::Geo::") %}
+            %was.is_a?(Saci::Geo::GeoValue) ? %was.value.as?({{ptype.id}}) : nil
+          {% elsif custom %}
             %was.is_a?(Saci::Record::TypedValue({{ptype.id}})) ? %was.value : nil
           {% else %}
             %was.is_a?({{ptype.id}}) ? %was : nil
@@ -629,7 +655,11 @@ module Saci
 
         def {{decl.var.id}}_previously_was : {{ptype.id}}?
           %was = __saci_attribute_previously_was({{decl.var.stringify}})
-          {% if custom %}
+          {% if ptype == "Saci::Vector" %}
+            %was.is_a?(Saci::Record::VectorValue) ? %was.value : nil
+          {% elsif ptype.starts_with?("Saci::Geo::") %}
+            %was.is_a?(Saci::Geo::GeoValue) ? %was.value.as?({{ptype.id}}) : nil
+          {% elsif custom %}
             %was.is_a?(Saci::Record::TypedValue({{ptype.id}})) ? %was.value : nil
           {% else %}
             %was.is_a?({{ptype.id}}) ? %was : nil

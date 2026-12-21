@@ -124,13 +124,44 @@ module Saci
     module Registry
       @@builders = {} of String => Proc(TypeDefinition)
       @@cache : Array(TypeDefinition)? = nil
+      @@generated_loaded = false
 
-      def self.register(key : String, builder : Proc(TypeDefinition)) : Nil
+      def self.__saci_register_generated : Nil
+        {% for t in ::Saci::GraphQL::ObjectType.all_subclasses %}
+          {% unless t.abstract? %}
+            register_generated({{t.name.stringify}}, -> { {{t}}.__gql_definition })
+          {% end %}
+        {% end %}
+        {% for t in ::Saci::GraphQL::EnumType.all_subclasses %}
+          {% unless t.abstract? %}
+            register_generated({{t.name.stringify}}, -> { {{t}}.__gql_definition })
+          {% end %}
+        {% end %}
+        {% for t in ::Saci::GraphQL::InputObjectType.all_subclasses %}
+          {% unless t.abstract? %}
+            register_generated({{t.name.stringify}}, -> { {{t}}.__gql_definition })
+          {% end %}
+        {% end %}
+      end
+
+      def self.register_generated(key : String, builder : Proc(TypeDefinition)) : Nil
         @@builders[key] = builder
         @@cache = nil
       end
 
+      def self.register(key : String, builder : Proc(TypeDefinition)) : Nil
+        __saci_register_once
+        register_generated(key, builder)
+      end
+
+      private def self.__saci_register_once : Nil
+        return if @@generated_loaded
+        @@generated_loaded = true
+        __saci_register_generated
+      end
+
       def self.definitions : Array(TypeDefinition)
+        __saci_register_once
         @@cache ||= @@builders.values.map(&.call)
       end
 
@@ -139,6 +170,7 @@ module Saci
       # (`IntroTypeType`, `PostType`) while introspection exposes the GraphQL
       # name (`__Type`, `Post`).
       def self.named_definitions : Hash(String, TypeDefinition)
+        __saci_register_once
         result = {} of String => TypeDefinition
         @@builders.each do |key, builder|
           definition = builder.call
@@ -150,6 +182,7 @@ module Saci
       end
 
       def self.find(name : String) : TypeDefinition?
+        __saci_register_once
         named_definitions[name]? || definitions.find { |definition| definition.name == name }
       end
 
@@ -226,8 +259,6 @@ module Saci
               factory: ->(source : Saci::GraphQL::Box?) { {{@type}}.new(source).as(Saci::GraphQL::ObjectType) },
             )
           end
-
-          Saci::GraphQL::Registry.register({{@type.name.stringify}}, -> { {{@type}}.__gql_definition })
         {% end %}
       end
 
@@ -389,8 +420,6 @@ module Saci
               enum_values: __gql_enum_values,
             )
           end
-
-          Saci::GraphQL::Registry.register({{@type.name.stringify}}, -> { {{@type}}.__gql_definition })
         {% end %}
       end
 
@@ -439,8 +468,6 @@ module Saci
               arguments: __gql_input_arguments,
             )
           end
-
-          Saci::GraphQL::Registry.register({{@type.name.stringify}}, -> { {{@type}}.__gql_definition })
         {% end %}
       end
 

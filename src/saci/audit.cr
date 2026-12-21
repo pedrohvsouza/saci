@@ -79,8 +79,12 @@ module Saci
       end
     end
 
-    @@contexts = {} of UInt64 => Context
+    @@contexts : Hash(UInt64, Context)? = nil
     @@context_mutex = Mutex.new
+
+    private def self.contexts_map : Hash(UInt64, Context)
+      @@contexts ||= {} of UInt64 => Context
+    end
 
     # One immutable audit row. `changes` is a field => {before, after} map,
     # matching the shape used by the `audited` Ruby gem.
@@ -238,7 +242,7 @@ module Saci
 
     def self.context : Context
       key = Fiber.current.object_id
-      @@context_mutex.synchronize { @@contexts[key] ||= Context.new }
+      @@context_mutex.synchronize { contexts_map[key] ||= Context.new }
     end
 
     def self.current_user : Saci::Record::Base?
@@ -319,7 +323,7 @@ module Saci
 
     def self.clear_context! : Nil
       key = Fiber.current.object_id
-      @@context_mutex.synchronize { @@contexts.delete(key) }
+      @@context_mutex.synchronize { @@contexts.try(&.delete(key)) }
     end
 
     def self.id_of(record : Saci::Record::Base?) : Int64?

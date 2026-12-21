@@ -23,8 +23,12 @@ module Saci
     # small convenience rather than a second queue schema. If the process
     # restarts before completion the callback is not replayed.
     class Batch
-      @@registry = {} of String => Batch
+      @@registry : Hash(String, Batch)? = nil
       @@mutex = Mutex.new
+
+      private def self.registry_map : Hash(String, Batch)
+        @@registry ||= {} of String => Batch
+      end
 
       getter id : String
       getter completed : Int32
@@ -41,10 +45,10 @@ module Saci
           raise ArgumentError.new("Saci::Job::Batch total must be >= 0")
         end
         @@mutex.synchronize do
-          if @@registry.has_key?(@id)
+          if registry_map.has_key?(@id)
             raise ArgumentError.new("Saci::Job::Batch #{@id.inspect} already exists")
           end
-          @@registry[@id] = self
+          registry_map[@id] = self
         end
       end
 
@@ -83,15 +87,15 @@ module Saci
 
       # Registry lookup (mainly for tests/ops).
       def self.find(id : String) : Batch?
-        @@mutex.synchronize { @@registry[id]? }
+        @@mutex.synchronize { @@registry.try(&.[id]?) }
       end
 
       def self.batches : Array(Batch)
-        @@mutex.synchronize { @@registry.values.dup }
+        @@mutex.synchronize { @@registry.try(&.values.dup) || [] of Batch }
       end
 
       def self.reset! : Nil
-        @@mutex.synchronize { @@registry.clear }
+        @@mutex.synchronize { @@registry.try(&.clear) }
       end
 
       # Called by adapters after a member job reaches a terminal state.
@@ -100,14 +104,14 @@ module Saci
         callback : Proc(Batch, Nil)? = nil
         batch : Batch? = nil
         @@mutex.synchronize do
-          if found = @@registry[batch_id]?
+          if found = @@registry.try(&.[batch_id]?)
             if failed
               found.__mark_failed
             else
               found.__mark_completed
             end
             if found.__done_locked?
-              @@registry.delete(batch_id)
+              @@registry.try(&.delete(batch_id))
               callback = found.@on_complete
               batch = found
             end
@@ -134,7 +138,7 @@ module Saci
         callback : Proc(Batch, Nil)? = nil
         @@mutex.synchronize do
           batch.__mark_closed
-          if batch.__done_locked? && @@registry.delete(batch.id)
+          if batch.__done_locked? && @@registry.try(&.delete(batch.id))
             callback = batch.@on_complete
           end
         end

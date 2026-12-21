@@ -96,39 +96,69 @@ module Saci
       end
     end
 
-    class_property code_length : Int32 = 6
-    class_property expires_in : Time::Span = 10.minutes
-    class_property max_attempts : Int32 = 5
-    class_property resend_cooldown : Time::Span = 60.seconds
-    class_property phone_limit : Int32 = 5
-    class_property phone_period : Time::Span = 1.hour
-    class_property ip_limit : Int32 = 20
-    class_property ip_period : Time::Span = 1.hour
-    class_property verify_ip_limit : Int32 = 50
-    class_property verify_ip_period : Time::Span = 1.hour
-    class_property verify_phone_limit : Int32 = 20
-    class_property verify_phone_period : Time::Span = 1.hour
+    macro lazy_class_property(name, type, default)
+      @@{{name.id}} : {{type}}? = nil
+
+      def self.{{name.id}} : {{type}}
+        value = @@{{name.id}}
+        return value unless value.nil?
+        default_value = {{default}}
+        @@{{name.id}} = default_value
+        default_value
+      end
+
+      def self.{{name.id}}=(value : {{type}}) : {{type}}
+        @@{{name.id}} = value
+        value
+      end
+    end
+
+    lazy_class_property code_length, Int32, 6
+    lazy_class_property expires_in, Time::Span, 10.minutes
+    lazy_class_property max_attempts, Int32, 5
+    lazy_class_property resend_cooldown, Time::Span, 60.seconds
+    lazy_class_property phone_limit, Int32, 5
+    lazy_class_property phone_period, Time::Span, 1.hour
+    lazy_class_property ip_limit, Int32, 20
+    lazy_class_property ip_period, Time::Span, 1.hour
+    lazy_class_property verify_ip_limit, Int32, 50
+    lazy_class_property verify_ip_period, Time::Span, 1.hour
+    lazy_class_property verify_phone_limit, Int32, 20
+    lazy_class_property verify_phone_period, Time::Span, 1.hour
 
     # Create `saci_otp_codes` on first use. Set to `false` in production
     # after applying the migration from `saci generate otp`; operations on
     # a missing table then raise `OTP::MissingTableError`.
-    class_property auto_create_table : Bool = true
+    lazy_class_property auto_create_table, Bool, true
 
     # Message text; `%{code}`, `%{minutes}` and `%{purpose}` are replaced.
-    class_property message : String = "Your verification code is %{code}"
+    lazy_class_property message, String, "Your verification code is %{code}"
 
     # Turns user input into the canonical number used for storage, limits
     # and delivery. The default keeps digits and a leading `+`.
-    class_property normalize_phone : Proc(String, String) = ->(value : String) {
-      digits = value.gsub(/\D/, "")
-      value.strip.starts_with?('+') ? "+#{digits}" : digits
-    }
+    @@normalize_phone : Proc(String, String)? = nil
+
+    def self.normalize_phone : Proc(String, String)
+      @@normalize_phone ||= ->(value : String) {
+        digits = value.gsub(/\D/, "")
+        value.strip.starts_with?('+') ? "+#{digits}" : digits
+      }
+    end
+
+    def self.normalize_phone=(value : Proc(String, String)) : Proc(String, String)
+      @@normalize_phone = value
+      value
+    end
 
     # Database for the codes table (default: the primary database).
     class_property database : DB::Database? = nil
 
-    @@schema_ready = [] of DB::Database | DB::Connection
+    @@schema_ready : Array(DB::Database | DB::Connection)? = nil
     @@schema_mutex = Mutex.new
+
+    private def self.schema_ready_list : Array(DB::Database | DB::Connection)
+      @@schema_ready ||= [] of DB::Database | DB::Connection
+    end
 
     # Sends a new code to `to` unless the previous one is still in its
     # cooldown or a throttle limit is hit. `ip` should be the client
@@ -268,7 +298,7 @@ module Saci
         end
       rescue
       end
-      @@schema_mutex.synchronize { @@schema_ready << db unless @@schema_ready.any?(&.same?(db)) }
+      @@schema_mutex.synchronize { ready = schema_ready_list; ready << db unless ready.any?(&.same?(db)) }
     end
 
     # Migration helper:
@@ -305,7 +335,7 @@ module Saci
     end
 
     private def self.ensure_schema_once(db) : Nil
-      return if @@schema_mutex.synchronize { @@schema_ready.any?(&.same?(db)) }
+      return if @@schema_mutex.synchronize { schema_ready_list.any?(&.same?(db)) }
       if auto_create_table
         ensure_schema!(db)
         return
@@ -316,7 +346,7 @@ module Saci
           "or set Saci::OTP.auto_create_table = true."
         )
       end
-      @@schema_mutex.synchronize { @@schema_ready << db unless @@schema_ready.any?(&.same?(db)) }
+      @@schema_mutex.synchronize { ready = schema_ready_list; ready << db unless ready.any?(&.same?(db)) }
     end
 
     private def self.normalized_phone!(value : String) : String

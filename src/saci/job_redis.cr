@@ -227,17 +227,41 @@ module Saci
         return #ids
         LUA
 
-      @@url : String = ENV["REDIS_URL"]? || "redis://127.0.0.1:6379"
-      @@prefix : String = DEFAULT_PREFIX
-      @@concurrency : Int32 = 5
-      @@lock_timeout : Time::Span = 10.minutes
+      @@url : String? = nil
+      @@prefix : String? = nil
+      @@concurrency : Int32? = nil
+      @@lock_timeout : Time::Span? = nil
       @@queues : Array(String)? = nil
       @@worker_id : String? = nil
-      @@running : Int32 = 0
+      @@running : Int32? = nil
       @@mutex = Mutex.new
       @@conn : Cable::RedisWire::Conn? = nil
       @@conn_mutex = Mutex.new
-      @@script_shas = {} of String => String
+      @@script_shas : Hash(String, String)? = nil
+
+      private def self.script_shas_map : Hash(String, String)
+        @@script_shas ||= {} of String => String
+      end
+
+      private def self.url_raw : String
+        @@url || ENV["REDIS_URL"]? || "redis://127.0.0.1:6379"
+      end
+
+      private def self.prefix_raw : String
+        @@prefix || DEFAULT_PREFIX
+      end
+
+      private def self.concurrency_raw : Int32
+        @@concurrency || 5
+      end
+
+      private def self.lock_timeout_raw : Time::Span
+        @@lock_timeout || 10.minutes
+      end
+
+      private def self.running_raw : Int32
+        @@running || 0
+      end
 
       # `url` defaults to `REDIS_URL` (or `redis://127.0.0.1:6379`).
       # `queues:` restricts `drain`/`work_once` to those queue names when no
@@ -261,19 +285,19 @@ module Saci
       end
 
       def self.url : String
-        @@mutex.synchronize { @@url }
+        @@mutex.synchronize { url_raw }
       end
 
       def self.prefix : String
-        @@mutex.synchronize { @@prefix }
+        @@mutex.synchronize { prefix_raw }
       end
 
       def self.concurrency : Int32
-        @@mutex.synchronize { @@concurrency }
+        @@mutex.synchronize { concurrency_raw }
       end
 
       def self.lock_timeout : Time::Span
-        @@mutex.synchronize { @@lock_timeout }
+        @@mutex.synchronize { lock_timeout_raw }
       end
 
       def self.queues : Array(String)?
@@ -559,21 +583,21 @@ module Saci
       end
 
       private def self.running_count : Int32
-        @@mutex.synchronize { @@running }
+        @@mutex.synchronize { running_raw }
       end
 
       private def self.running_increment : Nil
-        @@mutex.synchronize { @@running += 1 }
+        @@mutex.synchronize { @@running = running_raw + 1 }
       end
 
       private def self.running_decrement : Nil
-        @@mutex.synchronize { @@running -= 1 }
+        @@mutex.synchronize { @@running = running_raw - 1 }
       end
 
       # Runs a script through EVALSHA, loading it with EVAL on NOSCRIPT
       # (first call, or after the server restarted or ran SCRIPT FLUSH).
       private def self.eval(script : String, args : Array(String)) : Cable::RedisWire::RedisValue
-        sha = @@mutex.synchronize { @@script_shas[script] ||= Digest::SHA1.hexdigest(script) }
+        sha = @@mutex.synchronize { script_shas_map[script] ||= Digest::SHA1.hexdigest(script) }
         with_conn do |conn|
           begin
             conn.call(["EVALSHA", sha, "0"] + args)

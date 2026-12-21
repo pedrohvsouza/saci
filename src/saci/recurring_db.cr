@@ -50,11 +50,24 @@ module Saci
 
       @@mutex = Mutex.new
       @@db : DB::Database? = nil
-      @@lock_timeout : Time::Span = DEFAULT_LOCK_TIMEOUT
-      @@run_retention : Time::Span? = DEFAULT_RUN_RETENTION
+      @@lock_timeout : Time::Span? = nil
+      @@run_retention : Time::Span? = nil
+      @@run_retention_set : Bool? = nil
       @@last_prune : Time? = nil
-      @@ready = Set(UInt64).new
+      @@ready : Set(UInt64)? = nil
       @@owner : String? = nil
+
+      private def self.ready_set : Set(UInt64)
+        @@ready ||= Set(UInt64).new
+      end
+
+      private def self.lock_timeout_raw : Time::Span
+        @@lock_timeout || DEFAULT_LOCK_TIMEOUT
+      end
+
+      private def self.run_retention_raw : Time::Span?
+        @@run_retention_set == true ? @@run_retention : DEFAULT_RUN_RETENTION
+      end
 
       def self.db=(db : DB::Database?) : Nil
         @@mutex.synchronize { @@db = db }
@@ -73,7 +86,7 @@ module Saci
       end
 
       def self.lock_timeout : Time::Span
-        @@mutex.synchronize { @@lock_timeout }
+        @@mutex.synchronize { lock_timeout_raw }
       end
 
       def self.lock_timeout=(span : Time::Span) : Nil
@@ -82,11 +95,14 @@ module Saci
       end
 
       def self.run_retention : Time::Span?
-        @@mutex.synchronize { @@run_retention }
+        @@mutex.synchronize { run_retention_raw }
       end
 
       def self.run_retention=(span : Time::Span?) : Nil
-        @@mutex.synchronize { @@run_retention = span }
+        @@mutex.synchronize do
+          @@run_retention = span
+          @@run_retention_set = true
+        end
       end
 
       # Identifies this process in `running_by`.
@@ -97,16 +113,17 @@ module Saci
       def self.reset! : Nil
         @@mutex.synchronize do
           @@db = nil
-          @@lock_timeout = DEFAULT_LOCK_TIMEOUT
-          @@run_retention = DEFAULT_RUN_RETENTION
+          @@lock_timeout = nil
+          @@run_retention = nil
+          @@run_retention_set = nil
           @@last_prune = nil
-          @@ready.clear
+          ready_set.clear
         end
       end
 
       # Creates both tables and their indexes when missing.
       def self.ensure_schema!(db : DB::Database = target_db) : Nil
-        return if @@mutex.synchronize { @@ready.includes?(db.object_id) }
+        return if @@mutex.synchronize { ready_set.includes?(db.object_id) }
         ad = Record.adapter_of(db)
         q = ->(name : String) { Record.quote(name, ad) }
         ts = Record.db_type(:datetime, ad)
@@ -141,7 +158,7 @@ module Saci
           next if Record.index_exists?(RUNS_TABLE, db: db, name: index)
           Record.exec_compat(db, Record::Migration.create_index_sql(ad, RUNS_TABLE, cols, index, if_not_exists: ad != :mysql))
         end
-        @@mutex.synchronize { @@ready << db.object_id }
+        @@mutex.synchronize { ready_set << db.object_id }
       end
 
       # Loads (or creates) the row of `entry` and adopts its due time;

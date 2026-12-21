@@ -175,18 +175,34 @@ module Saci
       %("#{name.gsub(/["\\]/) { |c| "\\#{c}" }}")
     end
 
-    @@rules = [] of Rule
-    @@safelists = [] of (HTTP::Server::Context -> Bool)
-    @@blocklists = [] of (HTTP::Server::Context -> Bool)
+    @@rules : Array(Rule)? = nil
+    @@safelists : Array(HTTP::Server::Context -> Bool)? = nil
+    @@blocklists : Array(HTTP::Server::Context -> Bool)? = nil
     @@mutex = Mutex.new
-    @@store : Store = MemoryStore.new
+    @@store : Store? = nil
     @@store_mutex = Mutex.new
+
+    private def self.rules_list : Array(Rule)
+      @@rules ||= [] of Rule
+    end
+
+    private def self.safelists_list : Array(HTTP::Server::Context -> Bool)
+      @@safelists ||= [] of HTTP::Server::Context -> Bool
+    end
+
+    private def self.blocklists_list : Array(HTTP::Server::Context -> Bool)
+      @@blocklists ||= [] of HTTP::Server::Context -> Bool
+    end
+
+    private def self.store_locked : Store
+      @@store ||= MemoryStore.new
+    end
 
     # Counter backend (default: in-process `MemoryStore`). Swap for
     # `RedisStore` or `DbStore` to share windows across processes:
     # `Saci::Throttle.store = Saci::Throttle::RedisStore.new(url)`.
     def self.store : Store
-      @@store_mutex.synchronize { @@store }
+      @@store_mutex.synchronize { store_locked }
     end
 
     def self.store=(store : Store) : Nil
@@ -207,7 +223,7 @@ module Saci
     # `headers: true` adds `RateLimit-Policy` / `RateLimit` to every
     # response the rule counts, so clients can pace themselves.
     def self.throttle(name : String | Symbol, limit : Int32, period : Time::Span, headers : Bool = false, &discriminator : HTTP::Server::Context -> String?) : Nil
-      @@mutex.synchronize { @@rules << Rule.new(name.to_s, limit, period, discriminator, headers) }
+      @@mutex.synchronize { rules_list << Rule.new(name.to_s, limit, period, discriminator, headers) }
     end
 
     # Multi-window helper: registers one rule per window sharing the same
@@ -241,26 +257,26 @@ module Saci
     end
 
     def self.safelist(&rule : HTTP::Server::Context -> Bool) : Nil
-      @@mutex.synchronize { @@safelists << rule }
+      @@mutex.synchronize { safelists_list << rule }
     end
 
     def self.blocklist(&rule : HTTP::Server::Context -> Bool) : Nil
-      @@mutex.synchronize { @@blocklists << rule }
+      @@mutex.synchronize { blocklists_list << rule }
     end
 
     # Clears rules, lists and counters (spec isolation).
     def self.reset! : Nil
-      store = @@store_mutex.synchronize { @@store }
+      store = @@store_mutex.synchronize { store_locked }
       @@mutex.synchronize do
-        @@rules.clear
-        @@safelists.clear
-        @@blocklists.clear
+        rules_list.clear
+        safelists_list.clear
+        blocklists_list.clear
       end
       store.clear
     end
 
     def self.clear_counts! : Nil
-      store = @@store_mutex.synchronize { @@store }
+      store = @@store_mutex.synchronize { store_locked }
       store.clear
     end
 
@@ -280,13 +296,14 @@ module Saci
     end
 
     def self.blocked?(context : HTTP::Server::Context) : Bool
-      return false if @@mutex.synchronize { @@blocklists.empty? }
-      lists = @@mutex.synchronize { @@blocklists.dup }
+      return false if @@mutex.synchronize { @@blocklists.nil? || @@blocklists.not_nil!.empty? }
+      lists = @@mutex.synchronize { blocklists_list.dup }
       lists.any? { |rule| rule.call(context) }
     end
 
     def self.safelisted?(context : HTTP::Server::Context) : Bool
-      lists = @@mutex.synchronize { @@safelists.dup }
+      return false if @@mutex.synchronize { @@safelists.nil? || @@safelists.not_nil!.empty? }
+      lists = @@mutex.synchronize { safelists_list.dup }
       lists.any? { |rule| rule.call(context) }
     end
 
@@ -302,10 +319,10 @@ module Saci
     # Like `check`, plus the quotas of the rules declared with
     # `headers: true` that counted this request.
     def self.evaluate(context : HTTP::Server::Context) : {Int32?, Array(Quota)}
-      return {nil, EMPTY_QUOTAS} if @@mutex.synchronize { @@rules.empty? }
+      return {nil, EMPTY_QUOTAS} if @@mutex.synchronize { @@rules.nil? || @@rules.not_nil!.empty? }
       quotas = [] of Quota
       return {nil, quotas} if safelisted?(context)
-      rules = @@mutex.synchronize { @@rules.dup }
+      rules = @@mutex.synchronize { rules_list.dup }
       rules.each do |rule|
         key = rule.key_for.call(context)
         next if key.nil?
@@ -337,7 +354,7 @@ module Saci
     # negative once over the limit), or nil when the store is unreachable
     # (fail-open). `bucket_name` defaults to *name*.
     def self.count(name : String, key : String, limit : Int32, period : Time::Span, bucket_name : String = name) : Quota?
-      store = @@store_mutex.synchronize { @@store }
+      store = @@store_mutex.synchronize { store_locked }
       now = Time.utc.to_unix
       period_secs = period.total_seconds.to_i64
       period_secs = 1_i64 if period_secs < 1

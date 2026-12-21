@@ -4,23 +4,86 @@ module Saci
     # concrete class such as `Saci::Geo::Point`). PostgreSQL receives hex
     # EWKB, which both `geometry` and `geography` columns parse, and returns
     # EWKB. Other adapters store EWKB in a BLOB, without spatial functions.
+    # Value stored in the `Value` union for geometry columns.
+    class GeoValue < Saci::Record::CustomValue
+      getter value : Geometry
+
+      def initialize(@value : Geometry)
+      end
+
+      def to_db(adapter : Saci::Record::Adapter) : Saci::Record::Value
+        adapter == :postgres ? @value.to_ewkb_hex : @value.to_ewkb
+      end
+
+      def as_json : JSON::Any
+        @value.as_geojson
+      end
+
+      def to_s(io : IO) : Nil
+        @value.to_s(io)
+      end
+
+      def ==(other : GeoValue) : Bool
+        @value == other.value
+      end
+
+      def ==(other) : Bool
+        false
+      end
+
+      def hash(hasher)
+        @value.hash(hasher)
+      end
+    end
+
+    # Column converters for geometry columns. Non-generic so requiring
+    # `saci/geo` does not instantiate `Record::Type(T)` for every geometry
+    # type unless a model actually uses one.
     module ColumnTypes
+      abstract class Base < Saci::Record::TypeBase
+        abstract def matches?(geom : Geometry) : Bool
+
+        def db_type(adapter : Saci::Record::Adapter) : String
+          Geo.column_db_type(adapter)
+        end
+
+        def to_db(value : Geometry, adapter : Saci::Record::Adapter) : Saci::Record::Value
+          adapter == :postgres ? value.to_ewkb_hex : value.to_ewkb
+        end
+
+        def from_db(raw : Saci::Record::Value) : Geometry?
+          geom = Geo.cast(raw)
+          geom && matches?(geom) ? geom : nil
+        end
+
+        def read(rs : DB::ResultSet, adapter : Saci::Record::Adapter) : Geometry?
+          raw = Saci::Record.read_generic(rs)
+          raw.nil? ? nil : from_db(raw)
+        end
+
+        def read_value(rs : DB::ResultSet, adapter : Saci::Record::Adapter) : Saci::Record::Value
+          value = read(rs, adapter)
+          value.nil? ? nil : GeoValue.new(value)
+        end
+
+        def cast_value(raw : Saci::Record::Value) : Saci::Record::Value
+          value = raw.nil? ? nil : from_db(raw)
+          value.nil? ? nil : GeoValue.new(value)
+        end
+
+        def as_json(value : Geometry) : JSON::Any
+          value.as_geojson
+        end
+      end
+
       {% for klass in %w(Geometry Point LineString Polygon MultiPoint MultiLineString MultiPolygon GeometryCollection) %}
-        class {{klass.id}}Type < Saci::Record::Type(Saci::Geo::{{klass.id}})
-          def db_type(adapter : Saci::Record::Adapter) : String
-            Geo.column_db_type(adapter)
-          end
-
-          def to_db(value : Saci::Geo::{{klass.id}}, adapter : Saci::Record::Adapter) : Saci::Record::Value
-            adapter == :postgres ? value.to_ewkb_hex : value.to_ewkb
-          end
-
-          def from_db(raw : Saci::Record::Value) : Saci::Geo::{{klass.id}}?
-            Geo.cast(raw).try(&.as?(Saci::Geo::{{klass.id}}))
-          end
-
-          def as_json(value : Saci::Geo::{{klass.id}}) : JSON::Any
-            value.as_geojson
+        class {{klass.id}}Type < Base
+          def matches?(geom : Geometry) : Bool
+            {% if klass == "Geometry" %}
+              true
+            {% else %}
+              geom.is_a?(Saci::Geo::{{klass.id}})
+            {% end %}
           end
         end
       {% end %}
@@ -62,15 +125,37 @@ module Saci
     # The geometry held by an attribute value (`record.__saci_get_attr`,
     # `read_attribute`), whatever geometry class the column declares.
     def self.cast(value : Saci::Record::Value) : Geometry?
+      return value.value if value.is_a?(GeoValue)
       return parse?(value) unless value.is_a?(Saci::Record::CustomValue)
-      {% for klass in %w(Geometry Point LineString Polygon MultiPoint MultiLineString MultiPolygon GeometryCollection) %}
-        return value.value if value.is_a?(Saci::Record::TypedValue(Saci::Geo::{{klass.id}}))
-      {% end %}
       nil
     end
   end
 end
 
-{% for klass in %w(Geometry Point LineString Polygon MultiPoint MultiLineString MultiPolygon GeometryCollection) %}
-  Saci::Record.register_type(Saci::Geo::{{klass.id}}, Saci::Geo::ColumnTypes::{{klass.id}}Type.new)
-{% end %}
+module Saci::Record
+  def self.ensure_geo_column_type(name : String) : Nil
+    {% for klass in %w(Geometry Point LineString Polygon MultiPoint MultiLineString MultiPolygon GeometryCollection) %}
+      unless registered_type?(Saci::Geo::{{klass.id}}.name)
+        register_builtin_type(Saci::Geo::{{klass.id}}.name, Saci::Geo::ColumnTypes::{{klass.id}}Type.new)
+      end
+    {% end %}
+  end
+
+  {% for klass in %w(Geometry Point LineString Polygon MultiPoint MultiLineString MultiPolygon GeometryCollection) %}
+    def self.type_for(klass : Saci::Geo::{{klass.id}}.class) : Saci::Geo::ColumnTypes::{{klass.id}}Type
+      ensure_geo_column_type(klass.name)
+      type = registered_type?(klass.name) || raise ArgumentError.new(
+        "No column type registered for #{klass}; call Saci::Record.register_type(#{klass}, ...) at boot")
+      type.as(Saci::Geo::ColumnTypes::{{klass.id}}Type)
+    end
+
+    def self.cast_custom(klass : Saci::Geo::{{klass.id}}.class, value : Value) : Saci::Geo::{{klass.id}}?
+      converted = type_for(klass).cast_value(value)
+      converted.is_a?(Saci::Geo::GeoValue) ? converted.value.as?(Saci::Geo::{{klass.id}}) : nil
+    end
+  {% end %}
+
+  def self.wrap_custom(value : Saci::Geo::Geometry?, type : TypeBase) : Value
+    value.nil? ? nil : Saci::Geo::GeoValue.new(value)
+  end
+end

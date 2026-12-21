@@ -1988,9 +1988,29 @@ module Saci
 
     @@writer_pool : WriterPool? = nil
     @@writer_pool_mutex = Mutex.new
-    class_property writer_pool_size : Int32 = 32
+    @@writer_pool_size : Int32? = nil
+    @@write_timeout : Time::Span? = nil
+    @@write_timeout_set : Bool? = nil
+
+    def self.writer_pool_size : Int32
+      @@writer_pool_size || 32
+    end
+
+    def self.writer_pool_size=(value : Int32) : Int32
+      @@writer_pool_size = value
+      value
+    end
+
     # Max time one frame write may block before the peer is dropped.
-    class_property write_timeout : Time::Span? = 10.seconds
+    def self.write_timeout : Time::Span?
+      @@write_timeout_set == true ? @@write_timeout : 10.seconds
+    end
+
+    def self.write_timeout=(value : Time::Span?) : Time::Span?
+      @@write_timeout = value
+      @@write_timeout_set = true
+      value
+    end
 
     def self.writer_pool : WriterPool
       @@writer_pool || @@writer_pool_mutex.synchronize { @@writer_pool ||= WriterPool.new(writer_pool_size) }
@@ -2061,7 +2081,16 @@ module Saci
     end
 
     @@detached_pool : DetachedPool? = nil
-    class_property detached_pool_size : Int32 = 64
+    @@detached_pool_size : Int32? = nil
+
+    def self.detached_pool_size : Int32
+      @@detached_pool_size || 64
+    end
+
+    def self.detached_pool_size=(value : Int32) : Int32
+      @@detached_pool_size = value
+      value
+    end
 
     def self.detached_pool : DetachedPool
       @@detached_pool || @@writer_pool_mutex.synchronize { @@detached_pool ||= DetachedPool.new(detached_pool_size) }
@@ -2083,7 +2112,16 @@ module Saci
       end
     end
 
-    class_property socket_buffer_size : Int32 = 512
+    @@socket_buffer_size : Int32? = nil
+
+    def self.socket_buffer_size : Int32
+      @@socket_buffer_size || 512
+    end
+
+    def self.socket_buffer_size=(value : Int32) : Int32
+      @@socket_buffer_size = value
+      value
+    end
 
     # Gives back the buffers an upgraded socket inherited from HTTP request
     # handling (see `socket_compaction.cr`): the TCP socket keeps a
