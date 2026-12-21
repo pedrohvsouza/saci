@@ -563,11 +563,12 @@ module Saci
         end
 
         def self.__saci_column_names : Array(Tuple(String, String))
-          {% if custom %}
-            previous_def + [{ {{decl.var.stringify}}, {{ptype.id}}.name }]
-          {% else %}
-            previous_def + [{ {{decl.var.stringify}}, {{stype}} }]
-          {% end %}
+          @@__saci_column_names_cache ||=
+            {% if custom %}
+              previous_def + [{ {{decl.var.stringify}}, {{ptype.id}}.name }]
+            {% else %}
+              previous_def + [{ {{decl.var.stringify}}, {{stype}} }]
+            {% end %}
         end
 
         def __saci_set_attr(key : String, value : Saci::Record::Value) : Bool
@@ -746,8 +747,12 @@ module Saci
         end
       end
 
+      @@__saci_column_names_cache : Array(Tuple(String, String))? = nil
+
+      EMPTY_COLUMN_NAMES = [] of Tuple(String, String)
+
       def self.__saci_column_names : Array(Tuple(String, String))
-        [] of Tuple(String, String)
+        EMPTY_COLUMN_NAMES
       end
 
       def __saci_set_attr(key : String, value : Saci::Record::Value) : Bool
