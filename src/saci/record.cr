@@ -507,6 +507,10 @@ module Saci
     # `connection=` (the database's own URI is recorded when it is opened).
     class_property sqlite_foreign_keys : Bool = true
 
+    # Enables the per-model SQL text cache. Disable for differential tests or
+    # debugging (queries then render SQL on every call).
+    class_property sql_cache_enabled : Bool = true
+
     private def self.apply_sqlite_tuning(db : DB::Database, url : String?) : Nil
       # SQLite tuning for web workloads, applied to every pooled connection
       # (existing and future): WAL lets readers proceed during writes,

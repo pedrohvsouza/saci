@@ -141,6 +141,16 @@ module Saci
         Record.connection
       end
 
+      @@__saci_sql_cache = Saci::Record::SqlCache.new
+
+      def self.__saci_sql_cache : Saci::Record::SqlCache
+        @@__saci_sql_cache
+      end
+
+      def self.clear_sql_cache : Nil
+        @@__saci_sql_cache.clear
+      end
+
       # Runs the block in a transaction. `isolation:` (G21) accepts
       # `:serializable`, `:repeatable_read`, `:read_committed` and
       # `:read_uncommitted`; PostgreSQL emits `BEGIN ISOLATION LEVEL …` and
@@ -1531,6 +1541,19 @@ module Saci
         __saci_update_pairs(pairs)
       end
 
+      private def cached_write_sql(key : String, & : -> String) : String
+        unless Saci::Record.sql_cache_enabled
+          return yield
+        end
+        cache = self.class.__saci_sql_cache
+        if sql = cache.fetch(key)
+          return sql
+        end
+        sql = yield
+        cache.store(key, sql)
+        sql
+      end
+
       # Direct column write shared by `update_columns` and `touch`.
       # Pairs carry native values (encoded per adapter for SQL only, so
       # in-memory attributes keep their declared types).
@@ -1542,26 +1565,35 @@ module Saci
         __saci_tenant_check_update!(pairs)
         conn = self.class.connection
         ad = Record.adapter_of(conn)
-        vals = Array(Value).new(pairs.size + 1)
-        cap = 7 + Record.quoted_identifier_size(self.class.table_name, ad) + 5 + 7 + Record.quoted_identifier_size(pk, ad) + 4
-        pairs.each_with_index do |(n, _), i|
-          cap += (i > 0 ? 2 : 0) + Record.quoted_identifier_size(n, ad) + 4
+        key = String.build do |io|
+          io << 'P' << Record.adapter_cache_code(ad) << pk.bytesize << ':' << pk
+          io << pairs.size << ';'
+          pairs.each { |(n, _)| io << n.bytesize << ':' << n << ';' }
         end
-        sql = String.build(cap) do |io|
-          io << "UPDATE "
-          Record.quote_into(io, self.class.table_name, ad)
-          io << " SET "
-          first = true
-          pairs.each do |(n, v)|
-            io << ", " unless first
-            first = false
-            Record.quote_into(io, n, ad)
-            io << " = ?"
-            vals << Record.to_db(self.class.__saci_encode_column(n, v), ad)
+        sql = cached_write_sql(key) do
+          cap = 7 + Record.quoted_identifier_size(self.class.table_name, ad) + 5 + 7 + Record.quoted_identifier_size(pk, ad) + 4
+          pairs.each_with_index do |(n, _), i|
+            cap += (i > 0 ? 2 : 0) + Record.quoted_identifier_size(n, ad) + 4
           end
-          io << " WHERE "
-          Record.quote_into(io, pk, ad)
-          io << " = ?"
+          String.build(cap) do |io|
+            io << "UPDATE "
+            Record.quote_into(io, self.class.table_name, ad)
+            io << " SET "
+            first = true
+            pairs.each do |(n, _)|
+              io << ", " unless first
+              first = false
+              Record.quote_into(io, n, ad)
+              io << " = ?"
+            end
+            io << " WHERE "
+            Record.quote_into(io, pk, ad)
+            io << " = ?"
+          end
+        end
+        vals = Array(Value).new(pairs.size + 1)
+        pairs.each do |(n, v)|
+          vals << Record.to_db(self.class.__saci_encode_column(n, v), ad)
         end
         vals << Record.to_db(pk_val, ad)
         Record.exec_compat(conn, sql, vals)
@@ -1590,7 +1622,13 @@ module Saci
             __saci_run_dependents
             conn = self.class.connection
             ad = Record.adapter_of(conn)
-            Record.exec_compat(conn, "DELETE FROM #{Record.quote(self.class.table_name, ad)} WHERE #{Record.quote(pk, ad)} = ?", [Record.to_db(pk_val, ad)] of Value)
+            key = String.build do |io|
+              io << 'D' << Record.adapter_cache_code(ad) << pk.bytesize << ':' << pk
+            end
+            sql = cached_write_sql(key) do
+              "DELETE FROM #{Record.quote(self.class.table_name, ad)} WHERE #{Record.quote(pk, ad)} = ?"
+            end
+            Record.exec_compat(conn, sql, [Record.to_db(pk_val, ad)] of Value)
             @destroyed = true
             deleted = true
           end
@@ -1705,11 +1743,35 @@ module Saci
         use_cols = cols.reject do |(n, _)|
           (n == pk && pk_val.nil?) || (n != pk && __saci_get_attr(n).nil?)
         end
-        table = Record.quote(self.class.table_name, ad)
+        key = String.build do |io|
+          io << 'I' << Record.adapter_cache_code(ad) << pk.bytesize << ':' << pk
+          io << use_cols.size << ';'
+          use_cols.each { |(n, _)| io << n.bytesize << ':' << n << ';' }
+        end
+        sql = cached_write_sql(key) do
+          table = Record.quote(self.class.table_name, ad)
+          if use_cols.empty?
+            if ad == :postgres
+              "INSERT INTO #{table} DEFAULT VALUES RETURNING #{Record.quote(pk, ad)}"
+            elsif ad == :mysql
+              "INSERT INTO #{table} () VALUES ()"
+            else
+              "INSERT INTO #{table} DEFAULT VALUES"
+            end
+          else
+            names = use_cols.map { |(n, _)| Record.quote(n, ad) }
+            placeholders = use_cols.map { "?" }.join(", ")
+            if ad == :postgres
+              "INSERT INTO #{table} (#{names.join(", ")}) VALUES (#{placeholders}) RETURNING #{Record.quote(pk, ad)}"
+            else
+              "INSERT INTO #{table} (#{names.join(", ")}) VALUES (#{placeholders})"
+            end
+          end
+        end
         if use_cols.empty?
           if ad == :postgres
             new_id : Value = nil
-            Record.query_compat(conn, "INSERT INTO #{table} DEFAULT VALUES RETURNING #{Record.quote(pk, ad)}") do |rs|
+            Record.query_compat(conn, sql) do |rs|
               rs.each { new_id = Record.read_typed(rs, pk_type, ad) }
             end
             __saci_set_attr(pk, new_id) if pk_val.nil?
@@ -1717,29 +1779,22 @@ module Saci
             # NOTE: the id is read from the insert's own ExecResult (same
             # pooled connection) — never via a separate query. MySQL has no
             # `DEFAULT VALUES` syntax (`INSERT INTO t () VALUES ()` instead).
-            empty_sql = ad == :mysql ? "INSERT INTO #{table} () VALUES ()" : "INSERT INTO #{table} DEFAULT VALUES"
-            res = Record.exec_compat(conn, empty_sql)
+            res = Record.exec_compat(conn, sql)
             if pk_val.nil?
               __saci_set_attr(pk, res.last_insert_id)
             end
           end
         else
-          names = use_cols.map { |(n, _)| Record.quote(n, ad) }
-          placeholders = use_cols.map { "?" }.join(", ")
           values = use_cols.map { |(n, _)| Record.to_db(self.class.__saci_encode_column(n, __saci_get_attr(n)), ad) }
           if ad == :postgres
             # crystal-pg has no `last_insert_id` — RETURNING instead.
             new_id = nil
-            Record.query_compat(conn,
-              "INSERT INTO #{table} (#{names.join(", ")}) VALUES (#{placeholders}) RETURNING #{Record.quote(pk, ad)}",
-              values) do |rs|
+            Record.query_compat(conn, sql, values) do |rs|
               rs.each { new_id = Record.read_typed(rs, pk_type, ad) }
             end
             __saci_set_attr(pk, new_id) if pk_val.nil?
           else
-            res = Record.exec_compat(conn,
-              "INSERT INTO #{table} (#{names.join(", ")}) VALUES (#{placeholders})",
-              values)
+            res = Record.exec_compat(conn, sql, values)
             if pk_val.nil?
               __saci_set_attr(pk, res.last_insert_id)
             end
@@ -1760,46 +1815,61 @@ module Saci
           raise StaleObjectError.new("#{self.class} has a nil #{lock_col}; cannot update with optimistic locking")
         end
         columns = self.class.__saci_column_names
-        values = Array(Value).new(columns.size + 2)
-        cap = 7 + Record.quoted_identifier_size(self.class.table_name, ad) + 5 + 7 + Record.quoted_identifier_size(pk, ad) + 4
-        first_col = true
-        columns.each do |(n, _)|
-          next if n == pk || n == lock_col
-          cap += (first_col ? 0 : 2) + Record.quoted_identifier_size(n, ad) + 4
-          first_col = false
+        key = String.build do |io|
+          io << 'U' << Record.adapter_cache_code(ad) << pk.bytesize << ':' << pk
+          if lc = lock_col
+            io << 'L' << lc.bytesize << ':' << lc
+          else
+            io << 'N'
+          end
         end
-        if lock_col
-          cap += (first_col ? 0 : 2) + Record.quoted_identifier_size(lock_col, ad) + 4
-          cap += 5 + Record.quoted_identifier_size(lock_col, ad) + 4
-        end
-        sql = String.build(cap) do |io|
-          io << "UPDATE "
-          Record.quote_into(io, self.class.table_name, ad)
-          io << " SET "
-          first = true
+        sql = cached_write_sql(key) do
+          cap = 7 + Record.quoted_identifier_size(self.class.table_name, ad) + 5 + 7 + Record.quoted_identifier_size(pk, ad) + 4
+          first_col = true
           columns.each do |(n, _)|
             next if n == pk || n == lock_col
-            io << ", " unless first
-            first = false
-            Record.quote_into(io, n, ad)
-            io << " = ?"
-            values << Record.to_db(self.class.__saci_encode_column(n, __saci_get_attr(n)), ad)
+            cap += (first_col ? 0 : 2) + Record.quoted_identifier_size(n, ad) + 4
+            first_col = false
           end
-          if lock_col
-            new_lock = (Record.to_i64(lock_val) || 0_i64) + 1
-            io << ", " unless first
-            Record.quote_into(io, lock_col, ad)
-            io << " = ?"
-            values << new_lock
+          if lc = lock_col
+            cap += (first_col ? 0 : 2) + Record.quoted_identifier_size(lc, ad) + 4
+            cap += 5 + Record.quoted_identifier_size(lc, ad) + 4
           end
-          io << " WHERE "
-          Record.quote_into(io, pk, ad)
-          io << " = ?"
-          if lock_col
-            io << " AND "
-            Record.quote_into(io, lock_col, ad)
+          String.build(cap) do |io|
+            io << "UPDATE "
+            Record.quote_into(io, self.class.table_name, ad)
+            io << " SET "
+            first = true
+            columns.each do |(n, _)|
+              next if n == pk || n == lock_col
+              io << ", " unless first
+              first = false
+              Record.quote_into(io, n, ad)
+              io << " = ?"
+            end
+            if lc = lock_col
+              io << ", " unless first
+              Record.quote_into(io, lc, ad)
+              io << " = ?"
+            end
+            io << " WHERE "
+            Record.quote_into(io, pk, ad)
             io << " = ?"
+            if lc = lock_col
+              io << " AND "
+              Record.quote_into(io, lc, ad)
+              io << " = ?"
+            end
           end
+        end
+        values = Array(Value).new(columns.size + 2)
+        columns.each do |(n, _)|
+          next if n == pk || n == lock_col
+          values << Record.to_db(self.class.__saci_encode_column(n, __saci_get_attr(n)), ad)
+        end
+        if lock_col
+          new_lock = (Record.to_i64(lock_val) || 0_i64) + 1
+          values << new_lock
         end
         values << Record.to_db(pk_val, ad)
         values << Record.to_db(lock_val, ad) if lock_col
@@ -2027,7 +2097,7 @@ module Saci
       def self.find(id : Value) : self
         pk = __saci_primary_key
         ad = Record.adapter_of(connection)
-        where("#{Record.quote(pk, ad)} = ?", [Record.to_db(__saci_coerce_column(pk, id), ad)] of Value).first ||
+        all.__saci_where_eq(pk, Record.to_db(__saci_coerce_column(pk, id), ad)).first ||
           raise RecordNotFound.new("Couldn't find #{self.name} with '#{pk}'=#{id}")
       end
 
@@ -2035,7 +2105,7 @@ module Saci
       def self.find?(id : Value) : self?
         pk = __saci_primary_key
         ad = Record.adapter_of(connection)
-        where("#{Record.quote(pk, ad)} = ?", [Record.to_db(__saci_coerce_column(pk, id), ad)] of Value).first
+        all.__saci_where_eq(pk, Record.to_db(__saci_coerce_column(pk, id), ad)).first
       end
 
       def self.find_by(**conds : Object) : self?

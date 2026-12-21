@@ -28,6 +28,44 @@ module Saci
       property habtm_afk : String? = nil
     end
 
+    # Bounded, thread-safe per-model cache of rendered SQL text keyed by
+    # query shape. Once `MAX_ENTRIES` distinct shapes are stored, new shapes
+    # are rendered without being cached.
+    class SqlCache
+      MAX_ENTRIES = 256
+
+      @entries = {} of String => String
+      @mutex = Mutex.new
+
+      def fetch(key : String) : String?
+        @mutex.synchronize { @entries[key]? }
+      end
+
+      def store(key : String, value : String) : Nil
+        @mutex.synchronize do
+          return if @entries.has_key?(key) || @entries.size >= MAX_ENTRIES
+          @entries[key] = value
+        end
+      end
+
+      def clear : Nil
+        @mutex.synchronize { @entries.clear }
+      end
+
+      def size : Int32
+        @mutex.synchronize { @entries.size }
+      end
+    end
+
+    def self.adapter_cache_code(ad : Adapter) : Char
+      case ad
+      when :sqlite   then 's'
+      when :postgres then 'p'
+      when :mysql    then 'm'
+      else                'x'
+      end
+    end
+
     # Chainable, Rails-relation-like query builder.
     #
     # ```
@@ -116,9 +154,26 @@ module Saci
       # False on `__saci_table_query` relations (uniqueness checks), which
       # span every STI class in the table and load all rows as `T`.
       @__saci_sti_dispatch = true
+      @__saci_cache_unsafe = false
 
       def __saci_without_sti_dispatch : self
         @__saci_sti_dispatch = false
+        self
+      end
+
+      # :nodoc:
+      def __saci_cache_unsafe=(value : Bool) : Bool
+        @__saci_cache_unsafe = value
+      end
+
+      # :nodoc:
+      def __saci_cache_unsafe? : Bool
+        @__saci_cache_unsafe
+      end
+
+      # :nodoc:
+      def __saci_mark_cache_unsafe : self
+        @__saci_cache_unsafe = true
         self
       end
 
@@ -129,6 +184,7 @@ module Saci
         query.__saci_without_sti_dispatch unless @__saci_sti_dispatch
         query.__saci_strict_loading_flag = @__saci_strict_loading_flag
         query.__saci_eager_loads = @__saci_eager_loads
+        query.__saci_cache_unsafe = @__saci_cache_unsafe
         query
       end
 
@@ -143,21 +199,26 @@ module Saci
         new_conds.concat(@conditions)
         new_params = Array(Value).new(@params.size + conds.size)
         new_params.concat(@params)
+        unsafe = @__saci_cache_unsafe
         conds.each do |key, value|
           name = key.to_s
           if blind_column = @klass.__saci_blind_index_column(name)
+            unsafe = true if value.nil? || value.is_a?(Array)
             sql, binds = blind_index_condition(name, blind_column, value, ad, negate: false)
             new_conds << sql
             new_params.concat(binds)
             next
           end
           if value.nil?
+            unsafe = true
             new_conds << condition_sql(name, " IS NULL", ad)
           elsif value.is_a?(Array) && !string_array_column?(name)
+            unsafe = true
             sql, binds = array_condition(name, value, ad, negate: false)
             new_conds << sql
             new_params.concat(binds)
           elsif value.is_a?(Range)
+            unsafe = true
             b = value.begin
             e = value.end
             if b.nil? && e.nil?
@@ -179,7 +240,9 @@ module Saci
             new_params << Record.to_db(@klass.__saci_query_value(name, value), ad)
           end
         end
-        spawn(new_conds, new_params)
+        result = spawn(new_conds, new_params)
+        result.__saci_cache_unsafe = unsafe
+        result
       end
 
       # `where("views > ?", 10)`
@@ -189,7 +252,7 @@ module Saci
         new_params = Array(Value).new(@params.size + args.size)
         new_params.concat(@params)
         args.each { |a| new_params << Record.to_db(a, ad) }
-        spawn(new_conds, new_params)
+        spawn(new_conds, new_params).__saci_mark_cache_unsafe
       end
 
       # `where` with an explicit bind array (dynamic-length `IN (...)` lists,
@@ -200,12 +263,21 @@ module Saci
         new_params = Array(Value).new(@params.size + args.size)
         new_params.concat(@params)
         args.each { |a| new_params << Record.to_db(a, ad) }
-        spawn(new_conds, new_params)
+        spawn(new_conds, new_params).__saci_mark_cache_unsafe
       end
 
       # `where("published IS NOT NULL")` — raw condition without binds.
       def where(sql : String) : Query(T)
-        spawn(conditions: append_string(@conditions, "(#{sql})"))
+        spawn(conditions: append_string(@conditions, "(#{sql})")).__saci_mark_cache_unsafe
+      end
+
+      # :nodoc:
+      def __saci_where_eq(column : String, value : Value) : Query(T)
+        ad = adapter
+        spawn(
+          conditions: append_string(@conditions, "(#{condition_sql(column, " = ?", ad)})"),
+          params: append_param(@params, value),
+        )
       end
 
       # `where.not(title: "x")` — hash negation (`nil` becomes `IS NOT NULL`,
@@ -216,17 +288,21 @@ module Saci
         new_conds.concat(@conditions)
         new_params = Array(Value).new(@params.size + conds.size)
         new_params.concat(@params)
+        unsafe = @__saci_cache_unsafe
         conds.each do |key, value|
           name = key.to_s
           if blind_column = @klass.__saci_blind_index_column(name)
+            unsafe = true if value.nil? || value.is_a?(Array)
             sql, binds = blind_index_condition(name, blind_column, value, ad, negate: true)
             new_conds << sql
             new_params.concat(binds)
             next
           end
           if value.nil?
+            unsafe = true
             new_conds << condition_sql(name, " IS NOT NULL", ad)
           elsif value.is_a?(Array) && !string_array_column?(name)
+            unsafe = true
             sql, binds = array_condition(name, value, ad, negate: true)
             new_conds << sql
             new_params.concat(binds)
@@ -237,7 +313,9 @@ module Saci
             new_params << Record.to_db(@klass.__saci_query_value(name, value), ad)
           end
         end
-        spawn(new_conds, new_params)
+        result = spawn(new_conds, new_params)
+        result.__saci_cache_unsafe = unsafe
+        result
       end
 
       # Hash-condition SQL for an `Array` value (Rails semantics):
@@ -323,14 +401,18 @@ module Saci
       def or(other : Query(T)) : Query(T)
         left = @conditions.empty? ? "1 = 1" : @conditions.map { |c| "(#{c})" }.join(" AND ")
         right = other.@conditions.empty? ? "1 = 1" : other.@conditions.map { |c| "(#{c})" }.join(" AND ")
-        spawn(conditions: ["((#{left}) OR (#{right}))"], params: @params + other.@params)
+        result = spawn(conditions: ["((#{left}) OR (#{right}))"], params: @params + other.@params)
+        result.__saci_cache_unsafe = @__saci_cache_unsafe || other.__saci_cache_unsafe?
+        result
       end
 
       # `Post.where(a: 1).and(Post.where(b: 2))` — ANDs another relation's
       # conditions into the receiver (Rails requires structurally
       # compatible relations; Saci keeps the receiver's other scopes).
       def and(other : Query(T)) : Query(T)
-        spawn(conditions: @conditions + other.@conditions, params: @params + other.@params)
+        result = spawn(conditions: @conditions + other.@conditions, params: @params + other.@params)
+        result.__saci_cache_unsafe = @__saci_cache_unsafe || other.__saci_cache_unsafe?
+        result
       end
 
       # `merge(other)` — folds another relation's scope into this one.
@@ -345,7 +427,7 @@ module Saci
         other.@nested_includes.each do |k, v|
           merged_nested[k] = ((merged_nested[k]? || [] of String) + v).uniq
         end
-        spawn(
+        result = spawn(
           conditions: @conditions + other.@conditions,
           params: @params + other.@params,
           order: other.@order.empty? ? @order : other.@order,
@@ -365,6 +447,8 @@ module Saci
           references: (@references + other.@references).uniq,
           having_params: @having_params + other.@having_params,
         )
+        result.__saci_cache_unsafe = @__saci_cache_unsafe || other.__saci_cache_unsafe?
+        result
       end
 
       # `rewhere(published: true)` — replaces every existing WHERE clause.
@@ -448,7 +532,9 @@ module Saci
       def select(*cols : String | Symbol) : Query(T)
         raise ArgumentError.new("select requires at least one column") if cols.empty?
         frags = cols.to_a.map { |c| c.is_a?(Symbol) ? qualified(c.to_s) : c.to_s }
-        spawn(select_cols: frags)
+        result = spawn(select_cols: frags)
+        result.__saci_cache_unsafe = true if cols.any? { |c| c.is_a?(String) }
+        result
       end
 
       # `distinct` — `SELECT DISTINCT ...`.
@@ -465,13 +551,15 @@ module Saci
       def group(*cols : String | Symbol) : GroupedQuery(T)
         raise ArgumentError.new("group requires at least one column") if cols.empty?
         quoted = cols.to_a.map { |c| c.is_a?(Symbol) ? qualified(c.to_s) : c.to_s }
-        GroupedQuery(T).new(spawn(group_cols: quoted))
+        q = spawn(group_cols: quoted)
+        q.__saci_cache_unsafe = true if cols.any? { |c| c.is_a?(String) }
+        GroupedQuery(T).new(q)
       end
 
       # `joins("INNER JOIN stories ON stories.id = comments.story_id")` —
       # raw SQL appended after FROM (accumulates across calls).
       def joins(sql : String) : Query(T)
-        spawn(joins: @joins + [sql])
+        spawn(joins: @joins + [sql]).__saci_mark_cache_unsafe
       end
 
       # `joins(:story)` — symbol form resolving the association's foreign
@@ -621,14 +709,18 @@ module Saci
       def reselect(*cols : String | Symbol) : Query(T)
         return reselect if cols.empty?
         frags = cols.to_a.map { |c| c.is_a?(Symbol) ? qualified(c.to_s) : c.to_s }
-        spawn(select_cols: frags)
+        result = spawn(select_cols: frags)
+        result.__saci_cache_unsafe = true if cols.any? { |c| c.is_a?(String) }
+        result
       end
 
       # `regroup(:tag_id)` — replaces the GROUP BY list on a relation (use
       # `group(...)` when grouped aggregates are wanted).
       def regroup(*cols : String | Symbol) : Query(T)
         quoted = cols.to_a.map { |c| c.is_a?(Symbol) ? qualified(c.to_s) : c.to_s }
-        spawn(group_cols: quoted)
+        result = spawn(group_cols: quoted)
+        result.__saci_cache_unsafe = true if cols.any? { |c| c.is_a?(String) }
+        result
       end
 
       # `annotate("load published posts")` — prefixes emitted SQL with
@@ -672,14 +764,14 @@ module Saci
       # clause, e.g. `"FOR SHARE"`) to SELECTs. SQLite has no row locks and
       # MySQL is left as a documented no-op in this implementation.
       def lock(clause : String = "FOR UPDATE") : Query(T)
-        spawn(lock_clause: clause)
+        spawn(lock_clause: clause).__saci_mark_cache_unsafe
       end
 
       # `from("posts PARTITION (...)")` / `from("(SELECT ...) AS posts")` —
       # replaces the FROM source for SELECT/COUNT/pluck/EXPLAIN. UPDATE and
       # DELETE always target the model's real table.
       def from(source : String) : Query(T)
-        spawn(from_clause: source)
+        spawn(from_clause: source).__saci_mark_cache_unsafe
       end
 
       # `having("COUNT(*) > ?", 1)` — raw condition with binds, appended to
@@ -690,11 +782,11 @@ module Saci
         new_params = Array(Value).new(@having_params.size + args.size)
         new_params.concat(@having_params)
         args.each { |a| new_params << Record.to_db(a, ad) }
-        spawn(having: append_string(@having, "(#{sql})"), having_params: new_params)
+        spawn(having: append_string(@having, "(#{sql})"), having_params: new_params).__saci_mark_cache_unsafe
       end
 
       def having(sql : String) : Query(T)
-        spawn(having: @having + ["(#{sql})"])
+        spawn(having: @having + ["(#{sql})"]).__saci_mark_cache_unsafe
       end
 
       def having(sql : String, args : Array(Value)) : Query(T)
@@ -702,7 +794,7 @@ module Saci
         new_params = Array(Value).new(@having_params.size + args.size)
         new_params.concat(@having_params)
         args.each { |a| new_params << Record.to_db(a, ad) }
-        spawn(having: append_string(@having, "(#{sql})"), having_params: new_params)
+        spawn(having: append_string(@having, "(#{sql})"), having_params: new_params).__saci_mark_cache_unsafe
       end
 
       # `having(count: 2)` — hash form (`NULL` becomes `IS NULL`, an `Array`
@@ -713,11 +805,14 @@ module Saci
         new_conds.concat(@having)
         new_params = Array(Value).new(@having_params.size + conds.size)
         new_params.concat(@having_params)
+        unsafe = @__saci_cache_unsafe
         conds.each do |key, value|
           name = key.to_s
           if value.nil?
+            unsafe = true
             new_conds << condition_sql(name, " IS NULL", ad)
           elsif value.is_a?(Array)
+            unsafe = true
             sql, binds = array_condition(name, value, ad, negate: false)
             new_conds << sql
             new_params.concat(binds)
@@ -726,7 +821,9 @@ module Saci
             new_params << Record.to_db(value, ad)
           end
         end
-        spawn(having: new_conds, having_params: new_params)
+        result = spawn(having: new_conds, having_params: new_params)
+        result.__saci_cache_unsafe = unsafe
+        result
       end
 
       # `optimizer_hints("INDEX(posts idx_posts_title)")` — documented
@@ -786,7 +883,7 @@ module Saci
           branches << "WHEN #{sql_literal(v, ad)} THEN #{i + 1}"
         end
         expr = "CASE #{qualified(col)} #{branches.join(" ")} ELSE #{values.size + 1} END"
-        spawn(order: [expr] + @order)
+        spawn(order: [expr] + @order).__saci_mark_cache_unsafe
       end
 
       # Renders a value as an inline SQL literal (used by `in_order_of`,
@@ -827,7 +924,7 @@ module Saci
 
       # Raw SQL ordering, e.g. `order_raw("RANDOM()")`.
       def order_raw(sql : String) : Query(T)
-        spawn(order: append_string(@order, sql))
+        spawn(order: append_string(@order, sql)).__saci_mark_cache_unsafe
       end
 
       def limit(n : Int) : Query(T)
@@ -1821,6 +1918,21 @@ module Saci
         select_sql(ad)
       end
 
+      # :nodoc:
+      def __saci_count_sql(ad : Adapter = adapter) : String
+        count_sql(ad)
+      end
+
+      # :nodoc:
+      def __saci_query_args : Array(Value)
+        query_args
+      end
+
+      # :nodoc:
+      def __saci_clear_sql_cache : Nil
+        @klass.clear_sql_cache
+      end
+
       # Group columns for `GroupedQuery` (empty on plain queries).
       def __saci_group_cols : Array(String)
         @group_cols.dup
@@ -2211,9 +2323,186 @@ module Saci
         cap
       end
 
+      private def write_cache_int(io : IO, value : Int32?) : Nil
+        if value
+          v = value.to_i64
+          io.write_byte('+'.ord.to_u8)
+          if v < 0
+            io.write_byte('-'.ord.to_u8)
+            v = -v
+          end
+          digits = uninitialized StaticArray(UInt8, 10)
+          i = 10
+          loop do
+            i -= 1
+            digits[i] = ('0'.ord + (v % 10)).to_u8
+            v //= 10
+            break if v <= 0
+          end
+          while i < 10
+            io.write_byte(digits[i])
+            i += 1
+          end
+          io.write_byte(';'.ord.to_u8)
+        else
+          io.write_byte('-'.ord.to_u8)
+          io.write_byte(';'.ord.to_u8)
+        end
+      end
+
+      private def write_cache_string(io : IO, value : String) : Nil
+        write_cache_int(io, value.bytesize)
+        io << value << ';'
+      end
+
+      private def write_cache_strings(io : IO, values : Array(String)) : Nil
+        write_cache_int(io, values.size)
+        values.each { |v| write_cache_string(io, v) }
+      end
+
+      private def cache_int_len(value : Int32?) : Int32
+        if value
+          v = value.to_i64
+          len = 2
+          if v < 0
+            len += 1
+            v = -v
+          end
+          loop do
+            len += 1
+            v //= 10
+            break if v <= 0
+          end
+          len
+        else
+          2
+        end
+      end
+
+      private def cache_string_len(value : String) : Int32
+        cache_int_len(value.bytesize) + value.bytesize + 1
+      end
+
+      private def cache_strings_len(values : Array(String)) : Int32
+        len = cache_int_len(values.size)
+        values.each { |v| len += cache_string_len(v) }
+        len
+      end
+
+      private def sql_cache_key_capacity(kind : Char, columns : Array(String)? = nil, extra_columns : Array(String)? = nil, limit_override : Int32? = nil) : Int32
+        cap = 2
+        if kind == 's'
+          cap += 1
+          cap += cache_int_len(@limit) + cache_int_len(@offset) + cache_int_len(limit_override)
+          cap += cache_strings_len(@conditions) + cache_strings_len(@order) + cache_strings_len(@joins)
+          cap += cache_strings_len(@group_cols) + cache_strings_len(@having) + cache_strings_len(@annotations)
+          if sc = @select_cols
+            cap += cache_strings_len(sc)
+          end
+          if cols = columns
+            cap += cache_strings_len(cols)
+          end
+          if extra = extra_columns
+            cap += cache_strings_len(extra)
+          end
+          if from = @from_clause
+            cap += cache_string_len(from)
+          end
+          if lock = @lock_clause
+            cap += cache_string_len(lock)
+          end
+        elsif kind == 'c'
+          cap += 1
+          cap += cache_strings_len(@conditions) + cache_strings_len(@joins)
+          cap += cache_strings_len(@having) + cache_strings_len(@annotations)
+          if from = @from_clause
+            cap += cache_string_len(from)
+          end
+        else
+          cap += cache_strings_len(@conditions)
+        end
+        cap
+      end
+
+      # Shape key for the SQL text cache; nil when the query cannot be cached
+      # safely (raw SQL/values embedded in SQL, tenant scoping, disabled cache).
+      private def sql_cache_key(ad : Adapter, kind : Char, columns : Array(String)? = nil, extra_columns : Array(String)? = nil, limit_override : Int32? = nil) : String?
+        return nil unless Saci::Record.sql_cache_enabled
+        return nil if @__saci_cache_unsafe
+        return nil unless @klass.__saci_tenant_column.nil?
+        unless @joins.empty?
+          @joins.each do |j|
+            return nil if j.includes?(Saci::Tenant::JOIN_OPEN)
+          end
+        end
+        String.build(sql_cache_key_capacity(kind, columns, extra_columns, limit_override)) do |io|
+          io << kind << Record.adapter_cache_code(ad)
+          if kind == 's'
+            flags = 0
+            flags |= 1 if @distinct_flag
+            flags |= 2 unless @select_cols.nil?
+            flags |= 4 unless columns.nil?
+            flags |= 8 unless extra_columns.nil?
+            flags |= 16 unless @from_clause.nil?
+            flags |= 32 unless @lock_clause.nil?
+            io.write_byte(flags.to_u8)
+            write_cache_int(io, @limit)
+            write_cache_int(io, @offset)
+            write_cache_int(io, limit_override)
+            write_cache_strings(io, @conditions)
+            write_cache_strings(io, @order)
+            write_cache_strings(io, @joins)
+            write_cache_strings(io, @group_cols)
+            write_cache_strings(io, @having)
+            write_cache_strings(io, @annotations)
+            if sc = @select_cols
+              write_cache_strings(io, sc)
+            end
+            if cols = columns
+              write_cache_strings(io, cols)
+            end
+            if extra = extra_columns
+              write_cache_strings(io, extra)
+            end
+            if from = @from_clause
+              write_cache_string(io, from)
+            end
+            if lock = @lock_clause
+              write_cache_string(io, lock)
+            end
+          elsif kind == 'c'
+            flags = @from_clause.nil? ? 0_u8 : 1_u8
+            io.write_byte(flags)
+            write_cache_strings(io, @conditions)
+            write_cache_strings(io, @joins)
+            write_cache_strings(io, @having)
+            write_cache_strings(io, @annotations)
+            if from = @from_clause
+              write_cache_string(io, from)
+            end
+          else
+            write_cache_strings(io, @conditions)
+          end
+        end
+      end
+
       # `columns` overrides the model's columns in the default select list
       # (STI loads add the columns subclasses declare).
       private def select_sql(ad : Adapter, columns : Array(String)? = nil, extra_columns : Array(String)? = nil, limit_override : Int32? = nil) : String
+        if key = sql_cache_key(ad, 's', columns, extra_columns, limit_override)
+          cache = @klass.__saci_sql_cache
+          if cached = cache.fetch(key)
+            return cached
+          end
+          sql = build_select_sql(ad, columns, extra_columns, limit_override)
+          cache.store(key, sql)
+          sql
+        else
+          build_select_sql(ad, columns, extra_columns, limit_override)
+        end
+      end
+
+      private def build_select_sql(ad : Adapter, columns : Array(String)? = nil, extra_columns : Array(String)? = nil, limit_override : Int32? = nil) : String
         String.build(select_sql_capacity(ad, columns, extra_columns, limit_override)) do |io|
           ann = annotation_sql
           io << ann unless ann.empty?
@@ -2250,6 +2539,20 @@ module Saci
       end
 
       private def count_sql(ad : Adapter) : String
+        if key = sql_cache_key(ad, 'c')
+          cache = @klass.__saci_sql_cache
+          if cached = cache.fetch(key)
+            return cached
+          end
+          sql = build_count_sql(ad)
+          cache.store(key, sql)
+          sql
+        else
+          build_count_sql(ad)
+        end
+      end
+
+      private def build_count_sql(ad : Adapter) : String
         String.build do |io|
           ann = annotation_sql
           io << ann unless ann.empty?
