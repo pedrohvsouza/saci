@@ -52,8 +52,9 @@ describe "Saci::CLI::Util" do
 
   it "parses fields and rejects bad ones" do
     Saci::CLI::Generate.parse_fields(["title:string", "n:integer"]).should eq([{"title", "string"}, {"n", "integer"}])
+    Saci::CLI::Generate.parse_fields(["id:uuid", "token:uuid"]).should eq([{"id", "uuid"}, {"token", "uuid"}])
     expect_raises(Saci::CLI::Error) { Saci::CLI::Generate.parse_fields(["title"]) }
-    expect_raises(Saci::CLI::Error) { Saci::CLI::Generate.parse_fields(["title:uuid"]) }
+    expect_raises(Saci::CLI::Error) { Saci::CLI::Generate.parse_fields(["title:bogus"]) }
   end
 end
 
@@ -267,6 +268,31 @@ describe "saci generate" do
         spec = File.read("spec/models/post_spec.cr")
         spec.should contain("describe Post")
         spec.should contain("clean_database!")
+      end
+    end
+  end
+
+  it "generates uuid fields and uuid primary keys" do
+    with_tmp_app(name: "cli_uuid") do |dir|
+      Dir.cd(dir) do
+        Saci::CLI::Generate.run(["model", "Token", "id:uuid", "value:uuid", "label:string"])
+        model = File.read("src/models/token.cr")
+        model.should contain("column id : UUID, primary: true")
+        model.should contain("column value : UUID")
+        model.should contain("column label : String")
+        model.should_not contain("column id : Int64")
+
+        migrations = Dir.glob("db/migrate/*_create_tokens.cr")
+        migrations.size.should eq(1)
+        mig = File.read(migrations.first)
+        mig.should contain("create_table :tokens, id: :uuid do |t|")
+        mig.should contain("t.uuid :value")
+        mig.should contain("t.string :label")
+        mig.should_not contain("t.uuid :id")
+
+        spec = File.read("spec/models/token_spec.cr")
+        spec.should contain("id: UUID.random")
+        spec.should contain("value: UUID.random")
       end
     end
   end
