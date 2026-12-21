@@ -845,7 +845,7 @@ module Saci
         if plan = eager_plan
           eager_rows = __saci_load_eager(conn, ad, plan, results)
         else
-          Record.query_compat(conn, select_sql(ad, col_types.try(&.keys)), @params + @having_params) do |rs|
+          Record.query_compat(conn, select_sql(ad, col_types.try(&.keys)), query_args) do |rs|
             layout : Array(LoadColumn)? = nil
             rs.each do
               row_layout = layout ||= build_load_columns(rs, col_types)
@@ -951,7 +951,7 @@ module Saci
         owners = {} of String => T
         rows = EagerRows.new(plan.size) { {} of String => Hash(String, Saci::Record::Base) }
         shared = Array(Hash(String, Saci::Record::Base)).new(plan.size) { {} of String => Saci::Record::Base }
-        Record.query_compat(conn, select_sql(ad, extra_columns: extra), @params + @having_params) do |rs|
+        Record.query_compat(conn, select_sql(ad, extra_columns: extra), query_args) do |rs|
           rs.each do
             load_eager_row(rs, ad, base_columns, pk_index, plan, owners, rows, shared, results)
           end
@@ -1380,7 +1380,7 @@ module Saci
         limit_part = @offset ? " LIMIT 1 OFFSET #{@offset}" : " LIMIT 1"
         sql = "#{annotation_sql}SELECT #{sel} FROM #{from_sql(ad)}#{joins_sql}#{where_sql}#{having_sql}#{order_sql}#{limit_part}#{lock_sql(ad)}"
         row : Array(Value)? = nil
-        Record.query_compat(@klass.connection, sql, @params + @having_params) do |rs|
+        Record.query_compat(@klass.connection, sql, query_args) do |rs|
           rs.each do
             row = read_generic_row(rs)
             break
@@ -1482,7 +1482,7 @@ module Saci
           return r.size.to_i64
         end
         conn = @klass.connection
-        Record.scalar_compat(conn, count_sql(adapter), @params + @having_params).as(Int64)
+        Record.scalar_compat(conn, count_sql(adapter), query_args).as(Int64)
       end
 
       # `User.active.exists?(email: x)` — `where(**conds).exists?`.
@@ -1589,7 +1589,7 @@ module Saci
         d = @distinct_flag ? "DISTINCT " : ""
         values = [] of Value
         sql = "#{annotation_sql}SELECT #{d}#{qualified(col)} FROM #{from_sql(ad)}#{joins_sql}#{where_sql}#{group_sql}#{having_sql}#{order_sql}#{limit_sql(ad)}"
-        Record.query_compat(@klass.connection, sql, @params + @having_params) do |rs|
+        Record.query_compat(@klass.connection, sql, query_args) do |rs|
           rs.each do
             values << Record.read_typed(rs, col_type, ad)
           end
@@ -1776,7 +1776,7 @@ module Saci
         end
         sql = "#{annotation_sql}SELECT #{groups}, #{expr} FROM #{from_sql(ad)}#{joins_sql}#{where_sql} GROUP BY #{groups}#{having_sql}"
         rows = [] of Array(Value)
-        Record.query_compat(@klass.connection, sql, @params + @having_params) do |rs|
+        Record.query_compat(@klass.connection, sql, query_args) do |rs|
           rs.each do
             rows << read_grouped_row(rs, ad, key_type)
           end
@@ -1810,7 +1810,7 @@ module Saci
         ad = adapter
         result : Value = nil
         sql = "#{annotation_sql}SELECT #{func}(#{qualified(col)}) FROM #{from_sql(ad)}#{joins_sql}#{where_sql}#{having_sql}"
-        Record.query_compat(@klass.connection, sql, @params + @having_params) do |rs|
+        Record.query_compat(@klass.connection, sql, query_args) do |rs|
           rs.each { result = Record.read_generic(rs) }
         end
         result
@@ -1836,7 +1836,7 @@ module Saci
                  end
         String.build do |io|
           io << prefix << sql << '\n'
-          Record.query_compat(@klass.connection, prefix + sql, @params + @having_params) do |rs|
+          Record.query_compat(@klass.connection, prefix + sql, query_args) do |rs|
             write_explain_rows(io, rs)
           end
         end
@@ -1877,39 +1877,115 @@ module Saci
         vals
       end
 
-      private def where_sql : String
-        conditions = @conditions
-        if tenant = @klass.__saci_tenant_condition(adapter)
-          conditions = [tenant] + conditions
-        end
-        conditions.empty? ? "" : " WHERE #{conditions.join(" AND ")}"
+      private def query_args : Array(Value)
+        return @params if @having_params.empty?
+        result = Array(Value).new(@params.size + @having_params.size)
+        result.concat(@params)
+        result.concat(@having_params)
+        result
       end
 
-      private def joins_sql : String
-        @joins.empty? ? "" : " " + Saci::Tenant.resolve_joins(@joins.join(" "), adapter)
+      private def write_joined(io : IO, values : Array(String), separator : String) : Nil
+        first = true
+        values.each do |value|
+          io << separator unless first
+          first = false
+          io << value
+        end
+      end
+
+      private def write_where_sql(io : IO, ad : Adapter) : Nil
+        tenant = @klass.__saci_tenant_condition(ad)
+        return if @conditions.empty? && tenant.nil?
+        io << " WHERE "
+        if tenant
+          io << tenant
+          @conditions.each { |c| io << " AND " << c }
+        else
+          write_joined(io, @conditions, " AND ")
+        end
+      end
+
+      private def where_sql(ad : Adapter = adapter) : String
+        tenant = @klass.__saci_tenant_condition(ad)
+        return "" if @conditions.empty? && tenant.nil?
+        String.build do |io|
+          io << " WHERE "
+          if tenant
+            io << tenant
+            @conditions.each { |c| io << " AND " << c }
+          else
+            write_joined(io, @conditions, " AND ")
+          end
+        end
+      end
+
+      private def write_joins_sql(io : IO, ad : Adapter) : Nil
+        return if @joins.empty?
+        io << ' '
+        joined = if @joins.size == 1
+                   @joins.first
+                 else
+                   String.build do |str|
+                     first = true
+                     @joins.each do |j|
+                       str << ' ' unless first
+                       first = false
+                       str << j
+                     end
+                   end
+                 end
+        io << Saci::Tenant.resolve_joins(joined, ad)
+      end
+
+      private def joins_sql(ad : Adapter = adapter) : String
+        return "" if @joins.empty?
+        String.build { |io| write_joins_sql(io, ad) }
       end
 
       private def group_sql : String
-        @group_cols.empty? ? "" : " GROUP BY #{@group_cols.join(", ")}"
+        return "" if @group_cols.empty?
+        String.build do |io|
+          io << " GROUP BY "
+          write_joined(io, @group_cols, ", ")
+        end
       end
 
       private def having_sql : String
-        @having.empty? ? "" : " HAVING #{@having.join(" AND ")}"
+        return "" if @having.empty?
+        String.build do |io|
+          io << " HAVING "
+          write_joined(io, @having, " AND ")
+        end
       end
 
       private def order_sql : String
-        @order.empty? ? "" : " ORDER BY #{@order.join(", ")}"
+        return "" if @order.empty?
+        String.build do |io|
+          io << " ORDER BY "
+          write_joined(io, @order, ", ")
+        end
+      end
+
+      private def write_limit_sql(io : IO, ad : Adapter) : Nil
+        if l = @limit
+          io << " LIMIT " << l
+          if o = @offset
+            io << " OFFSET " << o
+          end
+        elsif o = @offset
+          # MySQL has no `LIMIT -1` — use the maximum unsigned BIGINT.
+          if ad == :mysql
+            io << " LIMIT 18446744073709551615 OFFSET " << o
+          else
+            io << " LIMIT -1 OFFSET " << o
+          end
+        end
       end
 
       private def limit_sql(ad : Adapter) : String
-        if l = @limit
-          @offset ? " LIMIT #{l} OFFSET #{@offset}" : " LIMIT #{l}"
-        elsif o = @offset
-          # MySQL has no `LIMIT -1` — use the maximum unsigned BIGINT.
-          ad == :mysql ? " LIMIT 18446744073709551615 OFFSET #{o}" : " LIMIT -1 OFFSET #{o}"
-        else
-          ""
-        end
+        return "" unless @limit || @offset
+        String.build { |io| write_limit_sql(io, ad) }
       end
 
       # SQL comments (`annotate`) — sanitized so a comment cannot close
@@ -1939,33 +2015,108 @@ module Saci
         end
       end
 
+      private def write_select_columns(io : IO, ad : Adapter, columns : Array(String)?, extra_columns : Array(String)?) : Nil
+        if s = @select_cols
+          write_joined(io, s, ", ")
+        else
+          table = @klass.table_name
+          if cols = columns
+            first = true
+            cols.each do |n|
+              io << ", " unless first
+              first = false
+              Record.quote_into(io, table, ad)
+              io << '.'
+              Record.quote_into(io, n, ad)
+            end
+          else
+            first = true
+            @klass.__saci_column_names.each do |(n, _)|
+              io << ", " unless first
+              first = false
+              Record.quote_into(io, table, ad)
+              io << '.'
+              Record.quote_into(io, n, ad)
+            end
+          end
+        end
+        if extra = extra_columns
+          extra.each { |e| io << ", " << e }
+        end
+      end
+
       # `columns` overrides the model's columns in the default select list
       # (STI loads add the columns subclasses declare).
       private def select_sql(ad : Adapter, columns : Array(String)? = nil, extra_columns : Array(String)? = nil) : String
-        cols = begin
-          if s = @select_cols
-            s.join(", ")
+        String.build do |io|
+          ann = annotation_sql
+          io << ann unless ann.empty?
+          io << "SELECT "
+          io << "DISTINCT " if @distinct_flag
+          write_select_columns(io, ad, columns, extra_columns)
+          io << " FROM "
+          if from = @from_clause
+            io << from
           else
-            table = Record.quote(@klass.table_name, ad)
-            names = columns || @klass.__saci_column_names.map(&.[0])
-            names.map { |n| "#{table}.#{Record.quote(n, ad)}" }.join(", ")
+            Record.quote_into(io, @klass.table_name, ad)
+          end
+          write_joins_sql(io, ad)
+          write_where_sql(io, ad)
+          unless @group_cols.empty?
+            io << " GROUP BY "
+            write_joined(io, @group_cols, ", ")
+          end
+          unless @having.empty?
+            io << " HAVING "
+            write_joined(io, @having, " AND ")
+          end
+          unless @order.empty?
+            io << " ORDER BY "
+            write_joined(io, @order, ", ")
+          end
+          write_limit_sql(io, ad)
+          if clause = @lock_clause
+            if emitted = Record.locking_clause(ad, clause)
+              io << ' ' << emitted
+            end
           end
         end
-        cols += ", " + extra_columns.join(", ") if extra_columns && !extra_columns.empty?
-        d = @distinct_flag ? "DISTINCT " : ""
-        "#{annotation_sql}SELECT #{d}#{cols} FROM #{from_sql(ad)}#{joins_sql}#{where_sql}#{group_sql}#{having_sql}#{order_sql}#{limit_sql(ad)}#{lock_sql(ad)}"
       end
 
       private def count_sql(ad : Adapter) : String
-        "#{annotation_sql}SELECT COUNT(*) FROM #{from_sql(ad)}#{joins_sql}#{where_sql}#{having_sql}"
+        String.build do |io|
+          ann = annotation_sql
+          io << ann unless ann.empty?
+          io << "SELECT COUNT(*) FROM "
+          if from = @from_clause
+            io << from
+          else
+            Record.quote_into(io, @klass.table_name, ad)
+          end
+          write_joins_sql(io, ad)
+          write_where_sql(io, ad)
+          unless @having.empty?
+            io << " HAVING "
+            write_joined(io, @having, " AND ")
+          end
+        end
       end
 
       private def update_sql(ad : Adapter, sets : String) : String
-        "UPDATE #{Record.quote(@klass.table_name, ad)} SET #{sets}#{where_sql}"
+        String.build do |io|
+          io << "UPDATE "
+          Record.quote_into(io, @klass.table_name, ad)
+          io << " SET " << sets
+          write_where_sql(io, ad)
+        end
       end
 
       private def delete_sql(ad : Adapter) : String
-        "DELETE FROM #{Record.quote(@klass.table_name, ad)}#{where_sql}"
+        String.build do |io|
+          io << "DELETE FROM "
+          Record.quote_into(io, @klass.table_name, ad)
+          write_where_sql(io, ad)
+        end
       end
     end
 
