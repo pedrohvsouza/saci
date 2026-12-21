@@ -1,90 +1,111 @@
 {
   "bench/assets.cr": {
-    "dev js gzip": 2431.46,
-    "framework js gzip": 1876.34,
-    "framework js identity": 1640.21,
-    "small json gzip": 4118.43,
-    "static css gzip": 3421.63,
-    "static css identity": 3328.1,
-    "static js gzip": 3420.05,
-    "static js identity": 3315.63
+    "dev js gzip": 2437.28,
+    "framework js gzip": 1884.86,
+    "framework js identity": 1638.21,
+    "small json gzip": 2692.82,
+    "static css gzip": 3430.93,
+    "static css identity": 3330.91,
+    "static js gzip": 3438.67,
+    "static js identity": 3322.05
   },
   "bench/http.cr": {
-    "GET 2 path params": 4174.6,
-    "GET 404": 1814.0,
-    "GET session + signed cookie": 10041.7,
-    "GET static": 3436.2,
-    "POST form 10 fields + CSRF": 7211.3
+    "GET 2 path params": 2772.5,
+    "GET 404": 1805.0,
+    "GET session + signed cookie": 8622.2,
+    "GET static": 2036.3,
+    "POST form 10 fields + CSRF": 5795.2
   },
   "bench/json.cr": {
     "audit.entry_to_json": 1919.8,
-    "audit.record": 2634.7,
-    "cable.broadcast_payload": 688.0,
-    "jwt.decode": 3776.0,
-    "jwt.encode": 1952.5,
-    "render.json.collection": 141943.0,
-    "render.json.model": 976.4,
-    "serializer.100": 253956.9,
-    "serializer.one": 4016.5,
-    "serializer.options": 5727.9,
-    "session.cookie.read": 2593.6,
-    "session.cookie.write": 1519.6
+    "audit.record": 2641.1,
+    "cable.broadcast_payload": 688.3,
+    "jwt.decode": 3774.6,
+    "jwt.encode": 1952.2,
+    "render.json.collection": 141958.0,
+    "render.json.model": 976.2,
+    "serializer.100": 253960.8,
+    "serializer.one": 4015.6,
+    "serializer.options": 5728.4,
+    "session.cookie.read": 2591.9,
+    "session.cookie.write": 1519.1
   },
   "bench/leftovers.cr": {
-    "queries_100_no_subscriber": 19233.6,
-    "queries_100_with_subscriber": 59194.0,
-    "request_secure_headers": 3173.6,
-    "request_structured_logging_tags": 3387.8,
-    "secrets_sign_verify": 895.9,
-    "send_file_200kb": 433.6,
-    "send_file_2kb": 497.5
+    "queries_100_no_subscriber": 19117.2,
+    "queries_100_with_subscriber": 59164.8,
+    "request_secure_headers": 1741.7,
+    "request_structured_logging_tags": 1966.5,
+    "secrets_sign_verify": 896.2,
+    "send_file_200kb": 428.9,
+    "send_file_2kb": 507.0
   },
   "bench/misc.cr": {
-    "cable.broadcast100": 897.2,
+    "cable.broadcast100": 889.1,
     "cache.fetch.hit": 112.0,
     "cache.fetch.miss": 112.0,
     "cache.read.hit": 0.0,
     "cache.read.miss": 0.0,
     "cache.write": 0.0,
-    "fetch.get": 102787.2,
-    "job.async": 4017.9,
-    "job.inline": 3792.1,
-    "mail.build_render": 3455.8,
-    "mail.plain_build_render": 3231.8
+    "fetch.get": 102795.5,
+    "job.async": 3986.8,
+    "job.inline": 3760.2,
+    "mail.build_render": 3456.1,
+    "mail.plain_build_render": 3231.9
+  },
+  "bench/mt.cr": {
+    "assets manifest hit": 0.1,
+    "cookies decrypt hit": 80.0,
+    "encryption key hit": 0.0,
+    "importmap_tags hit": 416.0,
+    "inverse name hit": 0.0,
+    "record adapter lookup": 0.0,
+    "sql cache hit": 1040.2,
+    "static memory gzip hit": 35744.8,
+    "stimulus_tags hit": 448.0
+  },
+  "bench/overhead.cr": {
+    "block route": 1035.9,
+    "controller before_action": 1736.2,
+    "controller head": 1616.3,
+    "controller json": 9193.7,
+    "controller session untouched": 1674.6,
+    "controller session write": 4321.3,
+    "controller text": 1676.7,
+    "controller text subscribed": 2594.4
   },
   "bench/record.cr": {
-    "build_5_call_chain": 1951.7,
-    "find_by_id_x1000": 1632435.2,
-    "includes_has_many_100": 277679.2,
-    "update_one_attribute": 1693.7,
-    "where_order_limit_to_a": 5374.1
+    "build_5_call_chain": 1952.0,
+    "find_by_id_x1000": 1632176.8,
+    "includes_has_many_100": 277595.7,
+    "update_one_attribute": 1688.2,
+    "where_order_limit_to_a": 5405.4
   },
   "bench/router.cr": {
-    "2-param hit late": 208.3552,
-    "404 miss": 0.0,
+    "2-param hit late": 207.904,
+    "404 miss": 0.0096,
     "HEAD fallback to GET": 0.0,
     "static hit early": 0.0,
     "static hit late": 0.0
   },
   "bench/sql.cr": {
-    "build count where": 800.06,
-    "build exists? where": 799.8696,
-    "build find(id)": 1040.1432,
-    "build find_by(email)": 1039.7632,
-    "build where.order.limit": 1456.0256,
-    "exec create": 4185.696,
-    "exec exists?": 1792.68,
-    "exec find(id)": 1824.488,
-    "exec find_by(email)": 1790.184,
-    "exec update one attribute": 2576.384,
-    "exec where.count": 884.008,
-    "exec where.order.limit.to_a": 9458.208
+    "build count where": 800.1592,
+    "build exists? where": 800.1288,
+    "build find(id)": 1040.0568,
+    "build find_by(email)": 1039.9384,
+    "build where.order.limit": 1455.96,
+    "exec create": 4151.712,
+    "exec exists?": 1790.408,
+    "exec find(id)": 1822.592,
+    "exec find_by(email)": 1786.472,
+    "exec update one attribute": 2579.888,
+    "exec where.count": 876.768,
+    "exec where.order.limit.to_a": 9478.208
   },
   "bench/views.cr": {
-    "form_builder_10_fields": 12211.8,
-    "i18n_view_100_lookups": 13899.8,
-    "layout_admin_groups": 4895.7,
-    "layout_default": 3392.2,
-    "list_partial_100_items": 154452.6
+    "form_builder_10_fields": 12201.6,
+    "i18n_view_100_lookups": 13916.0,
+    "layout_admin_groups": 4897.6,
+    "layout_default": 3392.1,
+    "list_partial_100_items": 154502.1
   }
 }
