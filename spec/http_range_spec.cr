@@ -33,6 +33,18 @@ class RangeFilesController < Saci::Controller
     return unless stale?(etag: Saci::HTTPRange.file_etag(info), last_modified: info.modification_time, strong: true)
     send_file path
   end
+
+  def inline_bare
+    send_file File.join(RANGE_SPEC_ROOT, "tiles", "city.pmtiles"), disposition: "inline", filename: false
+  end
+
+  def no_disposition
+    send_file File.join(RANGE_SPEC_ROOT, "data.bin"), disposition: nil
+  end
+
+  def data_inline
+    send_data "hello", disposition: "inline", filename: false, content_type: "text/plain"
+  end
 end
 
 def range_router : Saci::Router
@@ -41,6 +53,9 @@ def range_router : Saci::Router
     r.get "/files/tagged", RangeFilesController, :tagged
     r.get "/files/cached", RangeFilesController, :cached
     r.get "/files/geojson", RangeFilesController, :geojson
+    r.get "/files/inline-bare", RangeFilesController, :inline_bare
+    r.get "/files/no-disposition", RangeFilesController, :no_disposition
+    r.get "/files/data-inline", RangeFilesController, :data_inline
   end
 end
 
@@ -248,6 +263,28 @@ describe "send_file byte ranges" do
       identity = app.get("/files/geojson", HTTP::Headers{"Accept-Encoding" => "identity"})
       identity.headers["Content-Encoding"]?.should be_nil
       identity.headers["Accept-Ranges"].should eq("bytes")
+    end
+  end
+
+  it "omits the filename or the whole Content-Disposition on request" do
+    Saci::TestSession.serve(range_router, config: range_config) do |app|
+      inline = app.get("/files/inline-bare", range_headers("bytes=0-9"))
+      inline.status_code.should eq(206)
+      inline.headers["Content-Disposition"].should eq("inline")
+      inline.headers["Content-Range"].should eq("bytes 0-9/1000")
+      inline.headers["Accept-Ranges"].should eq("bytes")
+      inline.body.should eq(RANGE_SPEC_BODY[0, 10])
+
+      omitted = app.get("/files/no-disposition")
+      omitted.status_code.should eq(200)
+      omitted.headers.has_key?("Content-Disposition").should be_false
+      omitted.headers["Accept-Ranges"].should eq("bytes")
+
+      data = app.get("/files/data-inline")
+      data.status_code.should eq(200)
+      data.headers["Content-Disposition"].should eq("inline")
+      data.headers["Content-Type"].should eq("text/plain")
+      data.body.should eq("hello")
     end
   end
 

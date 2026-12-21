@@ -750,12 +750,21 @@ module Saci
     # to the one registered for the file's extension (`Saci::MimeTypes`).
     # Sets a strong `ETag` and `Last-Modified` unless the action already did,
     # and answers single byte ranges (`Range` / `If-Range`) with `206` or
-    # `416` (see `Saci::HTTPRange`).
-    def send_file(path : String, filename : String? = nil, content_type : String? = nil, disposition : String = "attachment") : Nil
-      name = filename || File.basename(path)
+    # `416` (see `Saci::HTTPRange`). Pass `filename: false` to send a bare
+    # disposition (for example `Content-Disposition: inline`), or
+    # `disposition: nil` to omit the header entirely.
+    def send_file(path : String, filename : String | Bool | Nil = nil, content_type : String? = nil, disposition : String? = "attachment") : Nil
+      inferred_name = File.basename(path)
+      explicit_name = filename.is_a?(String) ? filename : nil
       info = File.info(path)
-      response.headers["Content-Type"] = content_type || MimeTypes.from_filename(name)
-      response.headers["Content-Disposition"] = "#{disposition}; filename=\"#{name}\""
+      response.headers["Content-Type"] = content_type || MimeTypes.from_filename(explicit_name || inferred_name)
+      if disposition
+        if filename == false
+          response.headers["Content-Disposition"] = disposition
+        else
+          response.headers["Content-Disposition"] = "#{disposition}; filename=\"#{explicit_name || inferred_name}\""
+        end
+      end
       response.headers["ETag"] ||= HTTPRange.file_etag(info)
       response.headers["Last-Modified"] ||= HTTP.format_time(info.modification_time)
       etag = response.headers["ETag"]
@@ -764,11 +773,19 @@ module Saci
       @performed = true
     end
 
-    # Sends in-memory bytes as a download (or inline).
-    def send_data(data : Bytes | String, filename : String, content_type : String = "application/octet-stream", disposition : String = "attachment") : Nil
+    # Sends in-memory bytes as a download (or inline). Pass `filename: false`
+    # to omit the filename from `Content-Disposition`, or `disposition: nil`
+    # to omit the header entirely.
+    def send_data(data : Bytes | String, filename : String | Bool | Nil = nil, content_type : String = "application/octet-stream", disposition : String? = "attachment") : Nil
       bytes = data.is_a?(String) ? data.to_slice : data
       response.headers["Content-Type"] = content_type
-      response.headers["Content-Disposition"] = "#{disposition}; filename=\"#{filename}\""
+      if disposition
+        if name = filename.is_a?(String) ? filename : nil
+          response.headers["Content-Disposition"] = "#{disposition}; filename=\"#{name}\""
+        else
+          response.headers["Content-Disposition"] = disposition
+        end
+      end
       response.content_length = bytes.size
       response.write(bytes)
       @performed = true
