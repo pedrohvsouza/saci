@@ -222,18 +222,32 @@ module Saci
       loc = locale.try(&.to_s) || self.locale
       validate_locale!(loc)
       full_key = key.to_s
-      merged = {} of String => String
-      values.each { |name, value| merged[name.to_s] = value.to_s }
-      merged["count"] = count.to_s unless count.nil?
 
       unless count.nil?
         full_key = "#{full_key}.#{plural_form(loc, full_key, count)}"
       end
 
       raw = lookup_in_chain(loc, full_key)
-      return interpolate(raw.as_s? || raw.to_s, merged) unless raw.nil?
+      unless raw.nil?
+        template = raw.as_s? || raw.to_s
+        if values.empty? && count.nil?
+          return template unless template.includes?("%{")
+          return interpolate(template, {} of String => String)
+        end
+        merged = build_values(values, count)
+        return interpolate(template, merged)
+      end
+      merged = build_values(values, count)
       return default if default
       missing_translation(loc, key.to_s, merged)
+    end
+
+    private def self.build_values(values, count : Int | Float | Nil) : Hash(String, String)
+      capacity = values.size + (count.nil? ? 0 : 1)
+      merged = Hash(String, String).new(initial_capacity: capacity)
+      values.each { |name, value| merged[name.to_s] = value.to_s }
+      merged["count"] = count.to_s unless count.nil?
+      merged
     end
 
     # The translation as written, `%{name}` placeholders left in place, for
@@ -342,7 +356,8 @@ module Saci
       enabled, configured = @@config_mutex.synchronize { {@@fallbacks_enabled, @@fallback_chains[locale]?.try(&.dup)} }
       if enabled
         configured.try(&.each { |item| chain << item })
-        chain << base_language(locale) if base_language(locale) != locale
+        base = base_language(locale)
+        chain << base if base != locale
       end
       chain << default_locale
       chain << "en" unless chain.includes?("en")
@@ -386,39 +401,39 @@ module Saci
     # Picks a plural form for *count* in *locale*, preferring forms that
     # actually exist for *key*.
     private def self.plural_form(locale : String, key : String, count : Int | Float) : String
-      forms = plural_forms(locale, count.to_f64)
-      forms.each do |form|
-        return form if lookup_in_chain(locale, "#{key}.#{form}")
-      end
-      forms.last
-    end
-
-    private def self.plural_forms(locale : String, count : Float64) : Array(String)
+      value = count.to_f64
       if rule = @@config_mutex.synchronize { @@plural_rules[locale]? || @@plural_rules[base_language(locale)]? }
-        primary = rule.call(count)
-        return primary == "other" ? ["other"] : [primary, "other"]
+        primary = rule.call(value)
+        return "other" if primary == "other"
+        return primary if lookup_in_chain(locale, "#{key}.#{primary}")
+        return "other"
       end
-      case base_language(locale)
-      when "fr", "pt", "tr"
-        # French/Portuguese: 0 and 1 are singular.
-        (count == 0 || count == 1) ? ["one", "other"] : ["other"]
-      when "en"
-        if count == 1
-          ["one", "other"]
-        elsif count == 0
-          ["zero", "other"]
-        else
-          ["other"]
-        end
-      when "es", "de", "it", "nl", "sv", "da"
-        count == 1 ? ["one", "other"] : ["other"]
+      primary = case base_language(locale)
+                when "fr", "pt", "tr"
+                  # French/Portuguese: 0 and 1 are singular.
+                  (value == 0 || value == 1) ? "one" : nil
+                when "en"
+                  if value == 1
+                    "one"
+                  elsif value == 0
+                    "zero"
+                  end
+                else
+                  value == 1 ? "one" : nil
+                end
+      if primary && lookup_in_chain(locale, "#{key}.#{primary}")
+        primary
       else
-        count == 1 ? ["one", "other"] : ["other"]
+        "other"
       end
     end
 
     private def self.base_language(locale : String) : String
-      locale.split("-").first
+      if index = locale.index('-')
+        locale[0, index]
+      else
+        locale
+      end
     end
 
     private def self.find_locale(tag : String) : String?
@@ -436,12 +451,43 @@ module Saci
     end
 
     private def self.lookup_in_chain(locale : String, key : String) : YAML::Any?
-      lookup_chain(locale).each do |candidate|
-        if raw = lookup("#{candidate}.#{key}")
+      if raw = lookup_with_prefix(locale, key)
+        return raw
+      end
+      enabled, configured = @@config_mutex.synchronize { {@@fallbacks_enabled, @@fallback_chains[locale]?.try(&.dup)} }
+      if enabled
+        configured.try(&.each do |candidate|
+          next if candidate == locale
+          if raw = lookup_with_prefix(candidate, key)
+            return raw
+          end
+        end)
+        base = base_language(locale)
+        if base != locale
+          if raw = lookup_with_prefix(base, key)
+            return raw
+          end
+        end
+      end
+      default = default_locale
+      if default != locale
+        if raw = lookup_with_prefix(default, key)
+          return raw
+        end
+      end
+      if default != "en" && locale != "en"
+        if raw = lookup_with_prefix("en", key)
           return raw
         end
       end
       nil
+    end
+
+    private def self.lookup_with_prefix(locale : String, key : String) : YAML::Any?
+      full_key = String.build(locale.bytesize + key.bytesize + 1) do |io|
+        io << locale << '.' << key
+      end
+      @@mutex.synchronize { @@translations[full_key]? }
     end
 
     private def self.load_file_into(store : Hash(String, YAML::Any), path : String) : Nil
@@ -476,6 +522,7 @@ module Saci
     end
 
     private def self.interpolate(template : String, values : Hash(String, String)) : String
+      return template unless template.includes?("%{")
       template.gsub(/\%\{([^}]+)\}/) do |match|
         key = match[2...-1]
         values[key]? || raise MissingInterpolation.new("missing interpolation argument #{key.inspect} in #{template.inspect}")
