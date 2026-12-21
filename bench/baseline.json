@@ -1,0 +1,36 @@
+{
+  "bench/http.cr": {
+    "GET 2 path params": 4913.2,
+    "GET 404": 2145.0,
+    "GET session + signed cookie": 11031.4,
+    "GET static": 4203.7,
+    "POST form 10 fields + CSRF": 7979.2
+  },
+  "bench/misc.cr": {
+    "cable.broadcast100": 897.9,
+    "cache.fetch.hit": 112.0,
+    "cache.fetch.miss": 112.0,
+    "cache.read.hit": 0.0,
+    "cache.read.miss": 0.0,
+    "cache.write": 0.0,
+    "fetch.get": 102792.7,
+    "job.async": 4015.6,
+    "job.inline": 3792.1,
+    "mail.build_render": 3456.1,
+    "mail.plain_build_render": 3232.5
+  },
+  "bench/record.cr": {
+    "build_5_call_chain": 1952.0,
+    "find_by_id_x1000": 2432160.8,
+    "includes_has_many_100": 278760.3,
+    "update_one_attribute": 2267.7,
+    "where_order_limit_to_a": 6038.3
+  },
+  "bench/views.cr": {
+    "form_builder_10_fields": 12214.2,
+    "i18n_view_100_lookups": 13947.4,
+    "layout_admin_groups": 4894.6,
+    "layout_default": 3392.9,
+    "list_partial_100_items": 154500.6
+  }
+}

@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+cd "$root"
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/saci-bench-check.XXXXXX")
+trap 'rm -rf "$work"' 0 1 2 15
+
+crystal build bench/check.cr -o "$work/bench-check"
+set +e
+SACI_BENCH_WORK="$work" "$work/bench-check" "$@"
+status=$?
+set -e
+exit "$status"

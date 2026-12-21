@@ -2317,6 +2317,39 @@ Source layout: `src/saci.cr` requires everything. Each subsystem lives in
 `office/`, `testing/`, `support/`, `middleware/`, `deploy/`). Specs
 mirror that layout under `spec/`.
 
+### Benchmarks
+
+`bench/*.cr` are in-process allocation and throughput benchmarks. Each
+scenario prints one tab-separated line:
+
+```text
+<scenario>\tbytes/op=<float>\tops/s=<float>
+```
+
+Run one directly with
+`crystal build --release bench/http.cr -o /tmp/http-bench && /tmp/http-bench`
+(add `--quick` or `SACI_BENCH_QUICK=1` for fewer iterations).
+`bin/bench-check` builds every benchmark with `--release`, runs it and
+compares `bytes/op` with `bench/baseline.json`:
+
+```sh
+bin/bench-check                 # fail above 10% growth
+bin/bench-check --quick         # fewer iterations, used by the CI bench job
+bin/bench-check --threshold 5   # change the threshold percentage
+bin/bench-check --update        # regenerate bench/baseline.json
+```
+
+`ops/s` is printed but never gated. New scenarios and baseline entries no
+longer printed warn without failing; `BENCH_THRESHOLD` configures the
+default threshold. Allocation counts depend on the Crystal version and
+target, so when Crystal is upgraded regenerate and commit the baseline
+with `bin/bench-check --update` (CI uses Crystal 1.22). To add a
+benchmark, add `bench/<name>.cr` printing the format above and run
+`bin/bench-check --update`; every `bench/*.cr` is picked up except
+`bench/check.cr` (the checker source). A scenario that cannot be made
+stable can carry its own tolerance in the baseline as
+`{"bytes_per_op": N, "tolerance": PCT}`.
+
 ## API documentation
 
 The API reference is generated from the doc comments in `src/`:

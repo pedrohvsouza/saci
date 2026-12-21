@@ -66,6 +66,19 @@ jobs:
       - name: Generated app smoke test
         run: SACI_SMOKE=1 crystal spec spec/generated_app_smoke_spec.cr
 
+  # Builds every bench/*.cr, runs it and checks bytes/op against bench/baseline.json.
+  bench:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: crystal-lang/install-crystal@v1
+        with:
+          crystal: "1.22"
+      - name: Install dependencies
+        run: shards install
+      - name: Allocation benchmarks
+        run: bin/bench-check --quick
+
   # Builds the Dockerfile `saci new` writes (with this checkout vendored
   # in), boots the image and checks /up, / and HEAD /.
   docker:
