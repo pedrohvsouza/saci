@@ -24,6 +24,67 @@ module Saci
       end
     end
 
+    # Stores eager-loaded associations. Most records cache a single
+    # association (an inverse `belongs_to` or preloaded children), so the
+    # first entry lives inline and a Hash is only allocated for more.
+    class AssocCache
+      @key : String? = nil
+      @value : Base | Array(Base) | Nil = nil
+      @hash : Hash(String, Base | Array(Base) | Nil)? = nil
+
+      def has_key?(key : String) : Bool
+        if @key == key
+          true
+        elsif hash = @hash
+          hash.has_key?(key)
+        else
+          false
+        end
+      end
+
+      def []?(key : String) : Base | Array(Base) | Nil
+        if @key == key
+          @value
+        elsif hash = @hash
+          hash[key]?
+        else
+          nil
+        end
+      end
+
+      def [](key : String) : Base | Array(Base) | Nil
+        if @key == key
+          @value
+        elsif hash = @hash
+          hash[key]
+        else
+          raise KeyError.new("Missing hash key: #{key.inspect}")
+        end
+      end
+
+      def []=(key : String, value : Base | Array(Base) | Nil) : Nil
+        if hash = @hash
+          hash[key] = value
+        elsif @key.nil? || @key == key
+          @key = key
+          @value = value
+        else
+          hash = {} of String => Base | Array(Base) | Nil
+          hash[@key.not_nil!] = @value
+          hash[key] = value
+          @hash = hash
+          @key = nil
+          @value = nil
+        end
+      end
+
+      def clear : Nil
+        @key = nil
+        @value = nil
+        @hash.try(&.clear)
+      end
+    end
+
     # ActiveRecord-equivalent base class.
     #
     # ```
@@ -1075,7 +1136,7 @@ module Saci
       # Extra result columns from raw-SQL `select` (see `read_attribute`).
       @__saci_extra : Hash(String, Value)? = nil
       # Eager-loaded associations (`includes`), keyed by association name.
-      @__saci_assoc_cache : Hash(String, Base | Array(Base) | Nil)? = nil
+      @__saci_assoc_cache : AssocCache? = nil
       # Validation context (`:create`/`:update`), set by `valid?` — drives
       # `on:` options on validations and callbacks.
       @__saci_validation_context : Symbol = :create
@@ -1172,8 +1233,8 @@ module Saci
       end
 
       # Eager-loaded association cache (used by association getters).
-      def __saci_assoc_cache : Hash(String, Base | Array(Base) | Nil)
-        @__saci_assoc_cache ||= {} of String => Base | Array(Base) | Nil
+      def __saci_assoc_cache : AssocCache
+        @__saci_assoc_cache ||= AssocCache.new
       end
 
       # Assigns one eager-loaded association (called by preloaders).
