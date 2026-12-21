@@ -180,6 +180,7 @@ module Saci
     # Connection URLs per database name (adapter detection; see
     # `adapter_for_url`). `connection=` records the URL when given it.
     @@database_urls = {} of String => String
+    @@database_adapters = {} of String => Adapter
     @@database_urls_mutex = Mutex.new
 
     # Detects the adapter from a connection URL scheme. Raises on unknown
@@ -196,8 +197,18 @@ module Saci
     # Adapter of a named database (`:sqlite` when no URL was recorded —
     # e.g. `connection=` without one — preserving single-DB behavior).
     def self.adapter_for_name(name : String) : Adapter
-      url = @@database_urls_mutex.synchronize { @@database_urls[name]? }
-      url ? adapter_for_url(url) : :sqlite
+      @@database_urls_mutex.synchronize do
+        if adapter = @@database_adapters[name]?
+          return adapter
+        end
+        if url = @@database_urls[name]?
+          adapter = adapter_for_url(url)
+          @@database_adapters[name] = adapter
+          adapter
+        else
+          :sqlite
+        end
+      end
     end
 
     # Adapter behind a live handle. Registered connections use their
@@ -207,7 +218,11 @@ module Saci
     def self.adapter_of(db : DB::Database | DB::Connection) : Adapter
       if db.is_a?(DB::Database)
         found_name = @@databases_mutex.synchronize do
-          @@databases.each_key.find { |name| @@databases[name]? == db }
+          if @@databases["primary"]? == db
+            "primary"
+          else
+            @@databases.each_key.find { |name| @@databases[name]? == db }
+          end
         end
         if found_name
           adapter_for_name(found_name)
@@ -369,7 +384,10 @@ module Saci
       apply_search_path(db, search_path) if search_path
       cancel_pending_app_connection if name == "primary"
       @@databases_mutex.synchronize { @@databases[name] = db }
-      @@database_urls_mutex.synchronize { @@database_urls[name] = url }
+      @@database_urls_mutex.synchronize do
+        @@database_urls[name] = url
+        @@database_adapters[name] = adapter
+      end
       db
     end
 
@@ -390,7 +408,10 @@ module Saci
     def self.remove_connection(name : String) : Nil
       return if name == "primary"
       db = @@databases_mutex.synchronize { @@databases.delete(name) }
-      @@database_urls_mutex.synchronize { @@database_urls.delete(name) }
+      @@database_urls_mutex.synchronize do
+        @@database_urls.delete(name)
+        @@database_adapters.delete(name)
+      end
       begin
         db.try(&.close)
       rescue
