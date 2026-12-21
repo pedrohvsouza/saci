@@ -845,11 +845,20 @@ module Saci
         if plan = eager_plan
           eager_rows = __saci_load_eager(conn, ad, plan, results)
         else
-          Record.query_compat(conn, select_sql(ad, col_types.try(&.keys)), query_args) do |rs|
-            layout : Array(LoadColumn)? = nil
-            rs.each do
-              row_layout = layout ||= build_load_columns(rs, col_types)
-              results << (sti_column ? load_sti_row(rs, ad, row_layout, sti_column) : load_plan_row(rs, ad, row_layout))
+          if sti_column.nil? && @select_cols.nil?
+            columns = @klass.__saci_column_names
+            Record.query_compat(conn, select_sql(ad), query_args) do |rs|
+              rs.each do
+                results << load_model_row(rs, ad, columns)
+              end
+            end
+          else
+            Record.query_compat(conn, select_sql(ad, col_types.try(&.keys)), query_args) do |rs|
+              layout : Array(LoadColumn)? = nil
+              rs.each do
+                row_layout = layout ||= build_load_columns(rs, col_types)
+                results << (sti_column ? load_sti_row(rs, ad, row_layout, sti_column) : load_plan_row(rs, ad, row_layout))
+              end
             end
           end
           unless @__saci_eager_loads.empty? || @select_cols
@@ -1057,6 +1066,19 @@ module Saci
           i += 1
         end
         plan
+      end
+
+      # Default `SELECT` reads the model's columns in declared order, so no
+      # per-result-set name metadata is needed.
+      private def load_model_row(rs : DB::ResultSet, ad : Adapter, columns : Array(Tuple(String, String))) : T
+        obj = @klass.new
+        obj.__saci_begin_load!
+        columns.each do |(name, t)|
+          obj.__saci_set_attr(name, Record.read_typed(rs, t, ad))
+        end
+        obj.__saci_decrypt_loaded!
+        obj.__saci_mark_persisted!
+        obj
       end
 
       # Loads one result row by column name (plain method, not a closure:
