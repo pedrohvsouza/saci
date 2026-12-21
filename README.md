@@ -2226,6 +2226,13 @@ fiber, and shared registries are mutex-guarded.
 - `app.listen_gracefully(port, host, shutdown: Deploy::GracefulShutdown.new(timeout: 10.seconds))`
   waits for in-flight requests on SIGTERM. `Deploy.doctor` checks
   the secret, the database URL and writable directories.
+- The generated Docker image, `config/deploy.yml` and systemd unit set
+  `GC_MARKERS=2` for Boehm's parallel GC markers (the default starts one per
+  core: 7 threads at boot in a small app; 2 keeps RSS and thread count lower
+  without losing throughput). Generated apps can override it in
+  `config/deploy.yml` or their unit file; the end-of-request diagnostics
+  endpoint reports RSS, GC stats, threads and cache sizes when enabled (see
+  [Logging and metrics](#logging-and-metrics)).
 
 ## Testing
 

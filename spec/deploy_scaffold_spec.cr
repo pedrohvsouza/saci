@@ -157,6 +157,7 @@ describe "deployment/config scaffold" do
         server_cr.should contain("Saci::Deploy::ServerConfig.reload!(\"config/server.yml\")")
         server_cr.should contain("SACI_SHUTDOWN_TIMEOUT")
         server_cr.should contain("SACI_THREADS")
+        deploy_file(dir, "deploy", "serverconf.service").should contain("Environment=GC_MARKERS=2")
 
         production = Saci::Deploy::ServerConfig.load(File.join(dir, "config", "server.yml"), "production")
         production.host.should eq("0.0.0.0")
@@ -282,6 +283,7 @@ describe "deployment/config scaffold" do
         deploy["proxy"]["healthcheck"]["path"].as_s.should eq("/up")
         deploy["env"]["secret"].as_a.map(&.as_s).should eq(["RAILS_MASTER_KEY", "DATABASE_URL"])
         deploy["env"]["clear"]["APP_ENV"].as_s.should eq("production")
+        deploy["env"]["clear"]["GC_MARKERS"].as_s.should eq("2")
         deploy["accessories"]["db"]["image"].as_s.should contain("postgres")
 
         dockerfile = deploy_file(dir, "Dockerfile")
@@ -289,6 +291,7 @@ describe "deployment/config scaffold" do
         dockerfile.should contain("/up")
         dockerfile.should contain("STOPSIGNAL SIGTERM")
         dockerfile.should contain("saci-doctor")
+        dockerfile.should contain("GC_MARKERS=2")
 
         secrets = deploy_file(dir, ".kamal", "secrets")
         secrets.should contain("RAILS_MASTER_KEY=$(cat config/master.key)")

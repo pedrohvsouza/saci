@@ -463,6 +463,12 @@ module Saci
           execution contexts and only takes effect when compiled with
           `-Dexecution_context` (`saci serve --mt`, `bin/dev --mt`). For more
           capacity run multiple processes behind a proxy or scale containers.
+        - **GC marker threads.** The Dockerfile, `config/deploy.yml` and
+          `deploy/#{name}.service` set `GC_MARKERS=2`. Boehm otherwise starts
+          a marker thread per core (7 threads at boot for a small app); two
+          keeps RSS/thread count low at the same throughput. Raise it for
+          allocation-heavy workloads, or use `GC_MARKERS=1` to drop to two
+          threads total when throughput matters less.
         - **Kamal 2.** `config/deploy.yml` uses the image built by the
           `Dockerfile`, exposes port 3000, and probes `/up`. `bin/kamal` is a
           thin wrapper; Kamal's proxy handles TLS/HTTP2 outside the app.
@@ -1686,6 +1692,7 @@ module Saci
           "    APP_ENV: production",
           "    HOST: 0.0.0.0",
           "    PORT: \"3000\"",
+          "    GC_MARKERS: \"2\"",
           "    SACI_THREADS: \"4\"",
           "    SACI_KEEP_ALIVE_TIMEOUT: \"5\"",
           "    SACI_SHUTDOWN_TIMEOUT: \"15\"",
@@ -1824,6 +1831,7 @@ module Saci
         Environment=APP_ENV=production
         Environment=HOST=127.0.0.1
         Environment=PORT=3000
+        Environment=GC_MARKERS=2
         # Keep secrets out of this unit: mode 0600 EnvironmentFile.
         EnvironmentFile=-/etc/saci/#{name}.env
         ExecStart=/srv/#{name}/bin/#{name}
@@ -2013,9 +2021,13 @@ module Saci
          && chown -R saci:saci /app
 
         WORKDIR /app
+        # Boehm's default parallel markers use one thread per core (7 threads at
+        # boot for a small app); two markers keep RSS/thread count down with no
+        # throughput loss. Override with GC_MARKERS if needed.
         ENV APP_ENV=production \\
             HOST=0.0.0.0 \\
-            PORT=3000
+            PORT=3000 \\
+            GC_MARKERS=2
 
         COPY --from=build --chown=saci:saci /app/bin/#{name} /app/bin/#{name}
         COPY --from=build --chown=saci:saci /app/bin/saci-migrate /app/bin/saci-migrate
