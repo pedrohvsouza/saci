@@ -65,72 +65,27 @@ module Saci
     end
   end
 
-  TAG_STACK_POOL_LIMIT = 64
-  @@tag_stack_pool = [] of Array(String)
-
-  private def self.take_tag_stack : Array(String)
-    @@tag_mutex.synchronize { @@tag_stack_pool.pop? } || Array(String).new
-  end
-
-  private def self.return_tag_stack(stack : Array(String)) : Nil
-    return unless stack.empty?
-    @@tag_mutex.synchronize do
-      @@tag_stack_pool << stack if @@tag_stack_pool.size < TAG_STACK_POOL_LIMIT
-    end
-  end
-
   def self.with_request_tags(context : HTTP::Server::Context, request_id : String, path : String, & : -> T) : T forall T
     log_tags = @@log_tags_mutex.synchronize { @@log_tags }
     return yield if log_tags.empty?
 
-    tags = take_tag_stack
+    fiber = Fiber.current
+    stack = fiber.__saci_tag_stack
+    unless stack
+      stack = Array(String).new(initial_capacity: log_tags.size)
+      fiber.__saci_tag_stack = stack
+    end
+    added = 0
     begin
       log_tags.each do |tag|
         if value = resolve_log_tag(tag, context, request_id, path)
-          tags << value
+          stack << value
+          added += 1
         end
       end
-      if tags.empty?
-        return_tag_stack(tags)
-        return yield
-      end
-    rescue ex
-      tags.clear
-      return_tag_stack(tags)
-      raise ex
-    end
-
-    key = Fiber.current.object_id
-    added = tags.size
-    adopted = false
-    stack = @@tag_mutex.synchronize do
-      if existing = @@tag_stacks[key]?
-        existing.concat(tags)
-        existing
-      else
-        adopted = true
-        @@tag_stacks[key] = tags
-        tags
-      end
-    end
-    unless adopted
-      tags.clear
-      return_tag_stack(tags)
-    end
-
-    begin
       yield
     ensure
-      @@tag_mutex.synchronize do
-        current = @@tag_stacks[key]?
-        if current
-          added.times { current.pop? }
-          if current.empty?
-            @@tag_stacks.delete(key)
-            @@tag_stack_pool << current if @@tag_stack_pool.size < TAG_STACK_POOL_LIMIT
-          end
-        end
-      end
+      added.times { stack.pop? }
     end
   end
 

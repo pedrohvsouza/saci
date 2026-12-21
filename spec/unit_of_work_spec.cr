@@ -174,6 +174,28 @@ describe Saci::BacktraceCleaner do
     Saci::BacktraceCleaner.clean(["spec/support/helper.cr:4:1 in 'x'", "spec/a_spec.cr:1:1 in 'y'"]).should eq(["spec/a_spec.cr:1:1 in 'y'"])
   end
 
+  it "drops generated dispatch frames and stops at them" do
+    root = Dir.current
+    frames = [
+      "#{root}/app/controllers/posts_controller.cr:12:5 in 'index'",
+      "#{root}/app/controllers/posts_controller.cr:1:1 in '__saci_dispatch_PostsController'",
+      "#{root}/app/controllers/posts_controller.cr:1:1 in '->'",
+      "#{root}/app/controllers/application_controller.cr:9:1 in 'call_action'",
+    ]
+    Saci::BacktraceCleaner.clean(frames).should eq([
+      "app/controllers/posts_controller.cr:12:5 in 'index'",
+    ])
+
+    block_frames = [
+      "#{root}/app/controllers/posts_controller.cr:20:7 in 'create'",
+      "#{root}/app/controllers/posts_controller.cr:5:1 in '->'",
+    ]
+    Saci::BacktraceCleaner.clean(block_frames).should eq([
+      "app/controllers/posts_controller.cr:20:7 in 'create'",
+      "app/controllers/posts_controller.cr:5:1 in '->'",
+    ])
+  end
+
   it "finds this spec in a real backtrace" do
     Saci::BacktraceCleaner.clean(caller).any?(&.starts_with?("spec/unit_of_work_spec.cr")).should be_true
   end

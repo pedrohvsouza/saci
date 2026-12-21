@@ -190,6 +190,7 @@ describe Saci::NPlusOne do
     Saci::TestSession.serve(router) { |app| app.get("/np").status_code.should eq(200) }
     np_kinds(found).should eq(["NPlusOne NpPost#np_author"])
     found.first.unit.should eq("request NpSpecController#index")
+    found.first.call_site.none? { |frame| frame.includes?("__saci_") || frame.ends_with?("in '->'") }.should be_true
   end
 
   it "does nothing once disabled" do

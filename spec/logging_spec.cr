@@ -1,6 +1,21 @@
 require "spec"
 require "../src/saci"
 
+Saci.enable_multithreading!
+
+class LoggingTagBackend < ::Log::Backend
+  getter messages = [] of String
+  @mutex = Mutex.new
+
+  def initialize
+    super(::Log::DispatchMode::Direct)
+  end
+
+  def write(entry : ::Log::Entry) : Nil
+    @mutex.synchronize { @messages << entry.message }
+  end
+end
+
 describe "logging" do
   it "filters sensitive parameters" do
     Saci.filter_params({"user" => "ada", "password" => "x", "user_token" => "y"}).should eq(
@@ -155,6 +170,72 @@ describe "logging" do
       end
     end
     [done.receive, done.receive].sort.should eq(["one", "two"])
+  end
+
+  it "isolates nested tagged logging across many fibers" do
+    previous_logger = Saci.logger
+    backend = LoggingTagBackend.new
+    Saci.logger = ::Log.new("saci", backend, ::Log::Severity::Info)
+    fibers = 32
+    rounds = 20
+    done = Channel(Exception?).new(fibers)
+    begin
+      fibers.times do |i|
+        spawn do
+          begin
+            rounds.times do |j|
+              Saci.tagged("fiber-#{i}") do
+                Saci.current_tags.should eq(["fiber-#{i}"])
+                Saci.tagged("round-#{j}") do
+                  Saci.current_tags.should eq(["fiber-#{i}", "round-#{j}"])
+                  line = Saci.request_log_line("GET", "/items/#{i}", 200, 1.5,
+                    {} of String => String, "rid-#{i}-#{j}")
+                  line.should start_with("[fiber-#{i}] [round-#{j}] [rid-#{i}-#{j}]")
+                  Saci.logger.info { line }
+                  Fiber.yield
+                  Saci.current_tags.should eq(["fiber-#{i}", "round-#{j}"])
+                end
+                Saci.current_tags.should eq(["fiber-#{i}"])
+              end
+              Saci.current_tags.should be_empty
+            end
+            done.send(nil)
+          rescue ex
+            done.send(ex)
+          end
+        end
+      end
+      fibers.times do
+        if ex = done.receive
+          raise ex
+        end
+      end
+      Saci.current_tags.should be_empty
+      backend.messages.size.should eq(fibers * rounds)
+      backend.messages.each do |message|
+        match = message.match(/^\[fiber-(\d+)\] \[round-(\d+)\] \[rid-(\d+)-(\d+)\]/)
+        match.should_not be_nil
+        m = match.not_nil!
+        m[1].should eq(m[3])
+        m[2].should eq(m[4])
+      end
+    ensure
+      Saci.logger = previous_logger
+    end
+  end
+
+  it "unwinds nested tags when a block raises" do
+    expect_raises(Exception, "boom") do
+      Saci.tagged("outer") do
+        Saci.tagged("inner") do
+          Saci.current_tags.should eq(["outer", "inner"])
+          raise "boom"
+        end
+      end
+    end
+    Saci.current_tags.should be_empty
+    Saci.tagged("after") { Saci.current_tags.should eq(["after"]) }
+    Saci.current_tags.should be_empty
   end
 
   it "emits request ids and completed lines" do

@@ -201,4 +201,5 @@ call `work` once.
 
 `Saci::BacktraceCleaner.clean(caller)` keeps frames under the current
 directory, minus `lib/` (shards) and Saci's own source, with paths made
-relative. `add_silencer { |frame| ... }` drops more.
+relative. `add_silencer { |frame| ... }` drops more. Cleaning stops at
+generated `__saci_*` dispatch frames, so call sites end at the action.

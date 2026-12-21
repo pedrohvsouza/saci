@@ -1,4 +1,5 @@
 require "log"
+require "digest/sha256"
 
 module Saci
   # Central logger (`::Log` wrapper) plus request logging support.
@@ -240,30 +241,55 @@ module Saci
   end
 
   # Fiber-local tag stack for correlating logs (`current_tags` reads it).
-  @@tag_stacks = {} of UInt64 => Array(String)
-  @@tag_mutex = Mutex.new
+  # Mirrors `Saci::CurrentAttributes`/`TimeZone`: the array lives on the
+  # `Fiber` instance, so concurrent fibers never share state and a finished
+  # fiber leaves nothing behind. Empty arrays stay on live fibers for reuse.
+  class ::Fiber
+    @__saci_tag_stack : Array(String)? = nil
+
+    @[AlwaysInline]
+    def __saci_tag_stack : Array(String)?
+      @__saci_tag_stack
+    end
+
+    @[AlwaysInline]
+    def __saci_tag_stack=(stack : Array(String)?) : Array(String)?
+      @__saci_tag_stack = stack
+    end
+
+    @[AlwaysInline]
+    def __saci_tag_stack=(stack : Array(String)) : Array(String)
+      @__saci_tag_stack = stack
+      stack
+    end
+  end
 
   def self.tagged(*tags : String, & : -> T) : T forall T
-    key = Fiber.current.object_id
-    stack = @@tag_mutex.synchronize { @@tag_stacks[key] ||= [] of String }
-    stack.concat(tags.to_a)
+    return yield if tags.empty?
+    fiber = Fiber.current
+    stack = fiber.__saci_tag_stack
+    unless stack
+      stack = Array(String).new(initial_capacity: tags.size)
+      fiber.__saci_tag_stack = stack
+    end
+    tags.each { |tag| stack << tag }
     begin
       yield
     ensure
-      @@tag_mutex.synchronize do
-        tags.size.times { stack.pop? }
-        @@tag_stacks.delete(key) if stack.empty?
-      end
+      tags.size.times { stack.pop? }
     end
   end
 
   def self.current_tags : Array(String)
-    tags = @@tag_mutex.synchronize { @@tag_stacks[Fiber.current.object_id]? }
-    tags ? tags.dup : [] of String
+    if tags = Fiber.current.__saci_tag_stack
+      tags.dup
+    else
+      [] of String
+    end
   end
 
   private def self.append_tagged_prefix(io : IO, request_id : String) : Nil
-    tags = @@tag_mutex.synchronize { @@tag_stacks[Fiber.current.object_id]? }
+    tags = Fiber.current.__saci_tag_stack
     io << '['
     if tags && !tags.empty?
       tags.each_with_index do |tag, index|
@@ -281,16 +307,19 @@ module Saci
 
   # Array form of `tagged` (Crystal cannot splat an `Array` into `*tags`).
   def self.tagged_list(tags : Array(String), & : -> T) : T forall T
-    key = Fiber.current.object_id
-    stack = @@tag_mutex.synchronize { @@tag_stacks[key] ||= [] of String }
+    return yield if tags.empty?
+    fiber = Fiber.current
+    stack = fiber.__saci_tag_stack
+    unless stack
+      stack = Array(String).new(initial_capacity: tags.size)
+      fiber.__saci_tag_stack = stack
+    end
+    count = tags.size
     stack.concat(tags)
     begin
       yield
     ensure
-      @@tag_mutex.synchronize do
-        tags.size.times { stack.pop? }
-        @@tag_stacks.delete(key) if stack.empty?
-      end
+      count.times { stack.pop? }
     end
   end
 
@@ -300,16 +329,22 @@ module Saci
     Random.rand(UInt64::MAX).to_s(16, precision: 16)
   end
 
-  # FNV-1a 64-bit hex digest (pure Crystal). Used for ETags: stdlib
-  # `Digest::*` links against OpenSSL symbols (`EVP_MD_size`, …) removed in
-  # OpenSSL ≥ 3.2, so digests are unavailable wherever modern OpenSSL ships.
-  def self.etag_digest(fragment : String) : String
+  # FNV-1a 64-bit hex digest (pure Crystal), the weak ETag digest. With
+  # `strong: true` returns a SHA-256 hex digest; `etag_digest` stays FNV by
+  # default so weak ETags do not change.
+  def self.etag_digest(fragment : String, strong : Bool = false) : String
+    return strong_etag_digest(fragment) if strong
     hash = 0xcbf29ce484222325_u64
     fragment.each_byte do |byte|
       hash ^= byte
       hash &*= 0x100000001b3_u64
     end
     hash.to_s(16).rjust(16, '0')
+  end
+
+  # SHA-256 hex digest used for strong ETags.
+  def self.strong_etag_digest(fragment : String) : String
+    Digest::SHA256.hexdigest(fragment)
   end
 
   # From `APP_ENV`, defaulting to development. Read live (spec-friendly).
