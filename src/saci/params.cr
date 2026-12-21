@@ -266,25 +266,35 @@ module Saci
       raise ArgumentError.new("unsupported params.expect filter: #{value.inspect}")
     end
 
-    getter values : Hash(String, String)
     getter data : Hash(String, JSON::Any)
+    @values : Hash(String, String)? = nil
     @files : Hash(String, UploadedFile)? = nil
+
+    def values : Hash(String, String)
+      @values ||= build_values(@data)
+    end
 
     def files : Hash(String, UploadedFile)
       @files ||= {} of String => UploadedFile
     end
 
-    def initialize(@values : Hash(String, String) = {} of String => String)
+    def initialize(values : Hash(String, String) = {} of String => String)
+      @values = values
       @data = {} of String => JSON::Any
-      @values.each { |k, v| @data[k] = JSON::Any.new(v) }
+      values.each { |k, v| @data[k] = JSON::Any.new(v) }
       @files = nil
     end
 
     protected def initialize(@data : Hash(String, JSON::Any), @files : Hash(String, UploadedFile)?)
-      @values = {} of String => String
-      @data.each do |k, v|
-        @values[k] = self.class.scalar_string(v) || v.to_json
+      @values = nil
+    end
+
+    private def build_values(@data : Hash(String, JSON::Any)) : Hash(String, String)
+      out = Hash(String, String).new(initial_capacity: @data.size)
+      @data.each do |key, value|
+        out[key] = self.class.scalar_string(value) || value.to_json
       end
+      out
     end
 
     # Build params from an incoming request plus already-extracted path params.
@@ -351,34 +361,50 @@ module Saci
 
     protected def set_data!(data : Hash(String, JSON::Any)) : Nil
       @data = data
-      @values = {} of String => String
-      data.each do |k, v|
-        if s = self.class.scalar_string(v)
-          @values[k] = s
-        else
-          @values[k] = v.to_json
-        end
-      end
+      @values = nil
     end
 
     protected def set_files!(files : Hash(String, UploadedFile)) : Nil
       @files = files
     end
 
+    private def value_string(any : JSON::Any) : String
+      self.class.scalar_string(any) || any.to_json
+    end
+
     def [](key : String | Symbol) : String
-      @values[key.to_s]
+      if values = @values
+        values[key.to_s]
+      else
+        value_string(@data[key.to_s])
+      end
     end
 
     def []?(key : String | Symbol) : String?
-      @values[key.to_s]?
+      if values = @values
+        values[key.to_s]?
+      else
+        @data[key.to_s]?.try { |value| value_string(value) }
+      end
     end
 
     def has_key?(key : String | Symbol) : Bool
-      @values.has_key?(key.to_s)
+      if values = @values
+        values.has_key?(key.to_s)
+      else
+        @data.has_key?(key.to_s)
+      end
     end
 
     def fetch(key : String | Symbol, default : String? = nil) : String?
-      @values.fetch(key.to_s, default)
+      k = key.to_s
+      if values = @values
+        values.fetch(k, default)
+      elsif any = @data[k]?
+        value_string(any)
+      else
+        default
+      end
     end
 
     # Like Rails `params.require(:story)` — raises when missing (or blank, for
@@ -398,7 +424,7 @@ module Saci
     # flat top-level scalars.
     def permit(*keys : String | Symbol) : Hash(String, String)
       allowed = keys.map(&.to_s).to_set
-      @values.select { |k, _| allowed.includes?(k) }
+      values.select { |k, _| allowed.includes?(k) }
     end
 
     # Rails 8 `params.expect`: requires and permits in one step. Filters must
@@ -449,7 +475,9 @@ module Saci
       return if wrapped.empty?
       any = JSON::Any.new(wrapped)
       @data[root] = any
-      @values[root] = any.to_json
+      if values = @values
+        values[root] = any.to_json
+      end
     end
 
     WRAP_PARAMETER_EXCLUDES = ["controller", "action", "format", "_method", "authenticity_token"]
@@ -562,7 +590,7 @@ module Saci
     end
 
     def int(key : String | Symbol, default : Int32? = nil) : Int32?
-      raw = @values[key.to_s]?
+      raw = self[key.to_s]?
       return default if raw.nil?
       parsed = raw.to_i?
       parsed.nil? ? default : parsed
@@ -571,7 +599,11 @@ module Saci
     end
 
     def to_h : Hash(String, String)
-      @values.dup
+      if values = @values
+        values.dup
+      else
+        build_values(@data)
+      end
     end
 
     # Copy with sensitive values filtered (see `Saci.filter_parameters`).
@@ -580,15 +612,19 @@ module Saci
     end
 
     def each(&block : String, String ->)
-      @values.each { |k, v| block.call(k, v) }
+      if values = @values
+        values.each { |k, v| block.call(k, v) }
+      else
+        @data.each { |k, v| block.call(k, value_string(v)) }
+      end
     end
 
     def empty? : Bool
-      @values.empty? && @data.empty?
+      @data.empty? && (@values.nil? || @values.not_nil!.empty?)
     end
 
     def to_s(io : IO) : Nil
-      @values.to_s(io)
+      values.to_s(io)
     end
 
     # Scalar as String, or nil for hashes/arrays. JSON null counts as scalar.
