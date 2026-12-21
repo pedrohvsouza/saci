@@ -75,6 +75,17 @@ class JsonSpecPlainPost
   end
 end
 
+class JsonSpecPostList
+  include Enumerable(JsonSpecPost)
+
+  def initialize(@posts : Array(JsonSpecPost))
+  end
+
+  def each(& : JsonSpecPost ->) : Nil
+    @posts.each { |post| yield post }
+  end
+end
+
 class JsonSpecAuthorSerializer < Saci::Serializer(JsonSpecAuthor)
   attributes :id, :name
 end
@@ -104,6 +115,11 @@ end
 
 class JsonSpecChildSerializer < JsonSpecBaseSerializer
   attributes :status
+  attribute(:summary) { "#{object.title}!" }
+end
+
+class JsonSpecConcurrentSerializer < Saci::Serializer(JsonSpecPost)
+  attributes :id, :title
   attribute(:summary) { "#{object.title}!" }
 end
 
@@ -295,6 +311,75 @@ describe "Saci::Serializer JSON writer" do
     assert_write_value(JSON_SPEC_RECORD)
     assert_write_value(BigDecimal.new("12.34"))
     assert_write_value(UUID.new("ba714f86-cac6-42c7-8956-bcf5105e1b81"))
+  end
+
+  it "caches member metadata and transformed keys across renders" do
+    members = JsonSpecPostSerializer.__saci_serializer_members
+    JsonSpecPostSerializer.__saci_serializer_members.should be(members)
+    created_at = members.find { |member| member.name == "created_at" }.not_nil!
+    created_at.camel.should eq("createdAt")
+    created_at.pascal.should eq("CreatedAt")
+
+    child_members = JsonSpecChildSerializer.__saci_serializer_members.map(&.name)
+    child_members.should eq(["id", "title", "status", "summary"])
+
+    camel = JsonSpecPostSerializer.new(JSON_SPEC_POST, key_transform: :camel)
+    parsed = JSON.parse(camel.to_json)
+    parsed["createdAt"].as_s.should eq("2026-01-02T03:04:05Z")
+    parsed["comments"].as_a.first["body"].as_s.should eq("First \"comment\"")
+    parsed["author"]["name"].as_s.should eq("Ada Lovelace")
+  end
+
+  it "reuses default options and preserves filtered option getters" do
+    first = JsonSpecPostSerializer.new(JSON_SPEC_POST)
+    second = JsonSpecPostSerializer.new(JSON_SPEC_POST)
+    first.options.should be(second.options)
+    first.options.only.should be_nil
+    first.options.except.should be_nil
+    first.options.includes.should be_nil
+
+    rooted = first.options.with_root("post")
+    rooted.root.should eq("post")
+    rooted.only.should be_nil
+
+    filtered = JsonSpecPostSerializer.new(
+      JSON_SPEC_POST,
+      only: [:id, :title],
+      except: [:title],
+      include: [:comments],
+      root: false,
+      key_transform: :pascal,
+    )
+    filtered.options.only.should eq(Set{"id", "title"})
+    filtered.options.except.should eq(Set{"title"})
+    filtered.options.includes.should eq(Set{"comments"})
+    filtered.options.key_transform.should eq(:pascal)
+    JSON.parse(filtered.to_json).as_h.keys.should eq(["Id"])
+
+    empty_only = JsonSpecPostSerializer.new(JSON_SPEC_POST, only: [] of Symbol)
+    empty_only.to_json.should eq("{}")
+  end
+
+  it "serializes non-array enumerables and reuses array inputs in collections" do
+    list = JsonSpecPostList.new(JSON_SPEC_POSTS)
+    from_list = JsonSpecPostSerializer.collection(list, root: true)
+    from_array = JsonSpecPostSerializer.collection(JSON_SPEC_POSTS, root: true)
+    from_list.to_json.should eq(from_array.to_json)
+    from_list.items.should eq(from_array.items)
+    from_list.size.should eq(2)
+  end
+
+  it "builds member caches safely across fibers" do
+    expected = JsonSpecConcurrentSerializer.new(JSON_SPEC_POST).to_json
+    channel = Channel(String).new
+    8.times do
+      spawn do
+        channel.send(JsonSpecConcurrentSerializer.new(JSON_SPEC_POST).to_json)
+      end
+    end
+    8.times do
+      channel.receive.should eq(expected)
+    end
   end
 end
 

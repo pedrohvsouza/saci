@@ -270,11 +270,47 @@ module Saci
         end
       end
 
-      # Runs callbacks around the mail build. If `rescue_from` produced a
-      # fallback mail it is returned as-is (after callbacks are not run for
-      # rescued actions, matching Rails' process_action semantics closely
-      # enough for mailers).
-      def self.__saci_run_callbacks(ctx : Context, &build : -> Mail) : Mail
+      # True when at least one around callback applies to `action`. The
+      # common path has no around callbacks and can run without materializing
+      # the action block as a Proc.
+      def self.__saci_has_around_callbacks?(action : String?) : Bool
+        __saci_around_callbacks.any? { |callback| callback.applies?(action) }
+      end
+
+      # Runs callbacks around the mail build when no around callback applies.
+      # Uses block forwarding (`yield`) so the build block is not heap-allocated
+      # as a Proc for the common case.
+      def self.__saci_run_callbacks(ctx : Context, & : -> Mail) : Mail
+        begin
+          __saci_before_callbacks.each do |callback|
+            callback.proc.call(ctx) if callback.applies?(ctx.action)
+          end
+
+          mail = yield
+          ctx.mail = mail
+
+          __saci_after_callbacks.each do |callback|
+            callback.proc.call(ctx) if callback.applies?(ctx.action)
+          end
+          mail
+        rescue ex
+          __saci_rescue_handlers.reverse_each do |handler|
+            next unless handler.matcher.call(ex)
+            result = handler.handler.call(ex)
+            if result
+              ctx.mail = result
+              return result
+            end
+            break
+          end
+          raise ex
+        end
+      end
+
+      # Runs callbacks around the mail build, including around callbacks.
+      # `build` is an already-materialized Proc because around callbacks wrap
+      # the action in a callable chain.
+      def self.__saci_run_callbacks_captured(ctx : Context, build : Proc(Mail)) : Mail
         begin
           __saci_before_callbacks.each do |callback|
             callback.proc.call(ctx) if callback.applies?(ctx.action)

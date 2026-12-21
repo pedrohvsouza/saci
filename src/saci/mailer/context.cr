@@ -143,17 +143,32 @@ module Saci
     # jobs from sharing state.
     class Context
       getter params : Params
-      getter headers : Hash(String, String)
-      getter attachments : Attachments
       property action : String?
       property mailer : String?
       property mail : Mail?
       property? staged : Bool
 
+      @headers : Hash(String, String)? = nil
+      @attachments : Attachments? = nil
+
       def initialize(@params : Params = Params.empty, @action : String? = nil,
                      @mailer : String? = nil, @staged : Bool = false)
-        @headers = {} of String => String
-        @attachments = Attachments.new
+      end
+
+      def headers : Hash(String, String)
+        @headers ||= {} of String => String
+      end
+
+      def headers? : Hash(String, String)?
+        @headers
+      end
+
+      def attachments : Attachments
+        @attachments ||= Attachments.new
+      end
+
+      def attachments? : Attachments?
+        @attachments
       end
 
       def self.current : Context?
@@ -178,7 +193,6 @@ module Saci
           else
             stack.delete(context)
           end
-          fiber.__saci_mailer_context_stack = nil if stack.empty?
         end
       end
 
