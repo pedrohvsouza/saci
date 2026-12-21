@@ -84,6 +84,27 @@ class MiddlewareTerminal
   end
 end
 
+class MiddlewareCountingBody < IO
+  getter read_bytes = 0
+
+  def initialize(@data : Bytes)
+    @offset = 0
+  end
+
+  def read(slice : Bytes) : Int32
+    return 0 if @offset >= @data.size
+    count = Math.min(slice.size, @data.size - @offset)
+    slice[0, count].copy_from(@data[@offset, count])
+    @offset += count
+    @read_bytes += count
+    count
+  end
+
+  def write(slice : Bytes) : Nil
+    raise IO::Error.new("write-only")
+  end
+end
+
 def middleware_router : Saci::Router
   Saci::Router.new.draw do |r|
     r.get "/demo", MiddlewareDemoController, :index
@@ -346,6 +367,35 @@ describe Saci::Middleware::CORS do
       response.headers["Access-Control-Allow-Origin"].should eq("https://anything.example")
     end
   end
+
+  it "reuses cached origin matchers and header joins across mutations" do
+    settings = Saci::Middleware::CORS::Settings.new
+    settings.allowed_origins = ["https://*.example.org"]
+    settings.allowed_origin?("https://api.example.org").should be_true
+    settings.allowed_origin?("https://example.org").should be_false
+
+    settings.allowed_origins << "https://other.example"
+    settings.allowed_origin?("https://other.example").should be_true
+
+    settings.allowed_origins[0] = "https://*.changed.test"
+    settings.allowed_origin?("https://api.example.org").should be_false
+    settings.allowed_origin?("https://api.changed.test").should be_true
+
+    settings.allowed_methods = ["GET", "POST"]
+    settings.allowed_methods_header.should eq("GET, POST")
+    settings.allowed_methods << "PATCH"
+    settings.allowed_methods_header.should eq("GET, POST, PATCH")
+
+    settings.allowed_headers = ["Content-Type"]
+    settings.allowed_headers_header.should eq("Content-Type")
+    settings.allowed_headers << "Authorization"
+    settings.allowed_headers_header.should eq("Content-Type, Authorization")
+
+    settings.exposed_headers = ["X-One"]
+    settings.exposed_headers_header.should eq("X-One")
+    settings.exposed_headers << "X-Two"
+    settings.exposed_headers_header.should eq("X-One, X-Two")
+  end
 end
 
 describe Saci::Middleware::HostAuthorization do
@@ -426,6 +476,38 @@ describe Saci::Middleware::RemoteIp do
     Saci::Middleware::Net.trusted_proxy?("::1", ["::1/128"]).should be_true
     Saci::Middleware::Net.trusted_proxy?("2001:db8::1", ["2001:db8::/32"]).should be_true
     Saci::Middleware::Net.trusted_proxy?("2001:db9::1", ["2001:db8::/32"]).should be_false
+  end
+
+  it "refreshes the cached impact of direct trusted_proxies mutations" do
+    entries = ["127.0.0.0/8"]
+    Saci::Middleware::Net.trusted_proxy?("10.1.2.3", entries).should be_false
+    entries << "10.0.0.0/8"
+    Saci::Middleware::Net.trusted_proxy?("10.1.2.3", entries).should be_true
+    entries[1] = "11.0.0.0/8"
+    Saci::Middleware::Net.trusted_proxy?("10.1.2.3", entries).should be_false
+    Saci::Middleware::Net.trusted_proxy?("11.1.2.3", entries).should be_true
+  end
+
+  it "parses and canonicalises IPv4/IPv6 and forwarded values without losing edge cases" do
+    net = Saci::Middleware::Net
+    net.ip_bytes("1.2.3.4").not_nil!.should eq(Bytes[1, 2, 3, 4])
+    net.ip_bytes("256.0.0.1").should be_nil
+    net.ip_bytes("1.2.3").should be_nil
+    net.ip_bytes("1.2.3.4.5").should be_nil
+    net.ip_bytes("01.002.3.4").not_nil!.should eq(Bytes[1, 2, 3, 4])
+
+    net.normalize_ip("2001:0db8:0000:0000:0000:0000:0000:0001").should eq("2001:db8::1")
+    net.normalize_ip("::").should eq("::")
+    net.normalize_ip("::ffff:192.0.2.1").should eq("192.0.2.1")
+    net.normalize_ip("1:2:3:4:5:6:192.0.2.1").should eq("1:2:3:4:5:6:c000:201")
+    net.normalize_ip("1::2::3").should be_nil
+    net.normalize_ip("1:2:3:4:5:6:7:8:9").should be_nil
+    net.normalize_ip(":::").should be_nil
+    net.normalize_ip("fe80::1%eth0").should eq("fe80::1")
+
+    net.normalize_forwarded_ip("203.0.113.7:41234").should eq("203.0.113.7")
+    net.normalize_forwarded_ip("[2001:db8::1]:41234").should eq("2001:db8::1")
+    net.normalize_forwarded_ip("not-an-ip").should be_nil
   end
 end
 
@@ -632,6 +714,62 @@ describe Saci::Middleware::RequestBodyLimit do
     Saci::TestSession.serve(middleware_router, config: Saci::Configuration.new) do |app|
       app.post("/demo", HTTP::Headers{"Content-Type" => "application/json"}, "x" * 5000).status_code.should eq(200)
     end
+  end
+
+  it "stops reading an unbounded body immediately after max + 1 bytes" do
+    middleware = Saci::Middleware::RequestBodyLimit.new(100)
+    body = MiddlewareCountingBody.new(("x" * 5000).to_slice)
+    request = HTTP::Request.new("POST", "/demo")
+    request.body = body
+    response = HTTP::Server::Response.new(IO::Memory.new)
+    context = HTTP::Server::Context.new(request, response)
+    called = false
+    middleware.next = ->(ctx : HTTP::Server::Context) do
+      called = true
+      nil
+    end
+
+    middleware.call(context)
+    response.status_code.should eq(413)
+    called.should be_false
+    body.read_bytes.should eq(101)
+  end
+
+  it "still rejects a spoofed short Content-Length on an oversized in-memory body" do
+    middleware = Saci::Middleware::RequestBodyLimit.new(100)
+    request = HTTP::Request.new("POST", "/demo")
+    request.headers["Content-Length"] = "10"
+    body = MiddlewareCountingBody.new(("x" * 5000).to_slice)
+    request.body = body
+    response = HTTP::Server::Response.new(IO::Memory.new)
+    context = HTTP::Server::Context.new(request, response)
+    middleware.next = ->(ctx : HTTP::Server::Context) do
+      raise "should not reach downstream"
+    end
+
+    middleware.call(context)
+    response.status_code.should eq(413)
+    body.read_bytes.should eq(101)
+  end
+
+  it "passes bounded FixedLengthContent bodies through without buffering" do
+    middleware = Saci::Middleware::RequestBodyLimit.new(100)
+    request = HTTP::Request.new("POST", "/demo")
+    request.headers["Content-Length"] = "2"
+    request.body = HTTP::FixedLengthContent.new(IO::Memory.new("ok"), 2)
+    response = HTTP::Server::Response.new(IO::Memory.new)
+    context = HTTP::Server::Context.new(request, response)
+    seen_type = false
+    seen_body = ""
+    middleware.next = ->(ctx : HTTP::Server::Context) do
+      seen_type = ctx.request.body.is_a?(HTTP::FixedLengthContent)
+      seen_body = ctx.request.body.not_nil!.gets_to_end
+      nil
+    end
+
+    middleware.call(context)
+    seen_type.should be_true
+    seen_body.should eq("ok")
   end
 end
 

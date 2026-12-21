@@ -7,16 +7,80 @@ module Saci
     # error.
     #
     # The router handles its own exceptions and writes a response, so a plain
-    # rescue wrapper would never see an unhandled error. Buffering the body
-    # lets the middleware replace only those statuses while leaving successful,
-    # streaming and controller-rendered error responses untouched. It is
-    # disabled in development unless an explicit `exceptions_app` is
-    # configured, preserving the detailed router error page.
+    # rescue wrapper would never see an unhandled error. A deferred output
+    # decides on the first write whether the response needs to be held for
+    # replacement (framework/exceptions errors); successful, streaming,
+    # controller-rendered error and large file responses pass straight through
+    # with no buffering or extra copy. It is disabled in development unless an
+    # explicit `exceptions_app` is configured, preserving the detailed router
+    # error page.
     class ShowExceptions
       include HTTP::Handler
       include Conditional
 
       STATUSES = {400, 404, 422, 500}
+
+      # Response output that buffers only responses ShowExceptions may replace.
+      # On the first write it checks the current status and router/exception
+      # flags: framework error responses are held in a small buffer, every
+      # other response streams through to the original output.
+      class DeferredOutput < IO
+        @buffer : IO::Memory? = nil
+        @decided = false
+        @wrote = false
+        @closed = false
+
+        def initialize(@context : HTTP::Server::Context, @response : HTTP::Server::Response, @inner : IO)
+        end
+
+        def buffered : IO::Memory?
+          @buffer
+        end
+
+        # True when bytes were already sent to the wrapped output.
+        def wrote_through? : Bool
+          @decided && @buffer.nil? && @wrote
+        end
+
+        def read(slice : Bytes) : Int32
+          raise IO::Error.new("response body is write-only")
+        end
+
+        def write(slice : Bytes) : Nil
+          return if slice.empty?
+          decide
+          if buffer = @buffer
+            buffer.write(slice)
+          else
+            @wrote = true
+            @inner.write(slice)
+          end
+        end
+
+        def flush : Nil
+          @inner.flush unless @buffer
+        end
+
+        def closed? : Bool
+          @closed
+        end
+
+        def close : Nil
+          return if @closed
+          decide
+          @closed = true
+          @inner.close unless @buffer
+        end
+
+        private def decide : Nil
+          return if @decided
+          @decided = true
+          if STATUSES.includes?(@response.status_code) &&
+             (@context.saci_exception || @context.saci_error_response)
+            @buffer = IO::Memory.new
+          end
+        end
+      end
 
       def initialize(@config : Configuration)
       end
@@ -40,8 +104,8 @@ module Saci
 
         response = context.response
         original_output = response.output
-        buffer = IO::Memory.new
-        response.output = buffer
+        output = DeferredOutput.new(context, response, original_output)
+        response.output = output
 
         downstream_exception : Exception? = nil
         begin
@@ -53,6 +117,10 @@ module Saci
         end
 
         if exception = downstream_exception
+          if output.wrote_through? && !discard_written_response(response, original_output)
+            clear_error_state(context)
+            return
+          end
           response.status_code = 500
           context.saci_exception = exception
           clear_error_headers(response)
@@ -61,8 +129,7 @@ module Saci
           rescue
             Saci::Exceptions.render_default(context, 500)
           ensure
-            context.saci_exception = nil
-            context.saci_error_response = false
+            clear_error_state(context)
           end
           return
         end
@@ -71,10 +138,17 @@ module Saci
         exception = context.saci_exception
         framework_error = context.saci_error_response
         unless STATUSES.includes?(status) && (exception || framework_error)
-          buffer.rewind
-          IO.copy(buffer, original_output)
-          context.saci_exception = nil
-          context.saci_error_response = false
+          if buffer = output.buffered
+            original_output.write(buffer.to_slice)
+          end
+          clear_error_state(context)
+          return
+        end
+
+        if output.wrote_through? && !discard_written_response(response, original_output)
+          # Headers are already on the wire (the response was streaming);
+          # there is no way to replace it with an error page now.
+          clear_error_state(context)
           return
         end
 
@@ -84,9 +158,13 @@ module Saci
         rescue
           Saci::Exceptions.render_default(context, status)
         ensure
-          context.saci_exception = nil
-          context.saci_error_response = false
+          clear_error_state(context)
         end
+      end
+
+      private def clear_error_state(context : HTTP::Server::Context) : Nil
+        context.saci_exception = nil
+        context.saci_error_response = false
       end
 
       private def clear_error_headers(response : HTTP::Server::Response) : Nil
@@ -94,6 +172,26 @@ module Saci
         response.headers.delete("Content-Length")
         response.headers.delete("ETag")
         response.headers.delete("Last-Modified")
+      end
+
+      # Discards a partially written body that is still buffered by the
+      # server response so the error page can replace it. Returns false when
+      # headers have already been flushed to the client.
+      private def discard_written_response(response : HTTP::Server::Response, original_output : IO) : Bool
+        return false if response.@wrote_headers || original_output.closed?
+
+        headers = response.headers.dup
+        cookies = response.@cookies
+        response.reset
+        if cookies
+          target = response.cookies
+          cookies.each { |cookie| target << cookie }
+        end
+        response.output = original_output
+        headers.each do |name, values|
+          values.each { |value| response.headers.add(name, value) }
+        end
+        true
       end
     end
   end

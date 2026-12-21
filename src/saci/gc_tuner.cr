@@ -46,6 +46,7 @@ module Saci::GCTuner
   @@started = Atomic(Bool).new(false)
   @@limit = 0_u64
   @@rss_mode = false
+  @@page_size = LibC.sysconf(LibC::SC_PAGESIZE).to_u64
 
   def self.limit : UInt64
     @@limit
@@ -112,12 +113,67 @@ module Saci::GCTuner
   end
 
   # Resident set size of this process (nil where /proc is unavailable).
+  # Reads the second whitespace-separated field of /proc/self/statm into a
+  # stack buffer and parses it directly, without allocating a String or Array
+  # (the Unix path also avoids File's heap-allocated read buffer).
   def self.rss : UInt64?
-    fields = File.read("/proc/self/statm").split
-    pages = fields[1]?.try(&.to_u64?)
-    pages.try { |n| n * LibC.sysconf(LibC::SC_PAGESIZE).to_u64 }
-  rescue File::Error
-    nil
+    buffer = uninitialized StaticArray(UInt8, 128)
+    count = begin
+      read_statm(buffer.to_slice)
+    rescue File::Error
+      return nil
+    end
+    return nil if count <= 0
+    if pages = parse_statm_pages(buffer.to_slice[0, count])
+      pages * @@page_size
+    end
+  end
+
+  private def self.read_statm(slice : Bytes) : Int32
+    {% if flag?(:unix) %}
+      fd = LibC.open("/proc/self/statm".to_unsafe, LibC::O_RDONLY)
+      return -1 if fd < 0
+      begin
+        LibC.read(fd, slice.to_unsafe.as(Void*), slice.size).to_i32
+      ensure
+        LibC.close(fd)
+      end
+    {% else %}
+      File.open("/proc/self/statm", "r") do |file|
+        file.read_buffering = false
+        file.read(slice)
+      end
+    {% end %}
+  end
+
+  # Parses the resident-page count (second field) from statm contents.
+  def self.parse_statm_pages(data : Bytes) : UInt64?
+    i = 0
+    n = data.size
+    field = 0
+    pages = 0_u64
+    while i < n && field < 2
+      while i < n && whitespace?(data[i])
+        i += 1
+      end
+      break if i >= n
+      value = 0_u64
+      digits = 0
+      while i < n && (byte = data[i]) >= 48_u8 && byte <= 57_u8
+        value = value * 10 + (byte - 48_u8).to_u64
+        digits += 1
+        i += 1
+      end
+      return nil if digits == 0
+      field += 1
+      pages = value if field == 2
+    end
+    return nil unless field == 2
+    pages
+  end
+
+  private def self.whitespace?(byte : UInt8) : Bool
+    byte == 32_u8 || byte == 9_u8 || byte == 10_u8 || byte == 13_u8
   end
 
   # Live data in the heap. `GC.prof_stats` (`GC_get_heap_usage_safe`)
