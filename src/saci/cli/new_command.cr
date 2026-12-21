@@ -2002,7 +2002,7 @@ module Saci
         RUN apt-get update \\
          && apt-get install -y --no-install-recommends \\
               ca-certificates curl libgcc-s1 libgmp10 libpcre2-8-0 libsqlite3-0 libssl3t64 \\
-              libstdc++6 libyaml-0-2 libzstd1 tzdata zlib1g \\
+              libstdc++6 libxml2-16 libyaml-0-2 libzstd1 tzdata zlib1g \\
          && rm -rf /var/lib/apt/lists/*
 
         # Ubuntu images ship a default "ubuntu" user on uid 1000.
