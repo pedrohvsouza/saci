@@ -123,7 +123,7 @@ module Saci
       end
 
       def commit(id : String, data : Hash(String, JSON::Any)) : String
-        json = data.to_json
+        json = serialize_data(data)
         payload = if Session.encrypt
                     MessageEncryptor.encrypt_and_sign(Secrets.encrypted_key("session"), json.to_slice)
                   else
@@ -135,6 +135,47 @@ module Saci
             "(or configure Saci::Session.store = Saci::SessionStore::CacheStore.new)")
         end
         payload
+      end
+
+      private def serialize_data(data : Hash(String, JSON::Any)) : String
+        String.build(data.size * 24 + 32) do |io|
+          JSON.build(io) do |json|
+            json.object do
+              data.each do |key, value|
+                json.field(key) do
+                  write_any(json, value)
+                end
+              end
+            end
+          end
+        end
+      end
+
+      private def write_any(json : JSON::Builder, value : JSON::Any) : Nil
+        case raw = value.raw
+        when Nil
+          json.null
+        when Bool
+          json.bool(raw)
+        when Int64
+          json.number(raw)
+        when Float64
+          json.number(raw)
+        when String
+          json.string(raw)
+        when Array(JSON::Any)
+          json.array do
+            raw.each { |item| write_any(json, item) }
+          end
+        when Hash(String, JSON::Any)
+          json.object do
+            raw.each do |key, item|
+              json.field(key) do
+                write_any(json, item)
+              end
+            end
+          end
+        end
       end
 
       def destroy(id : String?) : Nil
