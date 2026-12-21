@@ -43,16 +43,59 @@ describe Saci::TextLogFormatter do
     query.should contain("\e[1m\e[34m/* app */ SELECT 1\e[0m")
   end
 
+  it "collapses multi-line queries onto a single line by default" do
+    multiline = <<-SQL
+      SELECT s.code, s.mesh_version, s.situation, s.area_km2::double precision AS area_km2,
+             s.municipality_code, m.name AS municipality_name, m.uf
+        FROM curated.sectors s
+        LEFT JOIN curated.municipalities m ON m.code = s.municipality_code
+       WHERE s.code = '355620605000001'
+         AND m.name = 'Valinhos   SP'
+       ORDER BY s.mesh_version DESC
+       LIMIT 1
+      SQL
+    data = Log::Metadata.build({duration_ms: 0.3, adapter: "postgres"})
+    line = formatted(Saci::TextLogFormatter.new, log_entry(Saci::SQL_LOG_SOURCE, multiline, data))
+    line.should_not contain("\n")
+    line.should eq(
+      "2026/11/14 03:15:02.494236 INFO  SQL (0.3ms)  SELECT s.code, s.mesh_version, s.situation, s.area_km2::double precision AS area_km2, " \
+      "s.municipality_code, m.name AS municipality_name, m.uf " \
+      "FROM curated.sectors s LEFT JOIN curated.municipalities m ON m.code = s.municipality_code " \
+      "WHERE s.code = '355620605000001' AND m.name = 'Valinhos   SP' ORDER BY s.mesh_version DESC LIMIT 1"
+    )
+  end
+
+  it "keeps line comments safe and preserves multi-line output when log_sql_single_line is off" do
+    Saci.squish_sql("-- lookup\nSELECT 'a\nb'   FROM t").should eq("/* lookup */ SELECT 'a\\nb' FROM t")
+    single = "SELECT * FROM posts WHERE id = 1"
+    Saci.squish_sql(single).same?(single).should be_true
+
+    previous = Saci.log_sql_single_line
+    begin
+      Saci.log_sql_single_line = false
+      line = formatted(Saci::TextLogFormatter.new, log_entry(Saci::SQL_LOG_SOURCE, "SELECT 1\n  FROM dual"))
+      line.should contain("SELECT 1\n  FROM dual")
+    ensure
+      Saci.log_sql_single_line = previous
+    end
+  end
+
   it "skips whitespace and comments with a byte scan and omits colors when off" do
     formatter = Saci::TextLogFormatter.new(true)
-    {
-      "  \n/* a */ /* b */\tupdate t set x = 1" => "\e[1m\e[33m",
-      "delete from t"                           => "\e[1m\e[31m",
-      "BEGIN"                                   => "\e[1m\e[36m",
-      "/* unclosed SELECT 1"                    => "\e[1m\e[35m",
-    }.each do |sql, code|
-      line = formatted(formatter, log_entry(Saci::SQL_LOG_SOURCE, sql))
-      line.should contain("#{code}#{sql}\e[0m")
+    previous = Saci.log_sql_single_line
+    begin
+      Saci.log_sql_single_line = false
+      {
+        "  \n/* a */ /* b */\tupdate t set x = 1" => "\e[1m\e[33m",
+        "delete from t"                           => "\e[1m\e[31m",
+        "BEGIN"                                   => "\e[1m\e[36m",
+        "/* unclosed SELECT 1"                    => "\e[1m\e[35m",
+      }.each do |sql, code|
+        line = formatted(formatter, log_entry(Saci::SQL_LOG_SOURCE, sql))
+        line.should contain("#{code}#{sql}\e[0m")
+      end
+    ensure
+      Saci.log_sql_single_line = previous
     end
     plain = formatted(Saci::TextLogFormatter.new, log_entry(Saci::SQL_LOG_SOURCE, "/* x */ select 1"))
     plain.should_not contain("\e[")
@@ -168,6 +211,119 @@ describe "Saci.setup_spec_logging" do
       old_root ? (ENV["SACI_ROOT"] = old_root) : ENV.delete("SACI_ROOT")
       old_level ? (ENV["LOG_LEVEL"] = old_level) : ENV.delete("LOG_LEVEL")
       FileUtils.rm_rf(root)
+    end
+  end
+end
+
+describe "Saci.log_query_binds?" do
+  it "defaults to true in development and false in test/production, with env and setter overrides" do
+    begin
+      Saci.log_query_binds = nil
+      with_env({"APP_ENV" => nil, "SACI_LOG_QUERY_BINDS" => nil}) do
+        Saci.log_query_binds?.should be_true
+      end
+      with_env({"APP_ENV" => "development", "SACI_LOG_QUERY_BINDS" => nil}) do
+        Saci.log_query_binds?.should be_true
+      end
+      with_env({"APP_ENV" => "test", "SACI_LOG_QUERY_BINDS" => nil}) do
+        Saci.log_query_binds?.should be_false
+      end
+      with_env({"APP_ENV" => "production", "SACI_LOG_QUERY_BINDS" => nil}) do
+        Saci.log_query_binds?.should be_false
+      end
+      with_env({"APP_ENV" => "production", "SACI_LOG_QUERY_BINDS" => "1"}) do
+        Saci.log_query_binds?.should be_true
+      end
+      with_env({"APP_ENV" => "development", "SACI_LOG_QUERY_BINDS" => "0"}) do
+        Saci.log_query_binds?.should be_false
+      end
+      with_env({"APP_ENV" => "production", "SACI_LOG_QUERY_BINDS" => nil}) do
+        Saci.log_query_binds = true
+        Saci.log_query_binds?.should be_true
+        Saci.log_query_binds = false
+        Saci.log_query_binds?.should be_false
+      end
+    ensure
+      Saci.log_query_binds = nil
+    end
+  end
+end
+
+describe "Saci::Record.interpolate_sql_binds" do
+  it "replaces ? and $N placeholders with readable SQL literals" do
+    args = [1882_i64, "C", "O'Reilly", true, nil, Bytes[0xde, 0xad]] of Saci::Record::Value
+    sql = "SELECT * FROM user_accesses WHERE user_id = ? AND role = ? AND name = ? AND active = ? AND deleted_at IS ? AND raw = ?"
+    Saci::Record.interpolate_sql_binds(sql, args).should eq(
+      "SELECT * FROM user_accesses WHERE user_id = 1882 AND role = 'C' AND name = 'O''Reilly' AND active = TRUE AND deleted_at IS NULL AND raw = '\\xdead'"
+    )
+
+    pg_sql = "SELECT * FROM sectors WHERE code = $1 OR parent_code = $1 AND version = $2"
+    Saci::Record.interpolate_sql_binds(pg_sql, ["3556206", 2_i32] of Saci::Record::Value).should eq(
+      "SELECT * FROM sectors WHERE code = '3556206' OR parent_code = '3556206' AND version = 2"
+    )
+  end
+
+  it "leaves placeholders inside strings, comments, dollar quotes and JSONB operators untouched" do
+    sql = "SELECT '?' AS q, \"$1\" AS col, $$?$$ AS dq /* ? */ -- ?\nFROM t WHERE data ?| ARRAY['a'] AND code = ?"
+    Saci::Record.interpolate_sql_binds(sql, ["abc"] of Saci::Record::Value).should eq(
+      "SELECT '?' AS q, \"$1\" AS col, $$?$$ AS dq /* ? */ -- ?\nFROM t WHERE data ?| ARRAY['a'] AND code = 'abc'"
+    )
+  end
+
+  it "truncates very large UTF-8 string binds safely" do
+    big = "á" * 600 # 1200 bytes > 1024
+    out = Saci::Record.interpolate_sql_binds("SELECT ?", [big] of Saci::Record::Value)
+    out.should contain("... (1200 bytes)'")
+    out.valid_encoding?.should be_true
+  end
+
+  it "logs inlined single-line query values in development and hides them in production" do
+    io = IO::Memory.new
+    db = DB.open("sqlite3::memory:")
+    previous_queries = Saci.log_queries
+    begin
+      db.exec("CREATE TABLE sectors (code TEXT, mesh_version INTEGER)")
+      db.exec("INSERT INTO sectors (code, mesh_version) VALUES ('355620605000001', 2022)")
+      Saci.log_queries = true
+      Saci.log_query_binds = nil
+
+      with_env({"APP_ENV" => "development", "SACI_LOG_FORMAT" => nil, "SACI_LOG_QUERY_BINDS" => nil}) do
+        Saci.setup_logging(io, default_level: :info)
+        query = <<-SQL
+          SELECT s.code, s.mesh_version
+            FROM sectors s
+           WHERE s.code = ?
+           ORDER BY s.mesh_version DESC
+           LIMIT 1
+          SQL
+        seen_raw_sql = nil
+        sub = Saci::Notifications.subscribe("sql.saci") { |ev| seen_raw_sql = ev["sql"]?.try(&.to_s) }
+        begin
+          Saci::Record.query_compat(db, query, ["355620605000001"] of Saci::Record::Value) { |rs| rs.move_next }
+        ensure
+          Saci::Notifications.unsubscribe(sub)
+        end
+        seen_raw_sql.not_nil!.should contain("WHERE s.code = ?")
+        wait_for_output(io, "355620605000001")
+        logged = io.to_s
+        logged.should contain("SELECT s.code, s.mesh_version FROM sectors s WHERE s.code = '355620605000001' ORDER BY s.mesh_version DESC LIMIT 1")
+        logged.should_not contain("WHERE s.code = ?")
+      end
+
+      io.clear
+      with_env({"APP_ENV" => "production", "SACI_LOG_FORMAT" => nil, "SACI_LOG_QUERY_BINDS" => nil}) do
+        Saci.setup_logging(io, default_level: :info)
+        Saci::Record.query_compat(db, "SELECT code FROM sectors WHERE code = ?", ["355620605000001"] of Saci::Record::Value) { |rs| rs.move_next }
+        wait_for_output(io, "WHERE code = ?")
+        logged = io.to_s
+        logged.should contain("WHERE code = ?")
+        logged.should_not contain("355620605000001")
+      end
+    ensure
+      Saci.log_queries = previous_queries
+      Saci.log_query_binds = nil
+      Saci.setup_logging(default_level: :none)
+      db.close
     end
   end
 end

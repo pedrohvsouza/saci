@@ -46,13 +46,25 @@ module Saci
   # `Saci::Record::Base` is reopened below with `as_json`/`to_json` so that
   # association serialization can fall back to a model's columns when no
   # serializer is supplied, and so `render json: record` works.
+  # Cached metadata for one declared serializer member. Transformed keys
+  # are computed once per serializer class instead of on every render.
+  struct SerializerMember
+    getter name : String
+    getter kind : Symbol
+    getter camel : String
+    getter pascal : String
+
+    def initialize(@name : String, @kind : Symbol, @camel : String, @pascal : String)
+    end
+  end
+
   class Serializer(T)
     # Per-render options. Internal representation uses `Set(String)` so
     # membership checks are cheap and string/symbol callers converge.
     class Options
-      getter only : Set(String)?
-      getter except : Set(String)?
-      getter includes : Set(String)?
+      @only : Array(String)? = nil
+      @except : Array(String)? = nil
+      @includes : Array(String)? = nil
       getter root : String | Symbol | Bool | Nil
       getter key_transform : Symbol?
 
@@ -70,19 +82,75 @@ module Saci
 
       def with_root(root : String | Symbol | Bool | Nil) : Options
         Options.new(
-          only: @only.try(&.to_a),
-          except: @except.try(&.to_a),
-          includes: @includes.try(&.to_a),
+          only_names: @only,
+          except_names: @except,
+          includes_names: @includes,
           root: root,
           key_transform: @key_transform,
         )
       end
 
-      def self.names(values : Array(Symbol) | Array(String) | Nil) : Set(String)?
+      protected def initialize(
+        *,
+        only_names : Array(String)?,
+        except_names : Array(String)?,
+        includes_names : Array(String)?,
+        @root : String | Symbol | Bool | Nil,
+        @key_transform : Symbol?,
+      )
+        @only = only_names
+        @except = except_names
+        @includes = includes_names
+      end
+
+      # Public Set getters preserve the historical API; internal membership
+      # checks use the compact immutable name arrays directly.
+      def only : Set(String)?
+        names = @only
+        names ? names.to_set : nil
+      end
+
+      def except : Set(String)?
+        names = @except
+        names ? names.to_set : nil
+      end
+
+      def includes : Set(String)?
+        names = @includes
+        names ? names.to_set : nil
+      end
+
+      def has_filters? : Bool
+        !@only.nil? || !@except.nil? || !@includes.nil?
+      end
+
+      def includes_only?(name : String) : Bool
+        names = @only
+        names.nil? || names.includes?(name)
+      end
+
+      def excludes?(name : String) : Bool
+        names = @except
+        !names.nil? && names.includes?(name)
+      end
+
+      def includes_association?(name : String) : Bool
+        names = @includes
+        names.nil? || names.includes?(name)
+      end
+
+      EMPTY_NAMES = [] of String
+
+      def self.names(values : Array(Symbol) | Array(String) | Nil) : Array(String)?
         return nil if values.nil?
-        values.map(&.to_s).to_set
+        return EMPTY_NAMES if values.empty?
+        names = Array(String).new(values.size)
+        values.each { |value| names << value.to_s }
+        names
       end
     end
+
+    DEFAULT_OPTIONS = Options.new
 
     # A rendered collection. Kept as a small wrapper (instead of a bare
     # `Array`) so the collection can carry a root while each item remains
@@ -93,6 +161,7 @@ module Saci
       @items_builder : Proc(Array(Hash(String, JSON::Any)))? = nil
       @writer : Proc(JSON::Builder, Nil)? = nil
       @size : Int32?
+      @capacity_hint : Int32 = 64
 
       def initialize(items : Array(Hash(String, JSON::Any)), @root : String? = nil)
         @items = items
@@ -104,6 +173,7 @@ module Saci
         @writer : Proc(JSON::Builder, Nil),
         @size : Int32,
         @root : String? = nil,
+        @capacity_hint : Int32 = 64,
       )
       end
 
@@ -143,7 +213,7 @@ module Saci
       end
 
       def to_json : String
-        String.build do |io|
+        String.build(@capacity_hint) do |io|
           JSON.build(io) do |json|
             to_json(json)
           end
@@ -193,11 +263,30 @@ module Saci
       @options = Serializer(T).build_options(**opts)
     end
 
+    # Internal: allows collection/nested loops to reuse one serializer
+    # instance per loop instead of allocating one per item.
+    def __saci_set_object(object : T) : Nil
+      @object = object
+    end
+
     def as_json : Hash(String, JSON::Any)
-      result = {} of String => JSON::Any
-      self.class.__saci_serializer_members.each do |(name, kind)|
-        next unless include_member?(name, kind)
-        result[output_key(name)] = __saci_json_member(name)
+      members = self.class.__saci_serializer_members
+      result = Hash(String, JSON::Any).new(initial_capacity: members.size)
+      options = @options
+      unless options.has_filters?
+        case options.key_transform || self.class.__saci_serializer_key_transform
+        when :camel
+          members.each { |member| result[member.camel] = __saci_json_member(member.name) }
+        when :camel_upper, :pascal
+          members.each { |member| result[member.pascal] = __saci_json_member(member.name) }
+        else
+          members.each { |member| result[member.name] = __saci_json_member(member.name) }
+        end
+      else
+        members.each do |member|
+          next unless include_member?(member.name, member.kind)
+          result[output_key(member)] = __saci_json_member(member.name)
+        end
       end
       if r = root_name
         {r => JSON::Any.new(result)}
@@ -207,7 +296,13 @@ module Saci
     end
 
     def to_json : String
-      String.build do |io|
+      members = self.class.__saci_serializer_members
+      capacity = if !@options.has_filters? && members.size >= 8
+                   members.size * 32
+                 else
+                   64
+                 end
+      String.build(capacity) do |io|
         JSON.build(io) do |json|
           __saci_write_json(json)
         end
@@ -231,11 +326,42 @@ module Saci
     end
 
     private def __saci_write_body(json : JSON::Builder) : Nil
-      json.object do
-        self.class.__saci_serializer_members.each do |(name, kind)|
-          next unless include_member?(name, kind)
-          json.field(output_key(name)) do
-            __saci_write_member(json, name)
+      members = self.class.__saci_serializer_members
+      options = @options
+      unless options.has_filters?
+        case options.key_transform || self.class.__saci_serializer_key_transform
+        when :camel
+          json.object do
+            members.each do |member|
+              json.field(member.camel) do
+                __saci_write_member(json, member.name)
+              end
+            end
+          end
+        when :camel_upper, :pascal
+          json.object do
+            members.each do |member|
+              json.field(member.pascal) do
+                __saci_write_member(json, member.name)
+              end
+            end
+          end
+        else
+          json.object do
+            members.each do |member|
+              json.field(member.name) do
+                __saci_write_member(json, member.name)
+              end
+            end
+          end
+        end
+      else
+        json.object do
+          members.each do |member|
+            next unless include_member?(member.name, member.kind)
+            json.field(output_key(member)) do
+              __saci_write_member(json, member.name)
+            end
           end
         end
       end
@@ -250,19 +376,33 @@ module Saci
       options = build_options(**opts)
       root = collection_root(options)
       item_options = options.with_root(false)
-      records = [] of T
-      objects.each { |object| records << object }
+      records = objects.is_a?(Array(T)) ? objects : objects.to_a
+      size = records.size
+      per_item = 32 + __saci_serializer_members.size * 22
+      capacity = size == 0 ? 64 : Math.max(64, size * per_item)
       items_builder = -> : Array(Hash(String, JSON::Any)) do
-        items = Array(Hash(String, JSON::Any)).new(records.size)
-        records.each { |object| items << new(object, item_options).as_json }
+        items = Array(Hash(String, JSON::Any)).new(size)
+        unless size == 0
+          serializer = new(records[0], item_options)
+          records.each do |object|
+            serializer.__saci_set_object(object)
+            items << serializer.as_json
+          end
+        end
         items
       end
       writer = ->(json : JSON::Builder) : Nil do
         json.array do
-          records.each { |object| new(object, item_options).to_json(json) }
+          unless size == 0
+            serializer = new(records[0], item_options)
+            records.each do |object|
+              serializer.__saci_set_object(object)
+              serializer.to_json(json)
+            end
+          end
         end
       end
-      Collection.new(items_builder, writer, records.size, root)
+      Collection.new(items_builder, writer, size, root, capacity)
     end
 
     # Same as `collection.to_json`; handy for `render json:`.
@@ -279,7 +419,7 @@ module Saci
         end
       {% end %}
 
-      def self.__saci_serializer_members : Array(Tuple(String, Symbol))
+      def self.__saci_serializer_members_raw : Array(Tuple(String, Symbol))
         previous_def + [
           {% for name in names %}
             { {{name.id.stringify}}, :attribute },
@@ -320,7 +460,7 @@ module Saci
         {{block.body}}
       end
 
-      def self.__saci_serializer_members : Array(Tuple(String, Symbol))
+      def self.__saci_serializer_members_raw : Array(Tuple(String, Symbol))
         previous_def + [{ {{name.id.stringify}}, :attribute }]
       end
 
@@ -347,7 +487,7 @@ module Saci
     # accept the association's element type (i.e. `CommentSerializer <
     # Saci::Serializer(Comment)` for `has_many :comments`).
     macro has_many(name, serializer = nil)
-      def self.__saci_serializer_members : Array(Tuple(String, Symbol))
+      def self.__saci_serializer_members_raw : Array(Tuple(String, Symbol))
         previous_def + [{ {{name.id.stringify}}, :association }]
       end
 
@@ -376,9 +516,18 @@ module Saci
         case member_name
         when {{name.id.stringify}}
           {% if serializer %}
+            ser : {{serializer}}? = nil
             json.array do
               @object.{{name.id}}.each do |item|
-                {{serializer}}.new(item).to_json(json)
+                current = ser
+                if current
+                  current.__saci_set_object(item)
+                  current.to_json(json)
+                else
+                  created = {{serializer}}.new(item)
+                  ser = created
+                  created.to_json(json)
+                end
               end
             end
           {% else %}
@@ -396,7 +545,7 @@ module Saci
 
     # Singular association. Nil renders as JSON null.
     macro has_one(name, serializer = nil)
-      def self.__saci_serializer_members : Array(Tuple(String, Symbol))
+      def self.__saci_serializer_members_raw : Array(Tuple(String, Symbol))
         previous_def + [{ {{name.id.stringify}}, :association }]
       end
 
@@ -455,7 +604,10 @@ module Saci
     # inherited generic-base definition directly). `super` bridges to the
     # parent, mirroring `Saci::Record::Base.inherited`.
     macro inherited
-      def self.__saci_serializer_members : Array(Tuple(String, Symbol))
+      @@__saci_serializer_members_cache : Array(::Saci::SerializerMember)? = nil
+      @@__saci_serializer_members_mutex = Mutex.new
+
+      def self.__saci_serializer_members_raw : Array(Tuple(String, Symbol))
         super
       end
 
@@ -468,8 +620,27 @@ module Saci
       end
     end
 
-    def self.__saci_serializer_members : Array(Tuple(String, Symbol))
+    @@__saci_serializer_members_cache : Array(::Saci::SerializerMember)? = nil
+    @@__saci_serializer_members_mutex = Mutex.new
+
+    def self.__saci_serializer_members_raw : Array(Tuple(String, Symbol))
       [] of Tuple(String, Symbol)
+    end
+
+    def self.__saci_serializer_members : Array(::Saci::SerializerMember)
+      if cached = @@__saci_serializer_members_cache
+        return cached
+      end
+      @@__saci_serializer_members_mutex.synchronize do
+        @@__saci_serializer_members_cache ||= begin
+          raw = __saci_serializer_members_raw
+          members = Array(::Saci::SerializerMember).new(raw.size)
+          raw.each do |(name, kind)|
+            members << ::Saci::SerializerMember.new(name, kind, camelize(name), camelize(name, upper: true))
+          end
+          members
+        end
+      end
     end
 
     def self.__saci_serializer_root : String?
@@ -489,29 +660,22 @@ module Saci
     end
 
     private def include_member?(name : String, kind : Symbol) : Bool
-      if only = @options.only
-        return false unless only.includes?(name)
-      end
-      if except = @options.except
-        return false if except.includes?(name)
-      end
+      return false unless @options.includes_only?(name)
+      return false if @options.excludes?(name)
       if kind == :association
-        if includes = @options.includes
-          return false unless includes.includes?(name)
-        end
+        return false unless @options.includes_association?(name)
       end
       true
     end
 
-    private def output_key(name : String) : String
-      transform = @options.key_transform || self.class.__saci_serializer_key_transform
-      case transform
+    private def output_key(member : SerializerMember) : String
+      case @options.key_transform || self.class.__saci_serializer_key_transform
       when :camel
-        Serializer.camelize(name)
+        member.camel
       when :camel_upper, :pascal
-        Serializer.camelize(name, upper: true)
+        member.pascal
       else
-        name
+        member.name
       end
     end
 
@@ -531,12 +695,20 @@ module Saci
     end
 
     def self.build_options(**opts) : Options
+      only = opts[:only]?
+      except = opts[:except]?
+      includes = opts[:include]?
+      root = opts[:root]?
+      key_transform = opts[:key_transform]?
+      if only.nil? && except.nil? && includes.nil? && root.nil? && key_transform.nil?
+        return DEFAULT_OPTIONS
+      end
       Options.new(
-        only: opts[:only]?,
-        except: opts[:except]?,
-        includes: opts[:include]?,
-        root: opts[:root]?,
-        key_transform: opts[:key_transform]?,
+        only: only,
+        except: except,
+        includes: includes,
+        root: root,
+        key_transform: key_transform,
       )
     end
 

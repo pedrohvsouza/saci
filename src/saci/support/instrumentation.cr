@@ -207,11 +207,202 @@ module Saci
     end
 
     private def self.sql_payload(db : DB::Database | DB::Connection, sql : String, args : Array(Value)) : Saci::Notifications::Payload
-      Saci::Notifications::Payload{
+      payload = Saci::Notifications::Payload{
         "sql"     => sql,
         "adapter" => adapter_of(db).to_s,
         "binds"   => args.size,
       }
+      if !args.empty? && Saci.log_query_binds?
+        payload["logged_sql"] = interpolate_sql_binds(sql, args)
+      end
+      payload
+    end
+
+    MAX_LOG_BIND_BYTES = 1024
+
+    # Replaces `?` and `$N` placeholders outside SQL strings and comments with
+    # readable SQL literals for development query logging. The database always
+    # executes the parameterized statement; this string is for logs only.
+    def self.interpolate_sql_binds(sql : String, args : Array(Value)) : String
+      return sql if args.empty?
+      bytes = sql.to_slice
+      size = bytes.size
+      pos = 0
+      String.build(size + args.size * 12) do |io|
+        i = 0
+        while i < size
+          b = bytes[i]
+          if b == 39_u8 # single-quoted string literal
+            io.write_byte(b)
+            i += 1
+            while i < size
+              c = bytes[i]
+              io.write_byte(c)
+              i += 1
+              if c == 39_u8
+                if i < size && bytes[i] == 39_u8
+                  io.write_byte(39_u8)
+                  i += 1
+                else
+                  break
+                end
+              end
+            end
+          elsif b == 34_u8 # double-quoted identifier
+            io.write_byte(b)
+            i += 1
+            while i < size
+              c = bytes[i]
+              io.write_byte(c)
+              i += 1
+              if c == 34_u8
+                if i < size && bytes[i] == 34_u8
+                  io.write_byte(34_u8)
+                  i += 1
+                else
+                  break
+                end
+              end
+            end
+          elsif b == 45_u8 && i + 1 < size && bytes[i + 1] == 45_u8 # "--" line comment
+            while i < size
+              c = bytes[i]
+              io.write_byte(c)
+              i += 1
+              break if c == 10_u8
+            end
+          elsif b == 47_u8 && i + 1 < size && bytes[i + 1] == 42_u8 # "/*" block comment
+            io.write_byte(47_u8)
+            io.write_byte(42_u8)
+            i += 2
+            while i < size
+              c = bytes[i]
+              io.write_byte(c)
+              i += 1
+              if c == 42_u8 && i < size && bytes[i] == 47_u8
+                io.write_byte(47_u8)
+                i += 1
+                break
+              end
+            end
+          elsif b == 36_u8 && i + 1 < size && bytes[i + 1] == 36_u8 # "$$" dollar-quoted string
+            io.write_byte(36_u8)
+            io.write_byte(36_u8)
+            i += 2
+            while i < size
+              c = bytes[i]
+              io.write_byte(c)
+              i += 1
+              if c == 36_u8 && i < size && bytes[i] == 36_u8
+                io.write_byte(36_u8)
+                i += 1
+                break
+              end
+            end
+          elsif b == 63_u8 # '?'
+            nxt = i + 1 < size ? bytes[i + 1] : 0_u8
+            if nxt == 63_u8 || nxt == 124_u8 || nxt == 38_u8 # ??, ?|, ?& JSONB operators
+              io.write_byte(63_u8)
+              io.write_byte(nxt)
+              i += 2
+            elsif pos < args.size
+              format_sql_bind(io, args[pos])
+              pos += 1
+              i += 1
+            else
+              io.write_byte(63_u8)
+              i += 1
+            end
+          elsif b == 36_u8 && i + 1 < size && bytes[i + 1] >= 49_u8 && bytes[i + 1] <= 57_u8 # '$1'..'$N'
+            j = i + 1
+            idx = 0
+            while j < size && bytes[j] >= 48_u8 && bytes[j] <= 57_u8
+              idx = idx * 10 + (bytes[j] - 48_u8)
+              j += 1
+            end
+            if idx >= 1 && idx <= args.size && !(j < size && sql_ident_byte?(bytes[j]))
+              format_sql_bind(io, args[idx - 1])
+              i = j
+            else
+              io.write(bytes[i, j - i])
+              i = j
+            end
+          else
+            io.write_byte(b)
+            i += 1
+          end
+        end
+      end
+    end
+
+    private def self.sql_ident_byte?(b : UInt8) : Bool
+      (b >= 65_u8 && b <= 90_u8) || (b >= 97_u8 && b <= 122_u8) || b == 95_u8 || b == 36_u8
+    end
+
+    private def self.format_sql_bind(io : IO, value : Value) : Nil
+      case value
+      when Nil
+        io << "NULL"
+      when Bool
+        io << (value ? "TRUE" : "FALSE")
+      when Int16, Int32, Int64, Float32, Float64, BigDecimal
+        io << value
+      when String
+        write_sql_string_bind(io, value)
+      when UUID
+        io << '\'' << value << '\''
+      when Time
+        io << '\'' << value << '\''
+      when Bytes
+        if value.size <= 32
+          io << "'\\x" << value.hexstring << '\''
+        else
+          io << "'<" << value.size << " bytes>'"
+        end
+      when Array(String)
+        io << "ARRAY["
+        value.each_with_index do |item, idx|
+          io << ", " if idx > 0
+          write_sql_string_bind(io, item)
+        end
+        io << ']'
+      when Array(Int32), Array(Int64), Array(Float64)
+        io << "ARRAY["
+        value.each_with_index do |item, idx|
+          io << ", " if idx > 0
+          io << item
+        end
+        io << ']'
+      when Hash(String, String)
+        write_sql_string_bind(io, value.to_json)
+      else
+        write_sql_string_bind(io, value.to_s)
+      end
+    end
+
+    private def self.write_sql_string_bind(io : IO, text : String) : Nil
+      io << '\''
+      if text.bytesize > MAX_LOG_BIND_BYTES
+        written = 0
+        text.each_char do |ch|
+          break if written >= 512
+          write_escaped_sql_char(io, ch)
+          written += ch.bytesize
+        end
+        io << "... (" << text.bytesize << " bytes)"
+      else
+        text.each_char { |ch| write_escaped_sql_char(io, ch) }
+      end
+      io << '\''
+    end
+
+    private def self.write_escaped_sql_char(io : IO, ch : Char) : Nil
+      case ch
+      when '\'' then io << "''"
+      when '\n' then io << "\\n"
+      when '\r' then io << "\\r"
+      else           io << ch
+      end
     end
   end
 end

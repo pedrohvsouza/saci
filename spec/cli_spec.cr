@@ -51,10 +51,10 @@ describe "Saci::CLI::Util" do
   end
 
   it "parses fields and rejects bad ones" do
-    Saci::CLI::Generate.parse_fields(["title:string", "n:integer"]).should eq([{"title", "string"}, {"n", "integer"}])
-    Saci::CLI::Generate.parse_fields(["id:uuid", "token:uuid"]).should eq([{"id", "uuid"}, {"token", "uuid"}])
+    Saci::CLI::Generate.parse_fields(["title:string", "n:integer", "token:uuid"]).should eq([{"title", "string"}, {"n", "integer"}, {"token", "uuid"}])
+    Saci::CLI::Generate.parse_fields(["id:uuid"]).should eq([{"id", "uuid"}])
     expect_raises(Saci::CLI::Error) { Saci::CLI::Generate.parse_fields(["title"]) }
-    expect_raises(Saci::CLI::Error) { Saci::CLI::Generate.parse_fields(["title:bogus"]) }
+    expect_raises(Saci::CLI::Error) { Saci::CLI::Generate.parse_fields(["title:money"]) }
   end
 end
 
@@ -293,6 +293,47 @@ describe "saci generate" do
         spec = File.read("spec/models/token_spec.cr")
         spec.should contain("id: UUID.random")
         spec.should contain("value: UUID.random")
+      end
+    end
+  end
+
+  it "supports uuid fields in models, migrations and scaffolds" do
+    with_tmp_app(name: "cli_uuid") do |dir|
+      Dir.cd(dir) do
+        Saci::CLI::Generate.run(["model", "ApiKey", "token:uuid"])
+        File.read("src/models/api_key.cr").should contain("column token : UUID")
+        File.read(Dir.glob("db/migrate/*_create_api_keys.cr").first).should contain("t.uuid :token")
+        File.read("spec/models/api_key_spec.cr").should contain("token: UUID.random")
+
+        Saci::CLI::Generate.run(["migration", "AddTokenToApiKeys", "token:uuid"])
+        File.read(Dir.glob("db/migrate/*_add_token_to_api_keys.cr").first)
+          .should contain("add_column :api_keys, :token, :uuid")
+
+        Saci::CLI::Generate.run(["scaffold", "Card", "token:uuid"])
+        File.read("src/models/card.cr").should contain("column token : UUID")
+        File.read("spec/models/card_spec.cr").should contain("token: UUID.random")
+
+        Saci::CLI::Generate.run(["resource", "Widget", "token:uuid", "name:string"])
+        File.read("src/controllers/widgets_controller.cr").should contain("Record.to_uuid(v)")
+        File.read("spec/requests/widgets_controller_spec.cr").should contain("token: UUID.random")
+      end
+    end
+  end
+
+  it "reads UUID columns from an existing model for scaffold_controller and admin" do
+    with_tmp_app(name: "cli_uuid_reuse") do |dir|
+      Dir.cd(dir) do
+        Saci::CLI::Generate.run(["model", "Device", "token:uuid"])
+
+        Saci::CLI::Generate.run(["scaffold_controller", "Device"])
+        File.read("src/controllers/devices_controller.cr").should contain("Record.to_uuid(v)")
+        File.read("src/views/devices/new.ecr").should contain(%(f.text_field("token")))
+        File.read("spec/requests/devices_controller_spec.cr").should contain("token: UUID.random")
+
+        Saci::CLI::Generate.run(["admin", "Device", "token:uuid"])
+        File.read("src/controllers/admin/devices_controller.cr").should contain("Record.to_uuid(v)")
+        File.read("src/views/admin/devices/edit.ecr").should contain(%(f.text_field("token")))
+        File.read("spec/requests/admin/devices_controller_spec.cr").should contain("token: UUID.random")
       end
     end
   end

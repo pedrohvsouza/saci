@@ -111,4 +111,38 @@ describe Saci::Mailer do
       Saci::Mailer.delivery_adapter = :test
     end
   end
+
+  it "keeps optional mail fields lazy and empty by default" do
+    mail = Saci::Mailer::Mail.new(["a@b.c"], "from@example.com", "Hi", "Body text")
+    mail.cc.should be_empty
+    mail.bcc.should be_empty
+    mail.headers.should be_empty
+    mail.attachments.should be_empty
+    mail.params.should be_empty
+    mail.inline_attachments.should be_empty
+    mail.attachment("missing.txt").should be_nil
+
+    mail.headers["X-Test"] = "1"
+    mail.params["key"] = JSON::Any.new("value")
+    mime = mail.to_mime
+    mime.should contain("X-Test: 1\r\n")
+    mime.should contain("Content-Type: text/plain; charset=UTF-8")
+    mime.should_not contain("multipart")
+    mail.params["key"].as_s.should eq("value")
+
+    rebuilt = Saci::Mailer::Mail.from_payload(JSON.parse(mail.to_h.to_json))
+    rebuilt.headers["X-Test"].should eq("1")
+    rebuilt.params["key"].as_s.should eq("value")
+    rebuilt.attachments.should be_empty
+  end
+
+  it "renders multipart alternative mails without attachments and caches the date header" do
+    mail = MailersUserMailer.welcome("a@b.c")
+    mail.attachments.should be_empty
+    mime = mail.to_mime
+    mime.should contain("Content-Type: multipart/alternative")
+    mime.should_not contain("multipart/mixed")
+    mime.should match(/Date: [A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} \+0000\r\n/)
+    Saci::Mailer.date_header.should eq(Saci::Mailer.date_header)
+  end
 end

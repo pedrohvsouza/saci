@@ -281,40 +281,45 @@ module Saci
     end
 
     def build(content : String) : String
-      method = @http_method.downcase
+      method = @http_method
+      if method.each_byte.any? { |byte| (byte >= 65_u8 && byte <= 90_u8) || byte >= 128_u8 }
+        method = method.downcase
+      end
       form_method = (method == "get" || method == "post") ? method : "post"
-      capacity = 33 + @url.bytesize + form_method.bytesize
-      capacity += 30 if @multipart
-      unless form_method == method
-        capacity += 45 + method.bytesize
-      end
-      if token = @authenticity_token
-        capacity += 56 + token.bytesize
-      end
-      capacity += content.bytesize
-      String.build(capacity) do |io|
-        io << %(<form action=")
-        HTML.escape(@url, io)
-        io << %(" method=") << form_method << %(")
-        io << %( enctype="multipart/form-data") if @multipart
-        io << ">"
-        unless form_method == method
-          io << %(<input type="hidden" name="_method" value=")
-          HTML.escape(method.upcase, io)
-          io << %(">)
-        end
-        if token = @authenticity_token
-          io << %(<input type="hidden" name="authenticity_token" value=")
-          HTML.escape(token, io)
-          io << %(">)
-        end
-        io << content
-        io << "</form>"
+      size = 0
+      write_form(Views::SizeWriter.new(pointerof(size)), content, method, form_method)
+      written = 0
+      String.new(size) do |pointer|
+        write_form(Views::SliceWriter.new(pointer, pointerof(written)), content, method, form_method)
+        {written, 0}
       end
     end
 
+    private def write_form(w, content : String, method : String, form_method : String) : Nil
+      Views.write_text(w, %(<form action="))
+      Views.write_escaped(w, @url)
+      Views.write_text(w, %(" method="))
+      Views.write_text(w, form_method)
+      Views.write_char(w, '"')
+      Views.write_text(w, %( enctype="multipart/form-data")) if @multipart
+      Views.write_char(w, '>')
+      unless form_method == method
+        Views.write_text(w, %(<input type="hidden" name="_method" value="))
+        Views.write_escaped(w, method.upcase)
+        Views.write_text(w, %(">))
+      end
+      if token = @authenticity_token
+        Views.write_text(w, %(<input type="hidden" name="authenticity_token" value="))
+        Views.write_escaped(w, token)
+        Views.write_text(w, %(">))
+      end
+      Views.write_text(w, content)
+      Views.write_text(w, "</form>")
+      nil
+    end
+
     def label(field : String, text : String, **attributes) : String
-      for_override = Views.has_attribute?(attributes, "for") ? nil : field_id(field)
+      for_override = Views.has_attribute?(attributes, "for") ? nil : Views::ScopedFieldId.new(@scope, field)
       Views.build_tag_with_overrides("label", attributes, { {"for", for_override} }, text)
     end
 
@@ -332,8 +337,8 @@ module Saci
 
     def textarea(name : String, value : Views::FormValue = nil, **attributes) : String
       content = value.nil? ? (model_string(name) || "") : value.to_s
-      name_override = Views.has_attribute?(attributes, "name") ? nil : field_name(name)
-      id_override = Views.has_attribute?(attributes, "id") ? nil : field_id(name)
+      name_override = Views.has_attribute?(attributes, "name") ? nil : Views::ScopedFieldName.new(@scope, name)
+      id_override = Views.has_attribute?(attributes, "id") ? nil : Views::ScopedFieldId.new(@scope, name)
       Views.build_tag_with_overrides("textarea", attributes, {
         {"name", name_override},
         {"id", id_override},
@@ -345,23 +350,32 @@ module Saci
     # when `checked` is nil).
     def check_box(name : String, checked : Bool? = nil, **attributes) : String
       is_checked = checked.nil? ? model_truthy?(name) : checked
-      hidden = String.build do |io|
-        io << %(<input type="hidden" name=")
-        HTML.escape(field_name(name), io)
-        io << %(" value="0">)
-      end
-      id_override = Views.has_attribute?(attributes, "id") ? nil : field_id(name)
+      id_override = Views.has_attribute?(attributes, "id") ? nil : Views::ScopedFieldId.new(@scope, name)
       value_override = Views.attribute_value(attributes, "value") ? nil : "1"
       checked_override = is_checked ? true : nil
-      input = Views.build_tag_with_overrides("input", attributes, {
+      overrides = {
         {"type", "checkbox"},
-        {"name", field_name(name)},
+        {"name", Views::ScopedFieldName.new(@scope, name)},
         {"id", id_override},
         {"value", value_override},
         {"checked", checked_override},
         {"class", error_class_override(attributes, name)},
-      })
-      hidden + input
+      }
+      size = 0
+      write_check_box(Views::SizeWriter.new(pointerof(size)), name, attributes, overrides)
+      written = 0
+      String.new(size) do |pointer|
+        write_check_box(Views::SliceWriter.new(pointer, pointerof(written)), name, attributes, overrides)
+        {written, 0}
+      end
+    end
+
+    private def write_check_box(w, name : String, attributes, overrides : Tuple) : Nil
+      Views.write_text(w, %(<input type="hidden" name="))
+      Views.write_scoped_field_name(w, @scope, name)
+      Views.write_text(w, %(" value="0">))
+      Views.write_tag_with_overrides(w, "input", attributes, overrides, nil, escape_content: true)
+      nil
     end
 
     # `options` as bare values (`["tech", "news"]`), label/value pairs
@@ -369,24 +383,36 @@ module Saci
     # defaults to the model value.
     def select(name : String, options : Array(String) | Array(Tuple(String, String)), selected : String? = nil) : String
       current = selected || model_string(name)
-      String.build do |io|
-        io << %(<select name=")
-        HTML.escape(field_name(name), io)
-        io << %(" id=")
-        HTML.escape(field_id(name), io)
-        io << %(") << error_class(name) << ">"
-        options.each do |opt|
-          label, value = opt.is_a?(Tuple) ? {opt[0], opt[1]} : {opt, opt}
-          io << %(<option value=")
-          HTML.escape(value, io)
-          io << %(")
-          io << " selected" if current == value
-          io << ">"
-          HTML.escape(label, io)
-          io << "</option>"
-        end
-        io << "</select>"
+      error = error_class(name)
+      size = 0
+      write_select(Views::SizeWriter.new(pointerof(size)), options, current, name, error)
+      written = 0
+      String.new(size) do |pointer|
+        write_select(Views::SliceWriter.new(pointer, pointerof(written)), options, current, name, error)
+        {written, 0}
       end
+    end
+
+    private def write_select(w, options, current : String?, name : String, error : String) : Nil
+      Views.write_text(w, %(<select name="))
+      Views.write_scoped_field_name(w, @scope, name)
+      Views.write_text(w, %(" id="))
+      Views.write_scoped_field_id(w, @scope, name)
+      Views.write_char(w, '"')
+      Views.write_text(w, error)
+      Views.write_char(w, '>')
+      options.each do |opt|
+        label, value = opt.is_a?(Tuple) ? {opt[0], opt[1]} : {opt, opt}
+        Views.write_text(w, %(<option value="))
+        Views.write_escaped(w, value)
+        Views.write_char(w, '"')
+        Views.write_text(w, " selected") if current == value
+        Views.write_char(w, '>')
+        Views.write_escaped(w, label)
+        Views.write_text(w, "</option>")
+      end
+      Views.write_text(w, "</select>")
+      nil
     end
 
     def date_field(name : String, value : Views::FormValue = nil, **attributes) : String
@@ -423,11 +449,11 @@ module Saci
     end
 
     private def input(type : String, name : String, value : String?, **attributes) : String
-      id_override = Views.has_attribute?(attributes, "id") ? nil : field_id(name)
+      id_override = Views.has_attribute?(attributes, "id") ? nil : Views::ScopedFieldId.new(@scope, name)
       value_override = value && !Views.has_attribute?(attributes, "value") ? value : nil
       Views.build_tag_with_overrides("input", attributes, {
         {"type", type},
-        {"name", field_name(name)},
+        {"name", Views::ScopedFieldName.new(@scope, name)},
         {"id", id_override},
         {"value", value_override},
         {"class", error_class_override(attributes, name)},
@@ -443,14 +469,33 @@ module Saci
     end
 
     private def field_name(name : String) : String
-      scope = @scope
-      scope ? "#{scope}[#{name}]" : name
+      if scope = @scope
+        size = scope.bytesize + name.bytesize + 2
+        String.new(size) do |buffer|
+          buffer.copy_from(scope.to_unsafe, scope.bytesize)
+          buffer[scope.bytesize] = 91_u8
+          (buffer + scope.bytesize + 1).copy_from(name.to_unsafe, name.bytesize)
+          buffer[size - 1] = 93_u8
+          {size, 0}
+        end
+      else
+        name
+      end
     end
 
     private def field_id(name : String) : String
-      scope = @scope
-      raw = scope ? "#{scope}_#{name}" : name
-      Views.tag_id(raw)
+      if scope = @scope
+        size = scope.bytesize + name.bytesize + 1
+        raw = String.new(size) do |buffer|
+          buffer.copy_from(scope.to_unsafe, scope.bytesize)
+          buffer[scope.bytesize] = 95_u8
+          (buffer + scope.bytesize + 1).copy_from(name.to_unsafe, name.bytesize)
+          {size, 0}
+        end
+        Views.tag_id(raw)
+      else
+        Views.tag_id(name)
+      end
     end
 
     # Appends ` class="field-with-errors"` when the model has errors on the

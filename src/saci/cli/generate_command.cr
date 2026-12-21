@@ -1137,7 +1137,7 @@ module Saci
         when "datetime"
           "if v = params[\"#{name}\"]?\n  @record.#{name} = (Time.parse_iso8601(v) rescue @record.#{name})\nend"
         when "uuid"
-          "if v = params[\"#{name}\"]?\n  @record.#{name} = UUID.parse?(v) || @record.#{name}\nend"
+          "if v = params[\"#{name}\"]?\n  @record.#{name} = Saci::Record.to_uuid(v)\nend"
         else
           "@record.#{name} = params[\"#{name}\"]? if params.has_key?(\"#{name}\")"
         end
@@ -1203,6 +1203,7 @@ module Saci
           field = case type
                   when "boolean"  then %(<label><%= f.check_box("#{name}") %> #{name.capitalize}</label>)
                   when "datetime" then %(<label>#{name.capitalize} <%= f.date_field("#{name}") %></label>)
+                  when "uuid"     then %(<label>#{name.capitalize} <%= f.text_field("#{name}") %></label>)
                   else                 %(<label>#{name.capitalize} <%= f.text_field("#{name}") %></label>)
                   end
           "    #{field}"
@@ -1576,7 +1577,7 @@ module Saci
         when "datetime"
           "if v = params[\"#{name}\"]?\n      #{record}.#{name} = (Time.parse_iso8601(v) rescue #{record}.#{name})\n    end"
         when "uuid"
-          "if v = params[\"#{name}\"]?\n      #{record}.#{name} = UUID.parse?(v) || #{record}.#{name}\n    end"
+          "if v = params[\"#{name}\"]?\n      #{record}.#{name} = Saci::Record.to_uuid(v)\n    end"
         else
           "#{record}.#{name} = params[\"#{name}\"]? if params.has_key?(\"#{name}\")"
         end
@@ -1872,6 +1873,8 @@ module Saci
           %(  <label><%= f.check_box("#{name}") %> #{name.capitalize}</label>)
         when "datetime"
           %(  <label>#{name.capitalize} <%= f.date_field("#{name}") %></label>)
+        when "uuid"
+          %(  <label>#{name.capitalize} <%= f.text_field("#{name}") %></label>)
         else
           %(  <label>#{name.capitalize} <%= f.text_field("#{name}") %></label>)
         end
