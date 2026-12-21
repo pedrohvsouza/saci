@@ -717,6 +717,50 @@ describe "job extras" do
       ExtrasBatchJob.runs.should eq(2)
     end
 
+    it "drops rejected members so fixed batches complete instead of leaking" do
+      events = [] of String
+      batch = Saci::Job::Batch.new("extras-batch-abort", total: 2) do |b|
+        events << "done:#{b.completed}/#{b.total}"
+      end
+      Saci::Job.with_adapter(:inline) do
+        batch.enqueue(ExtrasAbortJob, {id: 1})
+        batch.enqueue(ExtrasBatchJob, {id: 2})
+      end
+      ExtrasBatchJob.runs.should eq(1)
+      events.should eq(["done:1/1"])
+      Saci::Job::Batch.find("extras-batch-abort").should be_nil
+    end
+
+    it "drops rejected members from DB batches suppressed by uniqueness" do
+      events = [] of String
+      batch = Saci::Job::Batch.new("extras-batch-unique", total: 2) do |b|
+        events << "done:#{b.completed}/#{b.total}"
+      end
+      Saci::Job.with_adapter(:db) do
+        batch.enqueue(ExtrasUniqueJob, {id: 7})
+        batch.enqueue(ExtrasUniqueJob, {id: 7})
+      end
+      Saci::Job::Db.pending_count.should eq(1)
+      Saci::Job::Db.drain.should eq(1)
+      ExtrasUniqueJob.runs.should eq(1)
+      events.should eq(["done:1/1"])
+      Saci::Job::Batch.find("extras-batch-unique").should be_nil
+    end
+
+    it "completes a closed dynamic batch when every member is rejected" do
+      events = [] of String
+      batch = Saci::Job::Batch.new("extras-batch-all-aborted") do |b|
+        events << "done:#{b.completed}/#{b.total}"
+      end
+      Saci::Job.with_adapter(:inline) do
+        batch.enqueue(ExtrasAbortJob, {id: 1})
+        batch.enqueue(ExtrasAbortJob, {id: 2})
+        batch.close
+      end
+      events.should eq(["done:0/0"])
+      Saci::Job::Batch.find("extras-batch-all-aborted").should be_nil
+    end
+
     it "supports perform_all_later/enqueue_all" do
       ExtrasBatchJob.perform_all_later([{id: 1}, {id: 2}])
       Saci::Job.enqueued_jobs.size.should eq(2)

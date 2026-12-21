@@ -48,6 +48,24 @@ describe Saci::Recurring do
     Saci::Recurring.next_after("10,20 * * * *", Time.utc(2026, 1, 1, 8, 11)).should eq(Time.utc(2026, 1, 1, 8, 20))
   end
 
+  it "precomputes sorted cron hours/minutes and uses the UTC fast path" do
+    expr = Saci::Recurring::CronExpr.new(
+      Set{30, 0, 15}, Set{23, 0, 7}, nil, nil, nil)
+    expr.next_after(Time.utc(2026, 1, 2, 0, 0)).should eq(Time.utc(2026, 1, 2, 0, 15))
+    expr.next_after(Time.utc(2026, 1, 2, 23, 30)).should eq(Time.utc(2026, 1, 3, 0, 0))
+    Saci::Recurring.next_after("* * * * *", Time.utc(2026, 1, 1, 23, 59, 30)).should eq(Time.utc(2026, 1, 2, 0, 0))
+    Saci::Recurring.next_after("0 12 * * *", Time.utc(2026, 5, 1, 13, 0)).should eq(Time.utc(2026, 5, 2, 12, 0))
+  end
+
+  it "keeps the day-zero cutoff correct for large zone offsets" do
+    # Honolulu is UTC-10: 06:00 local on Dec 10; 08:30 local is still ahead
+    # of 16:00 UTC even though its UTC-tagged wall time is earlier than
+    # `local - 3h` as an instant.
+    Saci::Recurring.next_after("30 8 * * *", Time.utc(2026, 12, 10, 16, 0), "Pacific/Honolulu").should eq(Time.utc(2026, 12, 10, 18, 30))
+    # Kiritimati is UTC+14.
+    Saci::Recurring.next_after("30 10 * * *", Time.utc(2026, 12, 9, 12, 0), "Pacific/Kiritimati").should eq(Time.utc(2026, 12, 9, 20, 30))
+  end
+
   it "matches either dom or dow when both are restricted" do
     # 2026-01-04 is a Sunday; dom 15 does not match, dow 0 does.
     Saci::Recurring.next_after("0 0 15 * 0", Time.utc(2026, 1, 4, 0, 1)).should eq(Time.utc(2026, 1, 11, 0, 0))
@@ -139,6 +157,35 @@ describe Saci::Recurring do
     settled = runs
     sleep 50.milliseconds
     runs.should eq(settled)
+  end
+
+  it "stops the scheduler fiber promptly on stop instead of waiting for a long tick" do
+    fibers = [] of Fiber
+    mutex = Mutex.new
+    Saci::Recurring.every(1.millisecond, "wakeable") do
+      current = Fiber.current
+      mutex.synchronize do
+        fibers << current unless fibers.any? { |f| f.object_id == current.object_id }
+      end
+    end
+    Saci::Recurring.start(500.milliseconds)
+    deadline = Time.instant + 2.seconds
+    until mutex.synchronize { !fibers.empty? } || Time.instant > deadline
+      sleep 5.milliseconds
+    end
+    mutex.synchronize { fibers.size }.should eq(1)
+    Saci::Recurring.stop
+    Saci::Recurring.start(50.milliseconds)
+    deadline = Time.instant + 2.seconds
+    until mutex.synchronize { fibers.size > 1 } || Time.instant > deadline
+      sleep 5.milliseconds
+    end
+    mutex.synchronize { fibers.size }.should eq(2)
+    # Wait past the old long tick: a stopped scheduler must not resume and
+    # overlap the new one.
+    sleep 600.milliseconds
+    mutex.synchronize { fibers.size }.should eq(2)
+    Saci::Recurring.stop
   end
 
   it "keeps looping past a raising entry" do

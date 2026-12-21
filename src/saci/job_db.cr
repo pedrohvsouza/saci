@@ -1,4 +1,5 @@
 require "digest/sha256"
+require "set"
 
 module Saci
   module Job
@@ -75,6 +76,41 @@ module Saci
       @@worker : Worker? = nil
       @@worker_mutex = Mutex.new
       @@shutdown_hook_registered = false
+      @@schema_ready = Set(UInt64).new
+      @@schema_mutex = Mutex.new
+
+      ENQUEUE_COLUMNS = %w[
+        job_class payload queue run_at attempts priority unique_mode unique_key
+        unique_lock checkpoint batch_id created_at
+      ]
+      CANDIDATE_COLUMNS = %w[
+        id job_class payload queue attempts unique_mode unique_key checkpoint batch_id
+      ]
+
+      alias InsertPrelude = NamedTuple(table: String, column_sql: String, placeholders: String)
+
+      @@sql_cache_mutex = Mutex.new
+      @@insert_preludes = {} of Saci::Record::Adapter => InsertPrelude
+      @@select_clauses = {} of Saci::Record::Adapter => String
+
+      private def self.insert_prelude(ad : Saci::Record::Adapter) : InsertPrelude
+        @@sql_cache_mutex.synchronize do
+          @@insert_preludes[ad] ||= begin
+            column_sql = ENQUEUE_COLUMNS.map { |column| Record.quote(column, ad) }.join(", ")
+            placeholders = Array(String).new(ENQUEUE_COLUMNS.size, "?").join(", ")
+            {table: Record.quote(JOBS_TABLE, ad), column_sql: column_sql, placeholders: placeholders}
+          end
+        end
+      end
+
+      private def self.select_clause(ad : Saci::Record::Adapter) : String
+        @@sql_cache_mutex.synchronize do
+          @@select_clauses[ad] ||= begin
+            prefix = "#{Record.quote("j", ad)}."
+            CANDIDATE_COLUMNS.map { |column| prefix + Record.quote(column, ad) }.join(", ")
+          end
+        end
+      end
 
       # Explicit database (defaults to `Record.connection`, i.e. primary).
       # `queues:` restricts `drain`/`work_once` to those queue names when no
@@ -137,9 +173,16 @@ module Saci
         @@mutex.synchronize { @@worker_id = value }
       end
 
+      # Forgets which database handles already have the queue schema. The
+      # next internal operation checks/creates it again (useful after
+      # dropping tables or in specs).
+      def self.reset_schema_cache! : Nil
+        @@mutex.synchronize { @@schema_ready.clear }
+      end
+
       # Creates the queue tables (and adds columns/indexes to older queue
-      # schemas). Safe to call at boot and before every enqueue (which does
-      # so itself).
+      # schemas). Safe to call at boot. Explicit calls always run the DDL and
+      # mark the handle ready; hot paths call `ensure_schema_once!` instead.
       def self.ensure_schema!(db : DB::Database = target_db) : Nil
         ad = Record.adapter_of(db)
         q = ->(name : String) { Record.quote(name, ad) }
@@ -195,8 +238,21 @@ module Saci
         # indexes, so the same index enforces all three uniqueness modes:
         # only a held lock occupies the key.
         ensure_index!(db, JOBS_TABLE, "idx_saci_jobs_unique_lock", ["unique_lock"], ad, unique: true)
+        ensure_index!(db, JOBS_TABLE, "idx_saci_jobs_unique_key", ["unique_key"], ad)
         ensure_index!(db, JOBS_TABLE, "idx_saci_jobs_claim", ["priority", "run_at"], ad)
         ensure_index!(db, JOBS_TABLE, "idx_saci_jobs_queue", ["queue", "run_at"], ad)
+        @@mutex.synchronize { @@schema_ready << db.object_id }
+      end
+
+      # :nodoc:
+      # Runs `ensure_schema!` once per database handle; hot paths use this.
+      def self.ensure_schema_once!(db : DB::Database) : Nil
+        id = db.object_id
+        return if @@mutex.synchronize { @@schema_ready.includes?(id) }
+        @@schema_mutex.synchronize do
+          return if @@mutex.synchronize { @@schema_ready.includes?(id) }
+          ensure_schema!(db)
+        end
       end
 
       private def self.ensure_process_schema!(db : DB::Database) : Nil
@@ -360,16 +416,13 @@ module Saci
                                         payload_json : String, run_at : Time, priority : Int32,
                                         unique_mode : Symbol?, unique_key : String?,
                                         batch_id : String?) : Int64
-        ensure_schema!(db)
+        ensure_schema_once!(db)
         ad = Record.adapter_of(db)
         now = Time.utc
         mode = unique_mode.try(&.to_s)
         key_hash = unique_key.try { |key| Digest::SHA256.hexdigest(key) }
         held = (mode == "until_executed" || mode == "until_executing") ? key_hash : nil
-        q = ->(name : String) { Record.quote(name, ad) }
-        columns = %w[job_class payload queue run_at attempts priority unique_mode unique_key unique_lock checkpoint batch_id created_at]
-        column_sql = columns.map { |column| q.call(column) }.join(", ")
-        placeholders = Array(String).new(columns.size, "?").join(", ")
+        prelude = insert_prelude(ad)
         values = [class_name, payload_json, queue, ts(run_at, ad), 0_i64,
                   priority.to_i64, mode, key_hash, held, nil, batch_id,
                   ts(now, ad)] of Saci::Record::Value
@@ -383,14 +436,14 @@ module Saci
         if ad == :postgres
           ids = [] of Int64
           Record.query_compat(db,
-            "#{ignore} INTO #{q.call(JOBS_TABLE)} (#{column_sql}) VALUES (#{placeholders})#{conflict} " \
-            "RETURNING #{q.call("id")}", values) do |rs|
+            "#{ignore} INTO #{prelude[:table]} (#{prelude[:column_sql]}) VALUES (#{prelude[:placeholders]})#{conflict} " \
+            "RETURNING #{Record.quote("id", ad)}", values) do |rs|
             rs.each { ids << rs.read(Int64) }
           end
           ids.first? || 0_i64
         else
           result = Record.exec_compat(db,
-            "#{ignore} INTO #{q.call(JOBS_TABLE)} (#{column_sql}) VALUES (#{placeholders})", values)
+            "#{ignore} INTO #{prelude[:table]} (#{prelude[:column_sql]}) VALUES (#{prelude[:placeholders]})", values)
           return 0_i64 if held && result.rows_affected == 0
           result.last_insert_id
         end
@@ -399,7 +452,7 @@ module Saci
       # Claims due jobs (up to free concurrency slots) and runs each in its
       # own fiber. Returns the number claimed. Non-blocking.
       def self.work_once(db : DB::Database = target_db, queue : String? = nil) : Int32
-        ensure_schema!(db)
+        ensure_schema_once!(db)
         heartbeat!(db)
         exact_queue = queue
         claim_and_spawn(db, exact_queue, exact_queue.nil? ? queues : nil)
@@ -605,9 +658,10 @@ module Saci
             rescue ex
               Job.report_error("Saci::Job::Db::Worker", ex)
             end
-            # Claimed something: look again at once (a full set of slots
-            # claims nothing and waits below).
-            next if claimed > 0 && !@stopping.get
+            # Claimed something with free slots left: look again at once.
+            # When every slot is busy, wait for a finished job (or the poll
+            # timeout) instead of spinning a claim check with 0 slots.
+            next if claimed > 0 && !@stopping.get && Db.running_jobs < Db.concurrency
             select
             when @wake.receive
             when timeout(@poll_interval)
@@ -630,7 +684,7 @@ module Saci
       # Claims due jobs and runs them inline until none remain. Returns the
       # number completed. Deterministic — the spec- and script-friendly path.
       def self.drain(db : DB::Database = target_db, queue : String? = nil) : Int32
-        ensure_schema!(db)
+        ensure_schema_once!(db)
         heartbeat!(db)
         exact_queue = queue
         configured = exact_queue.nil? ? queues : nil
@@ -718,7 +772,7 @@ module Saci
       # Empties the queue tables (spec isolation).
       def self.clear_all!(db : DB::Database = target_db) : Nil
         ad = Record.adapter_of(db)
-        ensure_schema!(db)
+        ensure_schema_once!(db)
         Record.exec_compat(db, "DELETE FROM #{Record.quote(JOBS_TABLE, ad)}")
         Record.exec_compat(db, "DELETE FROM #{Record.quote(DEAD_TABLE, ad)}")
       end
@@ -729,7 +783,7 @@ module Saci
       # Upserts this worker's supervision row. Best-effort: a diagnostic
       # table must never break job execution.
       def self.heartbeat!(db : DB::Database = target_db) : Nil
-        ensure_process_schema!(db)
+        ensure_schema_once!(db)
         ad = Record.adapter_of(db)
         q = ->(name : String) { Record.quote(name, ad) }
         now = Time.utc
@@ -930,14 +984,8 @@ module Saci
         elsif queues
           queues.each { |name| args << name }
         end
-        q = ->(name : String) { Record.quote(name, ad) }
-        jq = ->(name : String) { "#{q.call("j")}.#{q.call(name)}" }
-        select_clause = [
-          "id", "job_class", "payload", "queue", "attempts",
-          "unique_mode", "unique_key", "checkpoint", "batch_id",
-        ].map { |column| jq.call(column) }.join(", ")
         candidate : Candidate? = nil
-        Record.query_compat(target, candidate_sql(ad, select_clause, queue, queues, lock), args) do |rs|
+        Record.query_compat(target, candidate_sql(ad, select_clause(ad), queue, queues, lock), args) do |rs|
           rs.each do
             candidate = Candidate.new(
               id: rs.read(Int64),
