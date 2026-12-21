@@ -74,6 +74,163 @@ describe "Saci::Middleware::Static cache headers" do
   end
 end
 
+describe "Saci::Middleware::Static precompressed assets" do
+  it "serves gzip variants with distinct validators, Vary, HEAD/Range and 304 support" do
+    root = assets_tmp("static-gz")
+    source = File.join(root, "src", "assets")
+    output = File.join(root, "public", "assets")
+    Dir.mkdir_p(source)
+    script = "console.log('hello from precompressed');\n" * 100
+    File.write(File.join(source, "app.js"), script)
+    begin
+      manifest = Saci::Assets.precompile(source, output)
+      digested = manifest["app.js"]
+      path = "/assets/#{digested}"
+      original_json = File.join(output, digested)
+      gz_json = "#{original_json}.gz"
+      File.file?(gz_json).should be_true
+
+      config = Saci::Configuration.new
+      config.public_file_server.enabled = true
+      config.public_file_server.root = File.join(root, "public")
+      config.assets.enabled = false
+      Saci::TestSession.serve(assets_router, config: config) do |app|
+        gzip = app.get(path, HTTP::Headers{"Accept-Encoding" => "gzip"})
+        gzip.status_code.should eq(200)
+        gzip.headers["Content-Encoding"].should eq("gzip")
+        gzip.headers["Content-Type"].not_nil!.should contain("javascript")
+        gzip.headers["Vary"].not_nil!.should contain("Accept-Encoding")
+        gzip.headers["Content-Length"].should eq(File.size(gz_json).to_s)
+        gzip.body.bytesize.should eq(File.size(gz_json))
+        Compress::Gzip::Reader.open(IO::Memory.new(gzip.body.to_slice), &.gets_to_end).should eq(script)
+        gz_etag = gzip.headers["ETag"]
+
+        identity = app.get(path, HTTP::Headers{"Accept-Encoding" => "identity"})
+        identity.status_code.should eq(200)
+        identity.headers["Content-Encoding"]?.should be_nil
+        identity.body.should eq(script)
+        identity.headers["Content-Length"].should eq(script.bytesize.to_s)
+        identity.headers["ETag"].should_not eq(gz_etag)
+        identity.headers["Vary"].not_nil!.should contain("Accept-Encoding")
+
+        rejected = app.get(path, HTTP::Headers{"Accept-Encoding" => "gzip;q=0"})
+        rejected.headers["Content-Encoding"]?.should be_nil
+        rejected.body.should eq(script)
+
+        cached = app.get(path, HTTP::Headers{"Accept-Encoding" => "gzip", "If-None-Match" => gz_etag})
+        cached.status_code.should eq(304)
+        cached.body.should be_empty
+
+        crossed = app.get(path, HTTP::Headers{"Accept-Encoding" => "gzip", "If-None-Match" => identity.headers["ETag"]})
+        crossed.status_code.should eq(200)
+        crossed.headers["Content-Encoding"].should eq("gzip")
+
+        head = app.head(path, HTTP::Headers{"Accept-Encoding" => "gzip"})
+        head.status_code.should eq(200)
+        head.body.should be_empty
+        head.headers["Content-Encoding"].should eq("gzip")
+        head.headers["Content-Length"].should eq(File.size(gz_json).to_s)
+        head.headers["ETag"].should eq(gz_etag)
+
+        range = app.get(path, HTTP::Headers{"Accept-Encoding" => "gzip", "Range" => "bytes=0-9"})
+        range.status_code.should eq(206)
+        range.headers["Content-Encoding"]?.should be_nil
+        range.headers["Content-Range"].should eq("bytes 0-9/#{script.bytesize}")
+        range.headers["Content-Length"].should eq("10")
+        range.headers["ETag"].should eq(identity.headers["ETag"])
+        range.body.should eq(script[0, 10])
+
+        File.delete(gz_json)
+        missing = app.get(path, HTTP::Headers{"Accept-Encoding" => "gzip"})
+        missing.headers["Content-Encoding"]?.should be_nil
+        missing.body.should eq(script)
+
+        Compress::Gzip::Writer.open(gz_json) { |writer| writer << script }
+        stamp = File.info(original_json).modification_time - 1.hour
+        File.utime(stamp, stamp, gz_json)
+        stale = app.get(path, HTTP::Headers{"Accept-Encoding" => "gzip"})
+        stale.headers["Content-Encoding"]?.should be_nil
+        stale.body.should eq(script)
+
+        app.get("/assets/../secret.css.gz").status_code.should eq(404)
+        app.get("/assets/%2e%2e/secret.css.gz").status_code.should eq(404)
+        app.get("/assets/.hidden.js.gz").status_code.should eq(404)
+      end
+    ensure
+      Saci::Assets.manifest_path = nil
+      FileUtils.rm_rf(root)
+    end
+  end
+
+  it "does not follow a .gz symlink outside the public root" do
+    root = assets_tmp("static-gz-symlink")
+    outside = assets_tmp("static-gz-outside")
+    File.write(File.join(root, "app.js"), "console.log('safe');")
+    File.write(File.join(outside, "escape.js.gz"), "outside payload")
+    File.symlink(File.join(outside, "escape.js.gz"), File.join(root, "app.js.gz"))
+    config = Saci::Configuration.new
+    config.public_file_server.enabled = true
+    config.public_file_server.root = root
+    config.assets.enabled = false
+    begin
+      Saci::TestSession.serve(assets_router, config: config) do |app|
+        response = app.get("/app.js", HTTP::Headers{"Accept-Encoding" => "gzip"})
+        response.status_code.should eq(200)
+        response.headers["Content-Encoding"]?.should be_nil
+        response.body.should eq("console.log('safe');")
+      end
+    ensure
+      FileUtils.rm_rf(root)
+      FileUtils.rm_rf(outside)
+    end
+  end
+end
+
+describe "Saci::Middleware::FrameworkAssets precompressed" do
+  it "serves a cached gzip body when compression is enabled and the client accepts it" do
+    asset = Saci::FrameworkAssets.turbo_drive
+    config = Saci::Configuration.new
+    config.compression.enabled = true
+    Saci::TestSession.serve(assets_router, config: config) do |app|
+      zipped = app.get(asset.path, HTTP::Headers{"Accept-Encoding" => "gzip"})
+      zipped.status_code.should eq(200)
+      zipped.headers["Content-Encoding"].should eq("gzip")
+      zipped.headers["Vary"].not_nil!.should contain("Accept-Encoding")
+      zipped.headers["Content-Type"].should eq(Saci::FrameworkAssets::CONTENT_TYPE)
+      zipped.headers["X-Content-Type-Options"].should eq("nosniff")
+      zipped.headers["ETag"].should eq(%(W/#{asset.etag}))
+      zipped.headers["Content-Length"].should eq(asset.gz_body.bytesize.to_s)
+      zipped.body.bytesize.should eq(asset.gz_body.bytesize)
+      Compress::Gzip::Reader.open(IO::Memory.new(zipped.body.to_slice), &.gets_to_end).should eq(asset.body)
+
+      cached = app.get(asset.path, HTTP::Headers{"Accept-Encoding" => "gzip", "If-None-Match" => zipped.headers["ETag"]})
+      cached.status_code.should eq(304)
+      cached.body.should be_empty
+
+      identity = app.get(asset.path, HTTP::Headers{"Accept-Encoding" => "identity"})
+      identity.status_code.should eq(200)
+      identity.headers["Content-Encoding"]?.should be_nil
+      identity.headers["ETag"].should eq(asset.etag)
+      identity.headers["Content-Length"].should eq(asset.body.bytesize.to_s)
+      identity.body.should eq(asset.body)
+
+      head = app.head(asset.path, HTTP::Headers{"Accept-Encoding" => "gzip"})
+      head.status_code.should eq(200)
+      head.body.should be_empty
+      head.headers["Content-Encoding"].should eq("gzip")
+      head.headers["Content-Length"].should eq(asset.gz_body.bytesize.to_s)
+    end
+
+    off = Saci::Configuration.new
+    Saci::TestSession.serve(assets_router, config: off) do |app|
+      plain = app.get(asset.path, HTTP::Headers{"Accept-Encoding" => "gzip"})
+      plain.status_code.should eq(200)
+      plain.headers["Content-Encoding"]?.should be_nil
+      plain.body.should eq(asset.body)
+    end
+  end
+end
+
 describe Saci::Middleware::DevAssets do
   it "serves src/assets under /assets with no-cache in development" do
     source = assets_tmp("dev-source")
@@ -102,6 +259,77 @@ describe Saci::Middleware::DevAssets do
           # Misses fall through to public/ and then the router.
           app.get("/assets/legacy.css").body.should eq("legacy{}")
           app.get("/hello").body.should eq("hello")
+        end
+      end
+    ensure
+      FileUtils.rm_rf(source)
+      FileUtils.rm_rf(public_root)
+    end
+  end
+
+  it "caches gzip bodies in memory for dev assets when compression is enabled" do
+    source = assets_tmp("dev-gzip-source")
+    public_root = assets_tmp("dev-gzip-public")
+    css = ".dev { color: red; padding: 4px; }\n" * 100
+    updated = ".dev { color: blue; margin: 2px; }\n" * 100
+    File.write(File.join(source, "application.css"), css)
+    File.write(File.join(source, "logo.png"), "not really png" * 100)
+    config = Saci::Configuration.new
+    config.assets.source = source
+    config.public_file_server.root = public_root
+    config.compression.enabled = true
+    config.compression.min_size = 64
+    begin
+      with_app_env("development") do
+        Saci::TestSession.serve(assets_router, config: config) do |app|
+          zipped = app.get("/assets/application.css", HTTP::Headers{"Accept-Encoding" => "gzip"})
+          zipped.status_code.should eq(200)
+          zipped.headers["Content-Encoding"].should eq("gzip")
+          zipped.headers["Vary"].not_nil!.should contain("Accept-Encoding")
+          zipped.headers["Cache-Control"].should eq("no-cache")
+          zipped.headers["Content-Type"].should contain("text/css")
+          decompressed = Compress::Gzip::Reader.open(IO::Memory.new(zipped.body.to_slice), &.gets_to_end)
+          decompressed.should eq(css)
+          zipped.headers["Content-Length"].should eq(zipped.body.bytesize.to_s)
+
+          identity = app.get("/assets/application.css", HTTP::Headers{"Accept-Encoding" => "identity"})
+          identity.headers["Content-Encoding"]?.should be_nil
+          identity.body.should eq(css)
+          identity.headers["ETag"].should_not eq(zipped.headers["ETag"])
+
+          cached = app.get("/assets/application.css", HTTP::Headers{"Accept-Encoding" => "gzip", "If-None-Match" => zipped.headers["ETag"]})
+          cached.status_code.should eq(304)
+          cached.body.should be_empty
+
+          head = app.head("/assets/application.css", HTTP::Headers{"Accept-Encoding" => "gzip"})
+          head.status_code.should eq(200)
+          head.body.should be_empty
+          head.headers["Content-Encoding"].should eq("gzip")
+          head.headers["Content-Length"].should eq(zipped.body.bytesize.to_s)
+
+          range = app.get("/assets/application.css", HTTP::Headers{"Accept-Encoding" => "gzip", "Range" => "bytes=0-4"})
+          range.status_code.should eq(206)
+          range.headers["Content-Encoding"]?.should be_nil
+          range.body.should eq(css[0, 5])
+
+          binary = app.get("/assets/logo.png", HTTP::Headers{"Accept-Encoding" => "gzip"})
+          binary.headers["Content-Encoding"]?.should be_nil
+          binary.body.should eq("not really png" * 100)
+
+          File.write(File.join(source, "application.css"), updated)
+          stamp = File.info(File.join(source, "application.css")).modification_time + 2.seconds
+          File.utime(stamp, stamp, File.join(source, "application.css"))
+          refreshed = app.get("/assets/application.css", HTTP::Headers{"Accept-Encoding" => "gzip"})
+          Compress::Gzip::Reader.open(IO::Memory.new(refreshed.body.to_slice), &.gets_to_end).should eq(updated)
+        end
+      end
+
+      config.compression.enabled = false
+      with_app_env("development") do
+        Saci::TestSession.serve(assets_router, config: config) do |app|
+          plain = app.get("/assets/application.css", HTTP::Headers{"Accept-Encoding" => "gzip"})
+          plain.headers["Content-Encoding"]?.should be_nil
+          plain.body.should eq(updated)
         end
       end
     ensure

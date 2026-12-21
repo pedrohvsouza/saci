@@ -1,6 +1,7 @@
 require "uri"
 require "../http_range"
 require "../mime_types"
+require "./compression"
 
 module Saci
   module Middleware
@@ -32,6 +33,12 @@ module Saci
     # PMTiles work against files in the public root. Content types come from
     # `Saci::MimeTypes`.
     #
+    # When `<file>.gz` exists and is not older than `<file>` (as written by
+    # `saci assets:precompile`), gzip-accepting `GET`/`HEAD` requests get that
+    # precompressed file with `Content-Encoding: gzip`, the original's
+    # `Content-Type`, a distinct strong `ETag` and `Vary: Accept-Encoding`.
+    # Requests with `Range` always get the identity file.
+    #
     # Unless `cache_control` is set explicitly, development and test send
     # `no-cache` (the browser revalidates every time, which the validators
     # above make cheap, so edits show up on reload) and other environments
@@ -58,6 +65,10 @@ module Saci
         # entries (e.g. `/api/...`) skip the filesystem entirely instead of
         # paying several stat calls each. Zero re-reads on every request.
         property entry_cache_ttl : Time::Span = 1.second
+        # Optional compression settings: when enabled, compressible files
+        # without a `.gz` sibling are gzipped once into memory on the first
+        # gzip request (used by `DevAssets`).
+        property memory_gzip : Compression::Settings? = nil
 
         @cache_control : String? = nil
         @cache_control_set = false
@@ -89,6 +100,19 @@ module Saci
       @entries_at : Time::Instant? = nil
       @entries_root : String? = nil
       @entries_mutex = Mutex.new
+      @expanded_root : Path? = nil
+      @expanded_root_source : String? = nil
+      @memory_gzip_cache = {} of String => MemoryGzip
+      @memory_gzip_mutex = Mutex.new
+
+      private class MemoryGzip
+        getter mtime : Time
+        getter size : Int64
+        getter body : String
+
+        def initialize(@mtime : Time, @size : Int64, @body : String)
+        end
+      end
 
       def initialize(@config : Configuration)
         @settings = nil
@@ -163,17 +187,53 @@ module Saci
           return true
         end
 
-        segments = decoded.split('/').reject { |segment| segment.empty? || segment == "." }
+        segments = decoded.to_slice
+        size = segments.size
+        first_start = -1
+        first_end = -1
+        i = 0
+        start = 0
+        while i <= size
+          if i == size || segments[i] == 47_u8
+            if i > start && first_start < 0
+              first_start = start
+              first_end = i
+            end
+            start = i + 1
+          end
+          i += 1
+        end
         if known = entries
-          if first = segments.first?
-            return false unless known.includes?(first)
+          if first_start >= 0
+            return false unless known.includes?(decoded.byte_slice(first_start, first_end - first_start))
           else
             return false unless settings.index_files.any? { |name| known.includes?(name) }
           end
         end
-        root = Path.new(settings.root).expand
-        file = root
-        segments.each { |segment| file = file.join(segment) }
+        root = expanded_root
+        root_string = root.to_s
+        file = Path.new(String.build(root_string.bytesize + size + 1) do |io|
+          io << root_string
+          root_ends = root_string.ends_with?('/')
+          written = false
+          i = 0
+          start = 0
+          while i <= size
+            if i == size || segments[i] == 47_u8
+              if i > start
+                if written
+                  io << '/'
+                else
+                  io << '/' unless root_ends
+                  written = true
+                end
+                io.write(segments[start, i - start])
+              end
+              start = i + 1
+            end
+            i += 1
+          end
+        end)
 
         file = directory_index(file)
         return false unless file
@@ -182,14 +242,39 @@ module Saci
         return false unless info && info.file?
         return false unless within_root?(root, file)
 
-        serve(context, file, info)
+        serve(context, root, file, info)
         true
       end
 
-      private def serve(context : HTTP::Server::Context, file : Path, info : File::Info) : Nil
+      private def serve(context : HTTP::Server::Context, root : Path, file : Path, info : File::Info) : Nil
         response = context.response
-        etag = HTTPRange.file_etag(info)
+        request = context.request
         last_modified = info.modification_time
+        gz = gzip_variant(root, file, info)
+        accepts_gzip = !request.headers.has_key?("Range") && Compression.accepts_gzip?(request)
+        memory_body = accepts_gzip && gz.nil? ? memory_gzip_variant(file, info) : nil
+        # Range requests always use the identity representation.
+        gzip_representation = (gz && accepts_gzip) ? gz : nil
+        if gz || memory_body
+          add_vary(response, "Accept-Encoding")
+        end
+
+        if gzip_representation
+          gz_path, gz_info = gzip_representation
+          body = gz_path
+          body_size = gz_info.size
+          etag = format_etag(gz_info, "-gzip")
+          response.headers["Content-Encoding"] = "gzip"
+        elsif compressed = memory_body
+          body = nil
+          body_size = compressed.bytesize.to_i64
+          etag = format_etag(info, "-gzip")
+          response.headers["Content-Encoding"] = "gzip"
+        else
+          body = file.to_s
+          body_size = info.size
+          etag = format_etag(info)
+        end
 
         response.headers["ETag"] = etag
         response.headers["Last-Modified"] = HTTP.format_time(last_modified)
@@ -199,7 +284,7 @@ module Saci
           response.headers["Cache-Control"] = cache_control
         end
 
-        if not_modified?(context.request, etag, last_modified)
+        if not_modified?(request, etag, last_modified)
           response.status_code = 304
           apply_custom_headers(response)
           return
@@ -209,12 +294,123 @@ module Saci
         apply_custom_headers(response)
 
         begin
-          HTTPRange.send_file(context.request, response, file, info.size, etag, last_modified)
+          if compressed = memory_body
+            send_memory_body(request, response, compressed, body_size, etag, last_modified)
+          else
+            send_body(request, response, body.not_nil!, body_size, etag, last_modified)
+          end
         rescue File::Error
           # The file disappeared between stat and open. Fall back to a plain
           # 404; headers may already be committed, but the status is the useful
           # signal for clients and logs.
           response.status_code = 404
+        end
+      end
+
+      # Same wire behavior as `HTTPRange.send_file`, but reads the file
+      # unbuffered: `File#read` would allocate its 32 KiB read buffer for the
+      # short final read of every response.
+      private def send_body(request : HTTP::Request, response : HTTP::Server::Response, path : String, size : Int64, etag : String, last_modified : Time) : Nil
+        plan = HTTPRange.plan(request, size, etag, last_modified)
+        HTTPRange.apply(response, plan, size)
+        if plan.status == 416
+          response.headers.delete("Content-Type")
+          return
+        end
+        return if request.method == "HEAD" || plan.length == 0
+        File.open(path, "rb") do |file|
+          file.read_buffering = false
+          file.seek(plan.offset) if plan.offset > 0
+          IO.copy(file, response, plan.length)
+        end
+      end
+
+      private def send_memory_body(request : HTTP::Request, response : HTTP::Server::Response, body : String, size : Int64, etag : String, last_modified : Time) : Nil
+        plan = HTTPRange.plan(request, size, etag, last_modified)
+        HTTPRange.apply(response, plan, size)
+        if plan.status == 416
+          response.headers.delete("Content-Type")
+          return
+        end
+        return if request.method == "HEAD" || plan.length == 0
+        response.write(body.to_slice[plan.offset.to_i32, plan.length.to_i32])
+      end
+
+      private def memory_gzip_variant(file : Path, info : File::Info) : String?
+        compression = settings.memory_gzip
+        return nil unless compression && compression.enabled
+        key = file.to_s
+        @memory_gzip_mutex.synchronize do
+          if cached = @memory_gzip_cache[key]?
+            if cached.mtime == info.modification_time && cached.size == info.size
+              return cached.body
+            end
+            @memory_gzip_cache.delete(key)
+          end
+          return nil if info.size < compression.min_size
+          content_type = MimeTypes.from_filename(file).downcase
+          return nil if content_type.starts_with?("text/event-stream")
+          return nil unless compression.content_types.any? do |candidate|
+                              candidate == "*" || content_type.starts_with?(candidate)
+                            end
+          compressed = begin
+            capacity = (info.size // 2 + 64).clamp(0_i64, Int32::MAX.to_i64).to_i32
+            String.build(capacity) do |io|
+              Compress::Gzip::Writer.open(io, level: compression.level) do |gzip|
+                File.open(key, "rb") do |source|
+                  source.read_buffering = false
+                  IO.copy(source, gzip)
+                end
+              end
+            end
+          rescue File::Error
+            return nil
+          end
+          @memory_gzip_cache.clear if @memory_gzip_cache.size >= 128
+          @memory_gzip_cache[key] = MemoryGzip.new(info.modification_time, info.size, compressed)
+          compressed
+        end
+      end
+
+      # `<file>.gz` when it is at least as new as the original and stays
+      # inside the root (symlinks are checked).
+      private def gzip_variant(root : Path, file : Path, info : File::Info) : {String, File::Info}?
+        file_string = file.to_s
+        gz = String.build(file_string.bytesize + 3) do |io|
+          io << file_string << ".gz"
+        end
+        gz_info = File.info?(gz, false)
+        return nil unless gz_info
+        if gz_info.symlink?
+          gz_info = File.info?(gz)
+          return nil unless gz_info && gz_info.file?
+          return nil unless within_root?(root, Path.new(gz))
+        else
+          return nil unless gz_info.file?
+        end
+        return nil if gz_info.modification_time < info.modification_time
+        {gz, gz_info}
+      end
+
+      private def add_vary(response : HTTP::Server::Response, value : String) : Nil
+        if existing = response.headers["Vary"]?
+          return if existing == value
+          Middleware.vary(response, value)
+        else
+          response.headers["Vary"] = value
+        end
+      end
+
+      private def format_etag(info : File::Info, suffix : String = "") : String
+        time = info.modification_time
+        String.build(48) do |io|
+          io << '"'
+          time.to_unix.to_s(io, 16)
+          io << time.nanosecond.to_s(16).rjust(8, '0')
+          io << '-'
+          info.size.to_s(io, 16)
+          io << suffix
+          io << '"'
         end
       end
 
@@ -239,6 +435,17 @@ module Saci
           end
         end
         false
+      end
+
+      private def expanded_root : Path
+        source = settings.root
+        if (cached = @expanded_root) && @expanded_root_source == source
+          return cached
+        end
+        expanded = Path.new(source).expand
+        @expanded_root_source = source
+        @expanded_root = expanded
+        expanded
       end
 
       private def directory_index(path : Path) : Path?
@@ -268,6 +475,7 @@ module Saci
 
       # Decode until stable (bounded) so `%252e%252e` cannot slip through.
       def self.decode_path(path : String) : String?
+        return path unless path.includes?('%')
         decoded = path
         3.times do
           next_value = URI.decode(decoded)
@@ -281,10 +489,17 @@ module Saci
 
       # Traversal (`..`), dotfiles, backslashes and NUL bytes.
       def self.unsafe_path?(path : String) : Bool
-        return true if path.includes?('\0') || path.includes?('\\')
-        path.split('/').any? do |segment|
-          segment == ".." || segment.starts_with?(".")
+        at_segment_start = true
+        path.each_byte do |byte|
+          return true if byte == 0_u8 || byte == 92_u8
+          if byte == 47_u8
+            at_segment_start = true
+          else
+            return true if at_segment_start && byte == 46_u8
+            at_segment_start = false
+          end
         end
+        false
       end
     end
   end

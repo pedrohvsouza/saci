@@ -1,3 +1,4 @@
+require "compress/gzip"
 require "digest/sha256"
 
 module Saci
@@ -35,10 +36,21 @@ module Saci
       getter path : String
       getter etag : String
 
+      @gz_body : String? = nil
+
       def initialize(@name : String, @body : String)
         @digest = Digest::SHA256.hexdigest(@body)
         @path = "#{PREFIX}#{@name}-#{@digest}.js"
         @etag = %("#{@digest}")
+      end
+
+      # Gzip-compressed body, built once on first use.
+      def gz_body : String
+        @gz_body ||= String.build(@body.bytesize // 2 + 64) do |io|
+          Compress::Gzip::Writer.open(io) do |gzip|
+            gzip.write(@body.to_slice)
+          end
+        end
       end
     end
 

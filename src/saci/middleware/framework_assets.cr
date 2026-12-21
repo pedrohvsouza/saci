@@ -26,9 +26,15 @@ module Saci
         asset, current = found
 
         response = context.response
+        use_gzip = gzip_variant?(request, asset)
+        gzip_etag = %(W/#{asset.etag})
         response.headers["Content-Type"] = Saci::FrameworkAssets::CONTENT_TYPE
         response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["ETag"] = asset.etag
+        response.headers["ETag"] = use_gzip ? gzip_etag : asset.etag
+        if use_gzip
+          response.headers["Content-Encoding"] = "gzip"
+          response.headers["Vary"] = "Accept-Encoding"
+        end
         # An outdated digest still gets the current file, but never one a
         # cache may keep for a year under the old name.
         response.headers["Cache-Control"] = current ? Saci::FrameworkAssets::CACHE_CONTROL : "no-cache"
@@ -39,16 +45,34 @@ module Saci
         end
 
         response.status_code = 200
-        response.headers["Content-Length"] = asset.body.bytesize.to_s
-        response.print(asset.body)
+        if use_gzip
+          body = asset.gz_body
+          response.headers["Content-Length"] = body.bytesize.to_s
+          response.write(body.to_slice)
+        else
+          response.headers["Content-Length"] = asset.body.bytesize.to_s
+          response.print(asset.body)
+        end
+      end
+
+      private def gzip_variant?(request : HTTP::Request, asset : Saci::FrameworkAssets::Asset) : Bool
+        config = @config
+        return false unless config
+        settings = config.compression
+        return false unless settings.enabled
+        return false if asset.body.bytesize < settings.min_size
+        content_type = Saci::FrameworkAssets::CONTENT_TYPE.downcase
+        return false unless settings.content_types.any? { |candidate| candidate == "*" || content_type.starts_with?(candidate) }
+        Compression.accepts_gzip?(request)
       end
 
       private def not_modified?(request : HTTP::Request, etag : String) : Bool
         header = request.headers["If-None-Match"]?
         return false unless header
+        normalized = etag.lchop("W/")
         header.split(',').any? do |candidate|
           candidate = candidate.strip
-          candidate == "*" || candidate.lchop("W/") == etag
+          candidate == "*" || candidate.lchop("W/") == normalized
         end
       end
     end

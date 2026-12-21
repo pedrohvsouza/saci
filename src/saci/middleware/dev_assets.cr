@@ -64,11 +64,13 @@ module Saci
 
       private def static_for(source : String) : Static
         if (existing = @static) && existing.settings.root == source
+          existing.settings.memory_gzip = @config.compression
           return existing
         end
         static = Static.new(source, cache_control: "no-cache")
         static.settings.digest_cache_control = nil
         static.settings.index_files = [] of String
+        static.settings.memory_gzip = @config.compression
         @static = static
       end
     end
