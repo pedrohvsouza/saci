@@ -86,22 +86,38 @@ module Saci
     def self.encode(payload : Hash, key : String | Bytes, algorithm : Symbol = :hs256, headers : Hash = EMPTY_HEADERS) : String
       alg_name, digest_alg = algorithm_for(algorithm)
 
-      header = {} of String => JSON::Any
-      headers.each do |name, value|
-        key_name = name.to_s
-        if key_name.downcase == "alg"
-          raise InvalidAlgorithm.new("the 'alg' header is set by the algorithm argument")
+      header_io = IO::Memory.new
+      JSON.build(header_io) do |json|
+        json.object do
+          has_typ = false
+          headers.each do |name, value|
+            key_name = name.to_s
+            if key_name.downcase == "alg"
+              raise InvalidAlgorithm.new("the 'alg' header is set by the algorithm argument")
+            end
+            has_typ = true if key_name == "typ"
+            json.field(key_name) do
+              write_json_value(json, value)
+            end
+          end
+          json.field("alg", alg_name)
+          json.field("typ", "JWT") unless has_typ
         end
-        header[key_name] = json_any(value)
       end
-      header["alg"] = JSON::Any.new(alg_name)
-      header["typ"] = JSON::Any.new("JWT") unless header.has_key?("typ")
 
-      payload_json = {} of String => JSON::Any
-      payload.each { |name, value| payload_json[name.to_s] = json_any(value) }
+      payload_io = IO::Memory.new
+      JSON.build(payload_io) do |json|
+        json.object do
+          payload.each do |name, value|
+            json.field(name.to_s) do
+              write_json_value(json, value)
+            end
+          end
+        end
+      end
 
-      encoded_header = base64url_encode(header.to_json.to_slice)
-      encoded_payload = base64url_encode(payload_json.to_json.to_slice)
+      encoded_header = base64url_encode(header_io.to_slice)
+      encoded_payload = base64url_encode(payload_io.to_slice)
       signing_input = "#{encoded_header}.#{encoded_payload}"
       encoded_signature = base64url_encode(hmac(digest_alg, key, signing_input))
       "#{signing_input}.#{encoded_signature}"
@@ -166,15 +182,13 @@ module Saci
                                   verify_exp : Bool, verify_nbf : Bool, verify_iat : Bool,
                                   issuer : String?, audience : String?, subject : String?,
                                   leeway : Time::Span, now : Time) : Decoded
-      allowed = {} of String => OpenSSL::Algorithm
       algorithms.each do |algorithm|
         if algorithm == :none
           raise InvalidAlgorithm.new("the 'none' algorithm is not allowed")
         end
-        name, digest = algorithm_for(algorithm)
-        allowed[name] = digest
+        algorithm_for(algorithm)
       end
-      raise InvalidAlgorithm.new("no algorithms allowed") if allowed.empty?
+      raise InvalidAlgorithm.new("no algorithms allowed") if algorithms.empty?
 
       parts = token.split('.')
       raise MalformedToken.new("a JWT must have three dot-separated segments") unless parts.size == 3
@@ -183,15 +197,23 @@ module Saci
         raise MalformedToken.new("JWT segments must not be empty")
       end
 
-      header = parse_object(base64url_decode(encoded_header), "header")
-      payload = parse_object(base64url_decode(encoded_payload), "payload")
+      header = parse_object(base64url_decode_string(encoded_header), "header")
+      payload = parse_object(base64url_decode_string(encoded_payload), "payload")
 
       alg = header["alg"]?.try(&.as_s?)
       raise MalformedToken.new("missing 'alg' header") if alg.nil?
       raise InvalidAlgorithm.new("the 'none' algorithm is not allowed") if alg.downcase == "none"
 
-      digest_alg = allowed[alg.upcase]?
-      raise InvalidAlgorithm.new("algorithm '#{alg}' is not allowed") if digest_alg.nil?
+      alg_upper = alg.upcase
+      selected : OpenSSL::Algorithm? = nil
+      algorithms.each do |algorithm|
+        name, digest = algorithm_for(algorithm)
+        if name == alg_upper
+          selected = digest
+          break
+        end
+      end
+      digest_alg = selected || raise InvalidAlgorithm.new("algorithm '#{alg}' is not allowed")
 
       signing_input = "#{encoded_header}.#{encoded_payload}"
       expected = hmac(digest_alg, key, signing_input)
@@ -269,8 +291,8 @@ module Saci
       end
     end
 
-    private def self.parse_object(bytes : Bytes, which : String) : Hash(String, JSON::Any)
-      value = JSON.parse(String.new(bytes))
+    private def self.parse_object(json : String, which : String) : Hash(String, JSON::Any)
+      value = JSON.parse(json)
       hash = value.as_h?
       raise MalformedToken.new("JWT #{which} must be a JSON object") if hash.nil?
       hash
@@ -295,35 +317,57 @@ module Saci
       OpenSSL::HMAC.digest(digest, key, data)
     end
 
-    # Converts common Crystal values to JSON::Any. Unknown objects fall back
-    # to their string form, which keeps the API forgiving without requiring
-    # a shard-specific serializer.
-    private def self.json_any(value) : JSON::Any
-      case value
+    private def self.write_json_value(json : JSON::Builder, value) : Nil
+      case v = value
       when JSON::Any
-        value
-      when String, Int32, Int64, Float64, Bool, Nil
-        JSON::Any.new(value)
+        v.to_json(json)
+      when String
+        json.string(v)
+      when Bool
+        json.bool(v)
+      when Nil
+        json.null
       when Int
-        JSON::Any.new(value.to_i64)
+        json.number(v.to_i64)
       when Float
-        JSON::Any.new(value)
+        json.number(v.to_f64)
       when Time
-        JSON::Any.new(value.to_rfc3339)
+        json.string do |io|
+          v.to_rfc3339(io)
+        end
       when Array
-        JSON::Any.new(value.map { |item| json_any(item) })
+        json.array do
+          v.each { |item| write_json_value(json, item) }
+        end
       when Hash
-        converted = {} of String => JSON::Any
-        value.each { |name, item| converted[name.to_s] = json_any(item) }
-        JSON::Any.new(converted)
+        json.object do
+          v.each do |name, item|
+            json.field(name.to_s) do
+              write_json_value(json, item)
+            end
+          end
+        end
       else
-        JSON::Any.new(value.to_s)
+        json.string(v.to_s)
       end
     end
 
     # Base64url without padding (RFC 7515 §2).
     def self.base64url_encode(data : Bytes) : String
       Base64.urlsafe_encode(data, false)
+    end
+
+    private def self.base64url_decode_string(value : String) : String
+      raise MalformedToken.new("empty base64url segment") if value.empty?
+      value.each_char do |char|
+        unless char.ascii_alphanumeric? || char == '-' || char == '_'
+          raise MalformedToken.new("invalid base64url character")
+        end
+      end
+      padding = (4 - value.size % 4) % 4
+      Base64.decode_string(value + "=" * padding)
+    rescue ex : Base64::Error
+      raise MalformedToken.new("invalid base64url encoding")
     end
 
     def self.base64url_decode(value : String) : Bytes

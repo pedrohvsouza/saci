@@ -174,7 +174,55 @@ module Saci
       end
 
       def to_json : String
-        as_json.to_json
+        String.build do |io|
+          JSON.build(io) do |json|
+            to_json(json)
+          end
+        end
+      end
+
+      def to_json(json : JSON::Builder) : Nil
+        json.object do
+          json.field("id", @id)
+          json.field("auditable_type", @auditable_type)
+          json.field("auditable_id") do
+            if value = @auditable_id
+              json.number(value)
+            else
+              json.null
+            end
+          end
+          json.field("action", @action)
+          json.field("changes") do
+            @changes.to_json(json)
+          end
+          json.field("user_id") do
+            if value = @user_id
+              json.number(value)
+            else
+              json.null
+            end
+          end
+          json.field("tenant_id") do
+            if value = @tenant_id
+              json.number(value)
+            else
+              json.null
+            end
+          end
+          json.field("metadata") do
+            @metadata.to_json(json)
+          end
+          json.field("created_at") do
+            if time = @created_at
+              json.string do |io|
+                time.to_rfc3339(io)
+              end
+            else
+              json.null
+            end
+          end
+        end
       end
 
       private def extract(side : String) : Hash(String, JSON::Any)
@@ -338,9 +386,38 @@ module Saci
       db = Saci::Record.connection
       ad = Saci::Record.adapter_of(db)
       ctx = context
-      extra = ctx.metadata.dup
-      metadata.try { |m| m.each { |k, v| extra[k] = v } }
-      meta_json = extra.empty? ? nil : extra.to_json
+      extra = ctx.metadata
+      meta_json = if extra.empty?
+                    if metadata && !metadata.empty?
+                      metadata.to_json
+                    else
+                      nil
+                    end
+                  elsif metadata.nil? || metadata.empty?
+                    extra.to_json
+                  else
+                    String.build do |io|
+                      JSON.build(io) do |json|
+                        json.object do
+                          extra.each do |k, v|
+                            json.field(k) do
+                              if metadata.has_key?(k)
+                                metadata[k].to_json(json)
+                              else
+                                v.to_json(json)
+                              end
+                            end
+                          end
+                          metadata.each do |k, v|
+                            next if extra.has_key?(k)
+                            json.field(k) do
+                              v.to_json(json)
+                            end
+                          end
+                        end
+                      end
+                    end
+                  end
       now = Time.utc
       cols = ["auditable_type", "auditable_id", "action", "changes", "user_id", "tenant_id", "metadata", "created_at"]
       names = cols.map { |name| Saci::Record.quote(name, ad) }.join(", ")
