@@ -32,6 +32,25 @@ def with_frontend_assets_root(dir : String, & : ->) : Nil
   end
 end
 
+private def frontend_run_fibers(count : Int32, &block : Int32 ->) : Nil
+  done = Channel(Exception?).new(count)
+  count.times do |i|
+    spawn do
+      begin
+        block.call(i)
+        done.send(nil)
+      rescue ex
+        done.send(ex)
+      end
+    end
+  end
+  count.times do
+    if ex = done.receive
+      raise ex
+    end
+  end
+end
+
 describe "Saci::Importmap" do
   it "builds pins and standard imports JSON" do
     Saci::Importmap.reset!
@@ -221,6 +240,29 @@ describe "Saci::Importmap" do
     end
   end
 
+  it "serves concurrent cache hits and group caches identically" do
+    Saci::Importmap.draw do |map|
+      map.pin "application", to: "app/javascript/application.js", preload: true
+      map.pin "admin", to: "app/javascript/admin.js", preload: true, group: :admin
+      map.pin "report", to: "app/javascript/report.js", group: :reports
+    end
+    expected_default = Saci::Importmap.importmap_tags
+    expected_admin = Saci::Importmap.importmap_tags(groups: [:admin])
+    expected_reports = Saci::Importmap.importmap_tags(groups: [:reports])
+    frontend_run_fibers(16) do |i|
+      100.times do
+        case i % 3
+        when 0
+          Saci::Importmap.importmap_tags.should eq(expected_default)
+        when 1
+          Saci::Importmap.importmap_tags(groups: [:admin]).should eq(expected_admin)
+        else
+          Saci::Importmap.importmap_tags(groups: [:reports]).should eq(expected_reports)
+        end
+      end
+    end
+  end
+
   it "renders modulepreload links for flagged pins" do
     Saci::Importmap.reset!
     Saci::Importmap.pin("application", to: "app/javascript/application.js", preload: true)
@@ -365,6 +407,29 @@ describe "Saci::Stimulus" do
 
     manifest.stimulus_controllers << Saci::Stimulus::ControllerEntry.new("direct")
     Saci::Stimulus.stimulus_tags(manifest).should contain("direct")
+  end
+
+  it "serves concurrent cache hits and group caches identically" do
+    Saci::Stimulus.draw do |map|
+      map.controller "hello"
+      map.controller "admin_panel", group: :admin
+      map.controller "reporter", group: :reports
+    end
+    expected_default = Saci::Stimulus.stimulus_tags
+    expected_admin = Saci::Stimulus.stimulus_tags(groups: [:admin], inline: true)
+    expected_reports = Saci::Stimulus.stimulus_tags(groups: [:reports])
+    frontend_run_fibers(16) do |i|
+      100.times do
+        case i % 3
+        when 0
+          Saci::Stimulus.stimulus_tags.should eq(expected_default)
+        when 1
+          Saci::Stimulus.stimulus_tags(groups: [:admin], inline: true).should eq(expected_admin)
+        else
+          Saci::Stimulus.stimulus_tags(groups: [:reports]).should eq(expected_reports)
+        end
+      end
+    end
   end
 
   it "normalizes manifest identifiers, module paths and nested controllers" do
