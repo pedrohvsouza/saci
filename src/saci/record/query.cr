@@ -71,10 +71,17 @@ module Saci
       # `"table"."col"` — base-table references stay unambiguous under `joins`.
       private def qualified(col : String | Symbol) : String
         ad = adapter
-        String.build do |io|
-          Record.quote_into(io, @klass.table_name, ad)
+        name = col.is_a?(String) ? col : col.to_s
+        table = @klass.table_name
+        q = ad == :mysql ? '`' : '"'
+        if !table.includes?('.') && !table.includes?(q) && !name.includes?('.') && !name.includes?(q)
+          return ad == :mysql ? %(`#{table}`.`#{name}`) : %("#{table}"."#{name}")
+        end
+        cap = Record.quoted_identifier_size(table, ad) + 1 + Record.quoted_identifier_size(name, ad)
+        String.build(cap) do |io|
+          Record.quote_into(io, table, ad)
           io << '.'
-          Record.quote_into(io, col, ad)
+          Record.quote_into(io, name, ad)
         end
       end
 
@@ -86,6 +93,10 @@ module Saci
       end
 
       private def condition_sql(name : String, suffix : String, ad : Adapter) : String
+        q = ad == :mysql ? '`' : '"'
+        if !name.includes?('.') && !name.includes?(q)
+          return ad == :mysql ? %(`#{name}`#{suffix}) : %("#{name}"#{suffix})
+        end
         String.build do |io|
           Record.quote_into(io, name, ad)
           io << suffix
@@ -792,9 +803,16 @@ module Saci
         end
       end
 
+      private def order_direction(dir : Object) : String
+        case dir
+        when :desc, :DESC then "DESC"
+        when :asc, :ASC   then "ASC"
+        else                   dir.to_s.upcase == "DESC" ? "DESC" : "ASC"
+        end
+      end
+
       def order(field : Symbol | String, dir : Symbol = :asc) : Query(T)
-        direction = dir.to_s.upcase == "DESC" ? "DESC" : "ASC"
-        spawn(order: append_string(@order, "#{qualified(field)} #{direction}"))
+        spawn(order: append_string(@order, "#{qualified(field)} #{order_direction(dir)}"))
       end
 
       # `order(created_at: :desc, title: :asc)`
@@ -802,8 +820,7 @@ module Saci
         ad = adapter
         tbl = Record.quote(@klass.table_name, ad)
         frags = opts.map do |field, dir|
-          direction = dir.to_s.upcase == "DESC" ? "DESC" : "ASC"
-          "#{tbl}.#{Record.quote(field, ad)} #{direction}"
+          "#{tbl}.#{Record.quote(field, ad)} #{order_direction(dir)}"
         end
         spawn(order: @order + frags)
       end
@@ -2092,10 +2109,107 @@ module Saci
         end
       end
 
+      private def decimal_digits(n : Int32) : Int32
+        v = n.abs
+        if v < 10
+          1
+        elsif v < 100
+          2
+        elsif v < 1_000
+          3
+        elsif v < 10_000
+          4
+        elsif v < 100_000
+          5
+        elsif v < 1_000_000
+          6
+        elsif v < 10_000_000
+          7
+        elsif v < 100_000_000
+          8
+        elsif v < 1_000_000_000
+          9
+        else
+          10
+        end
+      end
+
+      private def select_sql_capacity(ad : Adapter, columns : Array(String)?, extra_columns : Array(String)?) : Int32
+        cap = 7
+        cap += 9 if @distinct_flag
+        first = true
+        if s = @select_cols
+          s.each do |f|
+            cap += 2 unless first
+            first = false
+            cap += f.bytesize
+          end
+        else
+          table_len = Record.quoted_identifier_size(@klass.table_name, ad)
+          if cols = columns
+            cols.each do |n|
+              cap += 2 unless first
+              first = false
+              cap += table_len + 1 + Record.quoted_identifier_size(n, ad)
+            end
+          else
+            @klass.__saci_column_names.each do |(n, _)|
+              cap += 2 unless first
+              first = false
+              cap += table_len + 1 + Record.quoted_identifier_size(n, ad)
+            end
+          end
+        end
+        if extra = extra_columns
+          extra.each { |e| cap += 2 + e.bytesize }
+        end
+        cap += 6
+        if from = @from_clause
+          cap += from.bytesize
+        else
+          cap += Record.quoted_identifier_size(@klass.table_name, ad)
+        end
+        unless @joins.empty?
+          cap += 1 + 32
+          @joins.each_with_index { |j, i| cap += j.bytesize + (i > 0 ? 1 : 0) }
+        end
+        if !@conditions.empty? || @klass.__saci_tenant_column
+          cap += 7
+          cap += 48 if @klass.__saci_tenant_column
+          @conditions.each_with_index do |c, i|
+            cap += 5 if i > 0 || @klass.__saci_tenant_column
+            cap += c.bytesize
+          end
+        end
+        unless @group_cols.empty?
+          cap += 10
+          @group_cols.each_with_index { |g, i| cap += g.bytesize + (i > 0 ? 2 : 0) }
+        end
+        unless @having.empty?
+          cap += 8
+          @having.each_with_index { |h, i| cap += h.bytesize + (i > 0 ? 5 : 0) }
+        end
+        unless @order.empty?
+          cap += 10
+          @order.each_with_index { |o, i| cap += o.bytesize + (i > 0 ? 2 : 0) }
+        end
+        if l = @limit
+          cap += 7 + decimal_digits(l)
+          if o = @offset
+            cap += 8 + decimal_digits(o)
+          end
+        elsif o = @offset
+          cap += (ad == :mysql ? 37 : 15) + decimal_digits(o)
+        end
+        @annotations.each { |a| cap += a.bytesize + 8 }
+        cap += 32 if @lock_clause
+        cap
+      end
+
       # `columns` overrides the model's columns in the default select list
       # (STI loads add the columns subclasses declare).
       private def select_sql(ad : Adapter, columns : Array(String)? = nil, extra_columns : Array(String)? = nil) : String
-        String.build do |io|
+        String.build(select_sql_capacity(ad, columns, extra_columns)) do |io|
           ann = annotation_sql
           io << ann unless ann.empty?
           io << "SELECT "

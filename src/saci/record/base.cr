@@ -1525,7 +1525,11 @@ module Saci
         conn = self.class.connection
         ad = Record.adapter_of(conn)
         vals = Array(Value).new(pairs.size + 1)
-        sql = String.build do |io|
+        cap = 7 + Record.quoted_identifier_size(self.class.table_name, ad) + 5 + 7 + Record.quoted_identifier_size(pk, ad) + 4
+        pairs.each_with_index do |(n, _), i|
+          cap += (i > 0 ? 2 : 0) + Record.quoted_identifier_size(n, ad) + 4
+        end
+        sql = String.build(cap) do |io|
           io << "UPDATE "
           Record.quote_into(io, self.class.table_name, ad)
           io << " SET "
@@ -1739,7 +1743,18 @@ module Saci
         end
         columns = self.class.__saci_column_names
         values = Array(Value).new(columns.size + 2)
-        sql = String.build do |io|
+        cap = 7 + Record.quoted_identifier_size(self.class.table_name, ad) + 5 + 7 + Record.quoted_identifier_size(pk, ad) + 4
+        first_col = true
+        columns.each do |(n, _)|
+          next if n == pk || n == lock_col
+          cap += (first_col ? 0 : 2) + Record.quoted_identifier_size(n, ad) + 4
+          first_col = false
+        end
+        if lock_col
+          cap += (first_col ? 0 : 2) + Record.quoted_identifier_size(lock_col, ad) + 4
+          cap += 5 + Record.quoted_identifier_size(lock_col, ad) + 4
+        end
+        sql = String.build(cap) do |io|
           io << "UPDATE "
           Record.quote_into(io, self.class.table_name, ad)
           io << " SET "

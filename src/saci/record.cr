@@ -274,13 +274,22 @@ module Saci
       end
     end
 
+    def self.quoted_identifier_size(name : String, adapter : Adapter = :sqlite) : Int32
+      q = adapter == :mysql ? '`' : '"'
+      size = name.bytesize + 2
+      size += 8 if name.includes?('.') || name.includes?(q)
+      size
+    end
+
     # Quotes an identifier for the adapter (`"x"` on SQLite/PostgreSQL,
     # `` `x` `` on MySQL). A dotted name is schema-qualified and each part
     # is quoted on its own: `"staging.sectors"` renders `"staging"."sectors"`.
     def self.quote(name : String | Symbol, adapter : Adapter = :sqlite) : String
       q = adapter == :mysql ? '`' : '"'
       s = name.is_a?(String) ? name : name.to_s
-      return "#{q}#{s}#{q}" unless s.includes?('.') || s.includes?(q)
+      unless s.includes?('.') || s.includes?(q)
+        return adapter == :mysql ? %(`#{s}`) : %("#{s}")
+      end
       String.build { |io| quote_into(io, s, adapter) }
     end
 
