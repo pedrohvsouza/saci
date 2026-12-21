@@ -88,22 +88,53 @@ module Saci
     # `Array`) so the collection can carry a root while each item remains
     # unrooted.
     class Collection
-      getter items : Array(Hash(String, JSON::Any))
       getter root : String?
+      @items : Array(Hash(String, JSON::Any))?
+      @items_builder : Proc(Array(Hash(String, JSON::Any)))? = nil
+      @writer : Proc(JSON::Builder, Nil)? = nil
+      @size : Int32?
 
-      def initialize(@items : Array(Hash(String, JSON::Any)), @root : String? = nil)
+      def initialize(items : Array(Hash(String, JSON::Any)), @root : String? = nil)
+        @items = items
+        @size = items.size
+      end
+
+      protected def initialize(
+        @items_builder : Proc(Array(Hash(String, JSON::Any))),
+        @writer : Proc(JSON::Builder, Nil),
+        @size : Int32,
+        @root : String? = nil,
+      )
+      end
+
+      def items : Array(Hash(String, JSON::Any))
+        if items = @items
+          return items
+        end
+        builder = @items_builder
+        raise "Collection has no items" unless builder
+        built = builder.call
+        @items = built
+        @size = built.size
+        built
       end
 
       def size : Int32
-        @items.size
+        if list = @items
+          list.size
+        elsif size = @size
+          size
+        else
+          items.size
+        end
       end
 
       def empty? : Bool
-        @items.empty?
+        size == 0
       end
 
       def as_json : JSON::Any
-        array = JSON::Any.new(@items.map { |item| JSON::Any.new(item) }.to_a)
+        array = JSON::Any.new(items.map { |item| JSON::Any.new(item) }.to_a)
         if r = @root
           JSON::Any.new({r => array})
         else
@@ -112,11 +143,40 @@ module Saci
       end
 
       def to_json : String
-        as_json.to_json
+        String.build do |io|
+          JSON.build(io) do |json|
+            to_json(json)
+          end
+        end
       end
 
       def to_json(json : JSON::Builder) : Nil
-        as_json.to_json(json)
+        if writer = @writer
+          if r = @root
+            json.object do
+              json.field r do
+                writer.call(json)
+              end
+            end
+          else
+            writer.call(json)
+          end
+        else
+          items_json = items
+          if r = @root
+            json.object do
+              json.field r do
+                json.array do
+                  items_json.each { |item| item.to_json(json) }
+                end
+              end
+            end
+          else
+            json.array do
+              items_json.each { |item| item.to_json(json) }
+            end
+          end
+        end
       end
     end
 
@@ -147,11 +207,38 @@ module Saci
     end
 
     def to_json : String
-      as_json.to_json
+      String.build do |io|
+        JSON.build(io) do |json|
+          __saci_write_json(json)
+        end
+      end
     end
 
     def to_json(json : JSON::Builder) : Nil
-      as_json.to_json(json)
+      __saci_write_json(json)
+    end
+
+    private def __saci_write_json(json : JSON::Builder) : Nil
+      if r = root_name
+        json.object do
+          json.field r do
+            __saci_write_body(json)
+          end
+        end
+      else
+        __saci_write_body(json)
+      end
+    end
+
+    private def __saci_write_body(json : JSON::Builder) : Nil
+      json.object do
+        self.class.__saci_serializer_members.each do |(name, kind)|
+          next unless include_member?(name, kind)
+          json.field(output_key(name)) do
+            __saci_write_member(json, name)
+          end
+        end
+      end
     end
 
     # Render an enumerable of objects through this serializer.
@@ -163,8 +250,19 @@ module Saci
       options = build_options(**opts)
       root = collection_root(options)
       item_options = options.with_root(false)
-      items = objects.map { |object| new(object, item_options).as_json }
-      Collection.new(items, root)
+      records = [] of T
+      objects.each { |object| records << object }
+      items_builder = -> : Array(Hash(String, JSON::Any)) do
+        items = Array(Hash(String, JSON::Any)).new(records.size)
+        records.each { |object| items << new(object, item_options).as_json }
+        items
+      end
+      writer = ->(json : JSON::Builder) : Nil do
+        json.array do
+          records.each { |object| new(object, item_options).to_json(json) }
+        end
+      end
+      Collection.new(items_builder, writer, records.size, root)
     end
 
     # Same as `collection.to_json`; handy for `render json:`.
@@ -199,6 +297,17 @@ module Saci
           previous_def
         end
       end
+
+      private def __saci_write_member(json : ::JSON::Builder, member_name : String) : Nil
+        case member_name
+        {% for name in names %}
+        when {{name.id.stringify}}
+          ::Saci::Serializer.write_value(json, self.{{name.id}})
+        {% end %}
+        else
+          previous_def
+        end
+      end
     end
 
     # Computed attribute. The block runs in serializer context, so
@@ -219,6 +328,15 @@ module Saci
         case member_name
         when {{name.id.stringify}}
           ::Saci::Serializer.dump(self.{{name.id}})
+        else
+          previous_def
+        end
+      end
+
+      private def __saci_write_member(json : ::JSON::Builder, member_name : String) : Nil
+        case member_name
+        when {{name.id.stringify}}
+          ::Saci::Serializer.write_value(json, self.{{name.id}})
         else
           previous_def
         end
@@ -253,6 +371,27 @@ module Saci
           previous_def
         end
       end
+
+      private def __saci_write_member(json : ::JSON::Builder, member_name : String) : Nil
+        case member_name
+        when {{name.id.stringify}}
+          {% if serializer %}
+            json.array do
+              @object.{{name.id}}.each do |item|
+                {{serializer}}.new(item).to_json(json)
+              end
+            end
+          {% else %}
+            json.array do
+              @object.{{name.id}}.each do |item|
+                ::Saci::Serializer.write_value(json, item)
+              end
+            end
+          {% end %}
+        else
+          previous_def
+        end
+      end
     end
 
     # Singular association. Nil renders as JSON null.
@@ -275,6 +414,24 @@ module Saci
         case member_name
         when {{name.id.stringify}}
           __saci_json_assoc_{{name.id}}
+        else
+          previous_def
+        end
+      end
+
+      private def __saci_write_member(json : ::JSON::Builder, member_name : String) : Nil
+        case member_name
+        when {{name.id.stringify}}
+          {% if serializer %}
+            value = @object.{{name.id}}
+            if value.nil?
+              json.null
+            else
+              {{serializer}}.new(value).to_json(json)
+            end
+          {% else %}
+            ::Saci::Serializer.write_value(json, @object.{{name.id}})
+          {% end %}
         else
           previous_def
         end
@@ -305,6 +462,10 @@ module Saci
       private def __saci_json_member(member_name : String) : JSON::Any
         super
       end
+
+      private def __saci_write_member(json : ::JSON::Builder, member_name : String) : Nil
+        super
+      end
     end
 
     def self.__saci_serializer_members : Array(Tuple(String, Symbol))
@@ -320,6 +481,10 @@ module Saci
     end
 
     private def __saci_json_member(member_name : String) : JSON::Any
+      raise ArgumentError.new("unknown serializer member #{member_name.inspect} on #{self.class}")
+    end
+
+    private def __saci_write_member(json : ::JSON::Builder, member_name : String) : Nil
       raise ArgumentError.new("unknown serializer member #{member_name.inspect} on #{self.class}")
     end
 
@@ -494,6 +659,59 @@ module Saci
       items.each { |item| values << dump(item) }
       JSON::Any.new(values)
     end
+
+    def self.write_value(json : JSON::Builder, value) : Nil
+      case v = value
+      when Nil
+        json.null
+      when JSON::Any
+        v.to_json(json)
+      when Saci::Record::Base
+        v.to_json(json)
+      when Bytes
+        json.array do
+          v.each { |byte| json.number(byte.to_i64) }
+        end
+      when String
+        json.string(v)
+      when Bool
+        json.bool(v)
+      when Time
+        json.string do |io|
+          v.to_rfc3339(io)
+        end
+      when Int
+        json.number(v)
+      when Float
+        json.number(v.to_f64)
+      when Array
+        json.array do
+          v.each { |item| write_value(json, item) }
+        end
+      when Hash
+        json.object do
+          v.each do |key, item|
+            json.field(key.to_s) do
+              write_value(json, item)
+            end
+          end
+        end
+      when UUID, BigDecimal
+        json.string(v.to_s)
+      when Saci::Record::CustomValue
+        v.as_json.to_json(json)
+      else
+        if custom = Saci::Record.custom_value?(v)
+          custom.as_json.to_json(json)
+        else
+          begin
+            JSON.parse(v.to_json).to_json(json)
+          rescue
+            json.string(v.to_s)
+          end
+        end
+      end
+    end
   end
 end
 
@@ -510,10 +728,20 @@ class Saci::Record::Base
   end
 
   def to_json : String
-    as_json.to_json
+    String.build do |io|
+      JSON.build(io) do |json|
+        to_json(json)
+      end
+    end
   end
 
   def to_json(json : JSON::Builder) : Nil
-    as_json.to_json(json)
+    json.object do
+      self.class.__saci_column_names.each do |(name, _type)|
+        json.field(name) do
+          Saci::Serializer.write_value(json, read_attribute(name))
+        end
+      end
+    end
   end
 end
