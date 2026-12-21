@@ -100,8 +100,8 @@ module Saci
       def self.stats : Stats
         return empty_stats(false) unless supported_adapter?
         return redis_stats if redis_adapter?
-        pending = Db.pending_count
         dead = Db.dead_count
+        pending = 0_i64
         by_class = {} of String => Int64
         by_queue = {} of String => Int64
         oldest : Time? = nil
@@ -109,14 +109,17 @@ module Saci
         ad = Record.adapter_of(db)
         q = ->(name : String) { Record.quote(name, ad) }
         Record.query_compat(db,
-          "SELECT #{q.call("job_class")}, #{q.call("queue")}, #{q.call("created_at")} " \
-          "FROM #{q.call(Db::JOBS_TABLE)}") do |rs|
+          "SELECT #{q.call("job_class")}, #{q.call("queue")}, COUNT(*), MIN(#{q.call("created_at")}) " \
+          "FROM #{q.call(Db::JOBS_TABLE)} " \
+          "GROUP BY #{q.call("job_class")}, #{q.call("queue")}") do |rs|
           rs.each do
             cls = rs.read(String)
             queue = rs.read(String)
+            count = rs.read(Int64)
             created = ad == :sqlite ? Record.parse_time(rs.read(String?)) : rs.read(Time?)
-            by_class[cls] = (by_class[cls]? || 0_i64) + 1
-            by_queue[queue] = (by_queue[queue]? || 0_i64) + 1
+            by_class[cls] = (by_class[cls]? || 0_i64) + count
+            by_queue[queue] = (by_queue[queue]? || 0_i64) + count
+            pending += count
             if created
               o = oldest
               oldest = created if o.nil? || created < o

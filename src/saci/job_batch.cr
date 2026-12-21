@@ -60,8 +60,9 @@ module Saci
                   queue : String | Symbol | Nil = nil,
                   priority : Int32? = nil,
                   wait_until : Time? = nil) : Nil
+        payload_json = Job.encode(payload).to_json
         Batch.__track_enqueue(self)
-        Job.enqueue(job_class, Job.encode(payload).to_json,
+        Job.enqueue(job_class, payload_json,
           wait: wait, queue: queue.try(&.to_s), priority: priority,
           wait_until: wait_until, batch_id: @id)
       end
@@ -126,6 +127,33 @@ module Saci
         end
       end
 
+      # Called when `Job.enqueue` rejected a member (unique suppression or an
+      # `Abort` in `before_enqueue`): the job never reaches a terminal state,
+      # so remove it from the expected count and complete a closed batch when
+      # nothing is left outstanding.
+      def self.__enqueue_rejected(batch_id : String?) : Nil
+        return if batch_id.nil?
+        callback : Proc(Batch, Nil)? = nil
+        batch : Batch? = nil
+        @@mutex.synchronize do
+          if found = @@registry.try(&.[batch_id]?)
+            found.__decrement_total
+            if found.__done_locked?
+              @@registry.try(&.delete(batch_id))
+              callback = found.@on_complete
+              batch = found
+            end
+          end
+        end
+        if callback && batch
+          begin
+            callback.call(batch)
+          rescue ex
+            Job.report_error("batch:#{batch_id}", ex)
+          end
+        end
+      end
+
       # Adds one expected member for a dynamic batch. Fixed-size batches
       # keep their declared `total`; enqueue exactly that many members.
       protected def self.__track_enqueue(batch : Batch) : Nil
@@ -154,6 +182,10 @@ module Saci
 
       protected def __increment_total : Nil
         @total += 1
+      end
+
+      protected def __decrement_total : Nil
+        @total -= 1 if @total > 0
       end
 
       protected def __mark_closed : Nil

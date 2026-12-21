@@ -209,4 +209,55 @@ describe Saci::Job::Db do
       Saci::Mailer.delivery_adapter = :test
     end
   end
+
+  it "creates the unique_key index" do
+    db = db_test_db
+    Saci::Job::Db.ensure_schema!(db)
+    Saci::Record.scalar_compat(db,
+      "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND name = ?",
+      ["saci_jobs", "idx_saci_jobs_unique_key"] of Saci::Record::Value).as(Int64).should eq(1)
+  end
+
+  it "memoizes schema setup so enqueue and work_once do not rerun DDL" do
+    statements = [] of String
+    subscription = Saci::Notifications.subscribe("sql.saci") do |event|
+      if sql = event["sql"]?
+        statements << sql.as(String)
+      end
+    end
+    begin
+      Saci::Job::Db.enqueue("DbProbeJob", "probes", %({"id":1}))
+      Saci::Job::Db.work_once
+    ensure
+      Saci::Notifications.unsubscribe(subscription)
+    end
+    ddl = statements.select do |sql|
+      up = sql.upcase
+      up.starts_with?("CREATE ") || up.starts_with?("ALTER ") ||
+        up.starts_with?("PRAGMA TABLE_INFO") || sql.includes?("sqlite_master") ||
+        sql.includes?("information_schema") || sql.includes?("pg_indexes")
+    end
+    ddl.should be_empty
+    deadline = Time.instant + 5.seconds
+    until Saci::Job::Db.pending_count == 0 || Time.instant > deadline
+      sleep 0.01.seconds
+    end
+    Saci::Job::Db.pending_count.should eq(0)
+  end
+
+  it "rechecks schema on the next internal call after reset_schema_cache!" do
+    statements = [] of String
+    Saci::Job::Db.reset_schema_cache!
+    subscription = Saci::Notifications.subscribe("sql.saci") do |event|
+      if sql = event["sql"]?
+        statements << sql.as(String)
+      end
+    end
+    begin
+      Saci::Job::Db.enqueue("DbProbeJob", "probes", %({"id":2}))
+    ensure
+      Saci::Notifications.unsubscribe(subscription)
+    end
+    statements.any? { |sql| sql.upcase.starts_with?("CREATE TABLE") }.should be_true
+  end
 end

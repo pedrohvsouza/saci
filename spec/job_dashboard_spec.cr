@@ -128,6 +128,43 @@ describe Saci::Job::Dashboard do
     end
   end
 
+  it "aggregates pending jobs by class and queue without loading every row" do
+    old_id = Saci::Job::Db.enqueue("DashboardProbeJob", "probes", %({"id":1}))
+    Saci::Job::Db.enqueue("DashboardProbeJob", "probes", %({"id":2}))
+    Saci::Job::Db.enqueue("DashboardProbeJob", "low", %({"id":3}))
+    Saci::Job::Db.enqueue("DashboardMailJob", "mailers", %({"id":4}))
+    db = Saci::Record.database("primary").as(DB::Database)
+    ad = Saci::Record.adapter_of(db)
+    old = Time.utc - 2.hours
+    Saci::Record.exec_compat(db,
+      "UPDATE #{Saci::Record.quote(Saci::Job::Db::JOBS_TABLE, ad)} " \
+      "SET #{Saci::Record.quote("created_at", ad)} = ? WHERE #{Saci::Record.quote("id", ad)} = ?",
+      [old.to_rfc3339(fraction_digits: 9), old_id] of Saci::Record::Value)
+    statements = [] of String
+    subscription = Saci::Notifications.subscribe("sql.saci") do |event|
+      if sql = event["sql"]?
+        statements << sql.as(String)
+      end
+    end
+    stats = begin
+      Saci::Job::Dashboard.stats
+    ensure
+      Saci::Notifications.unsubscribe(subscription)
+    end
+    stats[:pending].should eq(4)
+    stats[:dead].should eq(0)
+    stats[:by_class].should eq({"DashboardProbeJob" => 3_i64, "DashboardMailJob" => 1_i64})
+    stats[:by_queue].should eq({"probes" => 2_i64, "low" => 1_i64, "mailers" => 1_i64})
+    age = stats[:oldest_pending_age].not_nil!
+    age.should be >= 2.hours
+    age.should be < 3.hours
+    stats_sql = statements.find! { |sql| sql.includes?("saci_jobs") && sql.upcase.includes?("COUNT(*)") }
+    stats_sql.upcase.should contain("GROUP BY")
+    statements.any? do |sql|
+      sql.includes?("saci_jobs") && sql.includes?("created_at") && !sql.upcase.includes?("GROUP BY")
+    end.should be_false
+  end
+
   it "lists dead jobs with error and attempts" do
     Saci::Job::Db.enqueue("DashboardDoomedJob", "default", %({}))
     Saci::Job::Db.drain
