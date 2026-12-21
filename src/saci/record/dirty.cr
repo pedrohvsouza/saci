@@ -26,9 +26,9 @@ module Saci
       # Changes committed by the last successful save.
       @__saci_previous_changes : Hash(String, Array(Value))? = nil
 
-      # Attributes explicitly written since the last load/save. Used by
-      # G299 to decide whether `updated_at` may be auto-bumped on update.
-      @__saci_assigned_for_save : Set(String)? = nil
+      # Whether `updated_at` was explicitly written since the last load/save.
+      # Used by G299 to decide whether it may be auto-bumped on update.
+      @__saci_assigned_updated_at : Bool = false
 
       # `previously_new_record?` state (true after a create, until reload
       # or the next save).
@@ -180,8 +180,7 @@ module Saci
       # Called by every column setter (and `__saci_set_attr`).
       def __saci_track_write(name : String, old_value : Value, new_value : Value) : Nil
         return if @__saci_loading
-        assigned = (@__saci_assigned_for_save ||= Set(String).new)
-        assigned << name
+        @__saci_assigned_updated_at = true if name == "updated_at"
         original = (@__saci_dirty_original ||= {} of String => Value)
         unless original.has_key?(name)
           # Defensive fallback for objects constructed outside the normal
@@ -220,7 +219,7 @@ module Saci
         @__saci_dirty_original = nil
         @__saci_dirty_changes = nil
         @__saci_previous_changes = nil
-        @__saci_assigned_for_save = nil
+        @__saci_assigned_updated_at = false
         @__saci_previously_new_record = false
         @__saci_loading = false
       end
@@ -231,20 +230,23 @@ module Saci
       # included). Values changed by the database (autoincrement id,
       # timestamps) are added from the diff.
       def __saci_dirty_commit!(pre_values : Hash(String, Value), pre_changes : Hash(String, Array(Value)), was_new : Bool) : Nil
-        previous = {} of String => Array(Value)
-        pre_changes.each { |name, pair| previous[name] = pair.dup }
-        current = __saci_snapshot_values
+        previous : Hash(String, Array(Value))? = nil
+        pre_changes.each do |name, pair|
+          prev = (previous ||= {} of String => Array(Value))
+          prev[name] = pair
+        end
         self.class.__saci_column_names.each do |(name, _)|
           old = pre_values[name]?
-          new = current[name]
+          new = __saci_get_attr(name)
           unless __saci_values_equal?(old, new)
-            previous[name] = [old, new] of Value unless previous.has_key?(name)
+            prev = (previous ||= {} of String => Array(Value))
+            prev[name] = [old, new] of Value unless prev.has_key?(name)
           end
         end
         @__saci_previous_changes = previous
-        @__saci_dirty_original = current
+        @__saci_dirty_original = nil
         @__saci_dirty_changes = nil
-        @__saci_assigned_for_save = nil
+        @__saci_assigned_updated_at = false
         @__saci_previously_new_record = was_new
       end
 
@@ -254,7 +256,7 @@ module Saci
         original = (@__saci_dirty_original ||= {} of String => Value)
         original[name] = __saci_get_attr(name)
         @__saci_dirty_changes.try(&.delete(name))
-        @__saci_assigned_for_save.try(&.delete(name))
+        @__saci_assigned_updated_at = false if name == "updated_at"
       end
 
       private def __saci_values_equal?(a : Value, b : Value) : Bool

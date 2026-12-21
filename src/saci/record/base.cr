@@ -1259,18 +1259,18 @@ module Saci
         # before_* callbacks/timestamps plus values just before the SQL write.
         pre_values = __saci_snapshot_values
         pre_changes = __saci_changes_snapshot
-        write = -> do
-          __saci_assoc_write_before
-          was_new ? insert_record : update_record
-          __saci_assoc_write_after
-          true
-        end
         begin
           if __saci_assoc_writes_pending?
             conn = self.class.connection
-            Record.transaction_on(conn) { |_tx| write.call }
+            Record.transaction_on(conn) do |_tx|
+              __saci_assoc_write_before
+              was_new ? insert_record : update_record
+              __saci_assoc_write_after
+            end
           else
-            write.call
+            __saci_assoc_write_before
+            was_new ? insert_record : update_record
+            __saci_assoc_write_after
           end
         rescue ex
           # A failed child write rolls the owner INSERT back; restore the
@@ -1576,7 +1576,7 @@ module Saci
         else
           # On update, bump updated_at unless the caller assigned it
           # during this save (explicit assignment wins).
-          unless @__saci_assigned_for_save.try(&.includes?("updated_at"))
+          unless @__saci_assigned_updated_at
             __saci_set_attr("updated_at", now)
           end
         end
