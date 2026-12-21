@@ -386,12 +386,7 @@ module Saci
         end
 
         def self.__saci_table_name : String
-          @@__saci_table_name_cache ||=
-            if __saci_sti_child?
-              {{@type.superclass}}.table_name
-            else
-              Saci::Record::Inflector.tableize({{@type.name.stringify}}.split("::").last)
-            end
+          @@__saci_table_name_cache ||= __saci_sti_child? ? {{@type.superclass}}.table_name : super
         end
 
         {% unless @type.abstract? %}

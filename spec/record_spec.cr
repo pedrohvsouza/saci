@@ -1402,3 +1402,26 @@ describe "validation chains through intermediate base classes" do
     thing.errors["name"].should eq(["can't be blank", "custom"])
   end
 end
+
+class TableNameParentModel < Saci::Record::Base
+  table "table_name_people"
+  column name : String
+end
+
+class TableNameChildModel < TableNameParentModel
+end
+
+class TableNameInferredModel < Saci::Record::Base
+  column name : String
+end
+
+describe "Record table names" do
+  it "inherits an explicit table in a subclass without STI" do
+    TableNameChildModel.table_name.should eq("table_name_people")
+    TableNameChildModel.table_name.should eq("table_name_people")
+  end
+
+  it "infers the table from the class name" do
+    TableNameInferredModel.table_name.should eq("table_name_inferred_models")
+  end
+end
