@@ -21,10 +21,14 @@ module Saci
     class Query(T)
       include Enumerable(T)
 
+      EMPTY_STRINGS = [] of String
+      EMPTY_VALUES  = [] of Value
+      EMPTY_NESTED  = {} of String => Array(String)
+
       # New scope flags (`none`, `having`, `from`, `lock`, ...) are optional
       # trailing parameters so existing positional `Query(T).new` calls keep
       # working. Every chain method goes through `spawn`.
-      def initialize(@klass : T.class, @conditions : Array(String) = [] of String, @params : Array(Value) = [] of Value, @order : Array(String) = [] of String, @limit : Int32? = nil, @offset : Int32? = nil, @select_cols : Array(String)? = nil, @distinct_flag : Bool = false, @joins : Array(String) = [] of String, @group_cols : Array(String) = [] of String, @includes : Array(String) = [] of String, @nested_includes : Hash(String, Array(String)) = {} of String => Array(String), @records : Array(T)? = nil, @none_flag : Bool = false, @having : Array(String) = [] of String, @from_clause : String? = nil, @annotations : Array(String) = [] of String, @readonly_flag : Bool = false, @lock_clause : String? = nil, @references : Array(String) = [] of String, @having_params : Array(Value) = [] of Value)
+      def initialize(@klass : T.class, @conditions : Array(String) = EMPTY_STRINGS, @params : Array(Value) = EMPTY_VALUES, @order : Array(String) = EMPTY_STRINGS, @limit : Int32? = nil, @offset : Int32? = nil, @select_cols : Array(String)? = nil, @distinct_flag : Bool = false, @joins : Array(String) = EMPTY_STRINGS, @group_cols : Array(String) = EMPTY_STRINGS, @includes : Array(String) = EMPTY_STRINGS, @nested_includes : Hash(String, Array(String)) = EMPTY_NESTED, @records : Array(T)? = nil, @none_flag : Bool = false, @having : Array(String) = EMPTY_STRINGS, @from_clause : String? = nil, @annotations : Array(String) = EMPTY_STRINGS, @readonly_flag : Bool = false, @lock_clause : String? = nil, @references : Array(String) = EMPTY_STRINGS, @having_params : Array(Value) = EMPTY_VALUES)
       end
 
       # Evaluates a `scope` body with this query as the default receiver
@@ -76,11 +80,13 @@ module Saci
         self
       end
 
-      private def spawn(conditions : Array(String) = @conditions.dup, params : Array(Value) = @params.dup, order : Array(String) = @order.dup, limit : Int32? = @limit, offset : Int32? = @offset, select_cols : Array(String)? = @select_cols.try(&.dup), distinct_flag : Bool = @distinct_flag, joins : Array(String) = @joins.dup, group_cols : Array(String) = @group_cols.dup, includes : Array(String) = @includes.dup, nested_includes : Hash(String, Array(String)) = @nested_includes.dup, records : Array(T)? = nil, none_flag : Bool = @none_flag, having : Array(String) = @having.dup, from_clause : String? = @from_clause, annotations : Array(String) = @annotations.dup, readonly_flag : Bool = @readonly_flag, lock_clause : String? = @lock_clause, references : Array(String) = @references.dup, having_params : Array(Value) = @having_params.dup) : Query(T)
+      # Unchanged scopes are shared with the spawned query and must never be
+      # mutated in place; chain methods always build new arrays/hashes.
+      private def spawn(conditions : Array(String) = @conditions, params : Array(Value) = @params, order : Array(String) = @order, limit : Int32? = @limit, offset : Int32? = @offset, select_cols : Array(String)? = @select_cols, distinct_flag : Bool = @distinct_flag, joins : Array(String) = @joins, group_cols : Array(String) = @group_cols, includes : Array(String) = @includes, nested_includes : Hash(String, Array(String)) = @nested_includes, records : Array(T)? = nil, none_flag : Bool = @none_flag, having : Array(String) = @having, from_clause : String? = @from_clause, annotations : Array(String) = @annotations, readonly_flag : Bool = @readonly_flag, lock_clause : String? = @lock_clause, references : Array(String) = @references, having_params : Array(Value) = @having_params) : Query(T)
         query = Query(T).new(@klass, conditions, params, order, limit, offset, select_cols, distinct_flag, joins, group_cols, includes, nested_includes, records, none_flag, having, from_clause, annotations, readonly_flag, lock_clause, references, having_params)
         query.__saci_without_sti_dispatch unless @__saci_sti_dispatch
         query.__saci_strict_loading_flag = @__saci_strict_loading_flag
-        query.__saci_eager_loads = @__saci_eager_loads.dup
+        query.__saci_eager_loads = @__saci_eager_loads
         query
       end
 
@@ -136,7 +142,7 @@ module Saci
       def where(sql : String, *args : Object) : Query(T)
         ad = adapter
         converted = args.to_a.map { |a| Record.to_db(a, ad) }
-        spawn(@conditions.dup + ["(#{sql})"], @params.dup + converted)
+        spawn(conditions: @conditions + ["(#{sql})"], params: @params + converted)
       end
 
       # `where` with an explicit bind array (dynamic-length `IN (...)` lists,
@@ -145,12 +151,12 @@ module Saci
         ad = adapter
         converted = [] of Value
         args.each { |a| converted << Record.to_db(a, ad) }
-        spawn(@conditions.dup + ["(#{sql})"], @params.dup + converted)
+        spawn(conditions: @conditions + ["(#{sql})"], params: @params + converted)
       end
 
       # `where("published IS NOT NULL")` — raw condition without binds.
       def where(sql : String) : Query(T)
-        spawn(@conditions.dup + ["(#{sql})"], @params.dup)
+        spawn(conditions: @conditions + ["(#{sql})"])
       end
 
       # `where.not(title: "x")` — hash negation (`nil` becomes `IS NOT NULL`,
@@ -254,14 +260,14 @@ module Saci
       def or(other : Query(T)) : Query(T)
         left = @conditions.empty? ? "1 = 1" : @conditions.map { |c| "(#{c})" }.join(" AND ")
         right = other.@conditions.empty? ? "1 = 1" : other.@conditions.map { |c| "(#{c})" }.join(" AND ")
-        spawn(["((#{left}) OR (#{right}))"], @params.dup + other.@params)
+        spawn(conditions: ["((#{left}) OR (#{right}))"], params: @params + other.@params)
       end
 
       # `Post.where(a: 1).and(Post.where(b: 2))` — ANDs another relation's
       # conditions into the receiver (Rails requires structurally
       # compatible relations; Saci keeps the receiver's other scopes).
       def and(other : Query(T)) : Query(T)
-        spawn(@conditions.dup + other.@conditions, @params.dup + other.@params)
+        spawn(conditions: @conditions + other.@conditions, params: @params + other.@params)
       end
 
       # `merge(other)` — folds another relation's scope into this one.
@@ -279,13 +285,13 @@ module Saci
         spawn(
           conditions: @conditions + other.@conditions,
           params: @params + other.@params,
-          order: other.@order.empty? ? @order.dup : other.@order.dup,
+          order: other.@order.empty? ? @order : other.@order,
           limit: other.@limit.nil? ? @limit : other.@limit,
           offset: other.@offset.nil? ? @offset : other.@offset,
-          select_cols: other.@select_cols.nil? ? @select_cols.try(&.dup) : other.@select_cols.try(&.dup),
+          select_cols: other.@select_cols.nil? ? @select_cols : other.@select_cols,
           distinct_flag: @distinct_flag || other.@distinct_flag,
           joins: @joins + other.@joins,
-          group_cols: other.@group_cols.empty? ? @group_cols.dup : other.@group_cols.dup,
+          group_cols: other.@group_cols.empty? ? @group_cols : other.@group_cols,
           includes: merged_includes,
           nested_includes: merged_nested,
           none_flag: @none_flag || other.@none_flag,
@@ -300,7 +306,7 @@ module Saci
 
       # `rewhere(published: true)` — replaces every existing WHERE clause.
       def rewhere(**conds : Object) : Query(T)
-        spawn(conditions: [] of String, params: [] of Value).where(**conds)
+        spawn(conditions: EMPTY_STRINGS, params: EMPTY_VALUES).where(**conds)
       end
 
       def rewhere(conds : NamedTuple) : Query(T)
@@ -312,42 +318,46 @@ module Saci
       # `:group`, `:joins`, `:includes`, `:having`, `:from`, `:lock`,
       # `:annotate`, `:distinct`.
       def unscope(*parts : Symbol) : Query(T)
-        conditions = @conditions.dup
-        params = @params.dup
-        order = @order.dup
+        conditions = @conditions
+        params = @params
+        order = @order
         lim = @limit
         off = @offset
-        select_cols = @select_cols.try(&.dup)
-        group_cols = @group_cols.dup
-        joins = @joins.dup
-        includes = @includes.dup
-        nested = @nested_includes.dup
+        select_cols = @select_cols
+        group_cols = @group_cols
+        joins = @joins
+        includes = @includes
+        nested = @nested_includes
         distinct_flag = @distinct_flag
-        having = @having.dup
-        having_params = @having_params.dup
+        having = @having
+        having_params = @having_params
         from_clause = @from_clause
         lock_clause = @lock_clause
-        annotations = @annotations.dup
+        annotations = @annotations
         parts.each do |part|
           case part
-          when :where    then conditions = [] of String; params = [] of Value
-          when :order    then order = [] of String
+          when :where    then conditions = EMPTY_STRINGS; params = EMPTY_VALUES
+          when :order    then order = EMPTY_STRINGS
           when :limit    then lim = nil
           when :offset   then off = nil
           when :select   then select_cols = nil
-          when :group    then group_cols = [] of String
-          when :joins    then joins = [] of String
-          when :includes then includes = [] of String; nested = {} of String => Array(String)
-          when :having   then having = [] of String; having_params = [] of Value
+          when :group    then group_cols = EMPTY_STRINGS
+          when :joins    then joins = EMPTY_STRINGS
+          when :includes then includes = EMPTY_STRINGS; nested = EMPTY_NESTED
+          when :having   then having = EMPTY_STRINGS; having_params = EMPTY_VALUES
           when :from     then from_clause = nil
           when :lock     then lock_clause = nil
-          when :annotate then annotations = [] of String
+          when :annotate then annotations = EMPTY_STRINGS
           when :distinct then distinct_flag = false
           else
             raise ArgumentError.new("unscope: unsupported part #{part.inspect} (supported: :where, :order, :limit, :offset, :select, :group, :joins, :includes, :having, :from, :lock, :annotate, :distinct)")
           end
         end
-        spawn(conditions, params, order, lim, off, select_cols, distinct_flag, joins, group_cols, includes, nested, nil, @none_flag, having, from_clause, annotations, @readonly_flag, lock_clause, @references.dup, having_params)
+        spawn(conditions: conditions, params: params, order: order, limit: lim, offset: off,
+          select_cols: select_cols, distinct_flag: distinct_flag, joins: joins,
+          group_cols: group_cols, includes: includes, nested_includes: nested,
+          having: having, from_clause: from_clause, annotations: annotations,
+          lock_clause: lock_clause, having_params: having_params)
       end
 
       # `none` — a relation that never touches the database and always
@@ -362,7 +372,7 @@ module Saci
       def invert_where : Query(T)
         return spawn if @conditions.empty?
         joined = @conditions.size == 1 ? @conditions.first : @conditions.map { |c| "(#{c})" }.join(" AND ")
-        spawn(["NOT (#{joined})"], @params.dup)
+        spawn(conditions: ["NOT (#{joined})"])
       end
 
       # `select(:title)` / `select(:id, :title)` / `select("COUNT(*) AS n")`.
@@ -375,12 +385,12 @@ module Saci
       def select(*cols : String | Symbol) : Query(T)
         raise ArgumentError.new("select requires at least one column") if cols.empty?
         frags = cols.to_a.map { |c| c.is_a?(Symbol) ? qualified(c.to_s) : c.to_s }
-        spawn(@conditions.dup, @params.dup, @order.dup, @limit, @offset, frags)
+        spawn(select_cols: frags)
       end
 
       # `distinct` — `SELECT DISTINCT ...`.
       def distinct : Query(T)
-        spawn(@conditions.dup, @params.dup, @order.dup, @limit, @offset, @select_cols.try(&.dup), true)
+        spawn(distinct_flag: true)
       end
 
       # `group(:tag_id)` — returns a `GroupedQuery` with Rails-style
@@ -392,13 +402,13 @@ module Saci
       def group(*cols : String | Symbol) : GroupedQuery(T)
         raise ArgumentError.new("group requires at least one column") if cols.empty?
         quoted = cols.to_a.map { |c| c.is_a?(Symbol) ? qualified(c.to_s) : c.to_s }
-        GroupedQuery(T).new(spawn(@conditions.dup, @params.dup, @order.dup, @limit, @offset, @select_cols.try(&.dup), @distinct_flag, @joins.dup, quoted))
+        GroupedQuery(T).new(spawn(group_cols: quoted))
       end
 
       # `joins("INNER JOIN stories ON stories.id = comments.story_id")` —
       # raw SQL appended after FROM (accumulates across calls).
       def joins(sql : String) : Query(T)
-        spawn(@conditions.dup, @params.dup, @order.dup, @limit, @offset, @select_cols.try(&.dup), @distinct_flag, @joins.dup + [sql])
+        spawn(joins: @joins + [sql])
       end
 
       # `joins(:story)` — symbol form resolving the association's foreign
@@ -413,7 +423,7 @@ module Saci
           end
           frag
         end
-        spawn(@conditions.dup, @params.dup, @order.dup, @limit, @offset, @select_cols.try(&.dup), @distinct_flag, @joins.dup + frags)
+        spawn(joins: @joins + frags)
       end
 
       # `includes(:user, :posts)` — preloads `belongs_to` / `has_many` /
@@ -433,7 +443,7 @@ module Saci
             raise ArgumentError.new("Unknown association '#{n}' for includes on #{@klass.name}")
           end
         end
-        spawn(@conditions.dup, @params.dup, @order.dup, @limit, @offset, @select_cols.try(&.dup), @distinct_flag, @joins.dup, @group_cols.dup, @includes.dup + names.to_a.map(&.to_s))
+        spawn(includes: @includes + names.to_a.map(&.to_s))
       end
 
       def includes(**nested) : Query(T)
@@ -453,7 +463,7 @@ module Saci
                  end
           merged[pkey] = (merged[pkey]? || [] of String) + list
         end
-        spawn(@conditions.dup, @params.dup, @order.dup, @limit, @offset, @select_cols.try(&.dup), @distinct_flag, @joins.dup, @group_cols.dup, @includes.dup, merged)
+        spawn(nested_includes: merged)
       end
 
       # `preload` is an alias of `includes` for now — Saci always preloads
@@ -470,7 +480,7 @@ module Saci
         self
       end
 
-      @__saci_eager_loads = [] of String
+      @__saci_eager_loads = EMPTY_STRINGS
 
       # :nodoc:
       def __saci_eager_loads=(value : Array(String)) : Array(String)
@@ -498,7 +508,7 @@ module Saci
           end
           frag
         end
-        query = spawn(joins: @joins.dup + frags)
+        query = spawn(joins: @joins + frags)
         query.__saci_eager_loads = (@__saci_eager_loads + names.to_a.map(&.to_s)).uniq
         query
       end
@@ -514,7 +524,7 @@ module Saci
           end
           frag.sub(/^INNER JOIN/, "LEFT OUTER JOIN")
         end
-        spawn(@conditions.dup, @params.dup, @order.dup, @limit, @offset, @select_cols.try(&.dup), @distinct_flag, @joins.dup + frags)
+        spawn(joins: @joins + frags)
       end
 
       def left_outer_joins(*names : Symbol) : Query(T)
@@ -668,7 +678,7 @@ module Saci
 
       # `missing(:bio)` — rows where the column is NULL.
       def missing(col : String | Symbol) : Query(T)
-        spawn(@conditions.dup + ["#{qualified(col)} IS NULL"], @params.dup)
+        spawn(conditions: @conditions + ["#{qualified(col)} IS NULL"])
       end
 
       # `excluding(record)` / `excluding(records)` — drops the given
@@ -684,10 +694,10 @@ module Saci
         ids = records.map { |r| r.__saci_get_attr(pk) }.reject(&.nil?)
         return spawn if ids.empty?
         if ids.size == 1
-          spawn(@conditions.dup + ["#{qualified(pk)} != ?"], @params.dup + [Record.to_db(ids.first, ad)] of Value)
+          spawn(conditions: @conditions + ["#{qualified(pk)} != ?"], params: @params + [Record.to_db(ids.first, ad)] of Value)
         else
           ph = Array(String).new(ids.size, "?").join(", ")
-          spawn(@conditions.dup + ["#{qualified(pk)} NOT IN (#{ph})"], @params.dup + ids.map { |v| Record.to_db(v, ad) })
+          spawn(conditions: @conditions + ["#{qualified(pk)} NOT IN (#{ph})"], params: @params + ids.map { |v| Record.to_db(v, ad) })
         end
       end
 
@@ -704,7 +714,7 @@ module Saci
           branches << "WHEN #{sql_literal(v, ad)} THEN #{i + 1}"
         end
         expr = "CASE #{qualified(col)} #{branches.join(" ")} ELSE #{values.size + 1} END"
-        spawn(order: [expr] + @order.dup)
+        spawn(order: [expr] + @order)
       end
 
       # Renders a value as an inline SQL literal (used by `in_order_of`,
@@ -723,7 +733,7 @@ module Saci
 
       def order(field : Symbol | String, dir : Symbol = :asc) : Query(T)
         direction = dir.to_s.upcase == "DESC" ? "DESC" : "ASC"
-        spawn(@conditions.dup, @params.dup, @order.dup + ["#{qualified(field)} #{direction}"])
+        spawn(order: @order + ["#{qualified(field)} #{direction}"])
       end
 
       # `order(created_at: :desc, title: :asc)`
@@ -734,20 +744,20 @@ module Saci
           direction = dir.to_s.upcase == "DESC" ? "DESC" : "ASC"
           "#{tbl}.#{Record.quote(field, ad)} #{direction}"
         end
-        spawn(order: @order.dup + frags)
+        spawn(order: @order + frags)
       end
 
       # Raw SQL ordering, e.g. `order_raw("RANDOM()")`.
       def order_raw(sql : String) : Query(T)
-        spawn(@conditions.dup, @params.dup, @order.dup + [sql])
+        spawn(order: @order + [sql])
       end
 
       def limit(n : Int) : Query(T)
-        spawn(@conditions.dup, @params.dup, @order.dup, n.to_i32, @offset)
+        spawn(limit: n.to_i32)
       end
 
       def offset(n : Int) : Query(T)
-        spawn(@conditions.dup, @params.dup, @order.dup, @limit, n.to_i32)
+        spawn(offset: n.to_i32)
       end
 
       def to_a : Array(T)
