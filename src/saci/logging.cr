@@ -297,7 +297,7 @@ module Saci
   # Correlation id for logs/traces: unique enough, not a secret, so it uses
   # the fast PRNG instead of a getrandom syscall per request.
   def self.request_id : String
-    Random.rand(UInt64::MAX).to_s(16).rjust(16, '0')
+    Random.rand(UInt64::MAX).to_s(16, precision: 16)
   end
 
   # FNV-1a 64-bit hex digest (pure Crystal). Used for ETags: stdlib
@@ -401,7 +401,8 @@ module Saci
         "tags"        => current_tags,
       }.to_json
     else
-      String.build do |io|
+      capacity = 96 + method.bytesize + path.bytesize + params.size * 22
+      String.build(capacity) do |io|
         append_tagged_prefix(io, request_id)
         io << "Completed " << status << " in " << elapsed_ms.round(1) << "ms | " << method << ' ' << path << " | params="
         append_filtered_params(io, params, path_params)
