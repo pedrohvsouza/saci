@@ -1457,11 +1457,25 @@ module Saci
         __saci_tenant_check_update!(pairs)
         conn = self.class.connection
         ad = Record.adapter_of(conn)
-        sets = pairs.map { |(n, _)| "#{Record.quote(n, ad)} = ?" }.join(", ")
-        vals = pairs.map { |(n, v)| Record.to_db(self.class.__saci_encode_column(n, v), ad) } + [Record.to_db(pk_val, ad)] of Value
-        Record.exec_compat(conn,
-          "UPDATE #{Record.quote(self.class.table_name, ad)} SET #{sets} WHERE #{Record.quote(pk, ad)} = ?",
-          vals)
+        vals = Array(Value).new(pairs.size + 1)
+        sql = String.build do |io|
+          io << "UPDATE "
+          Record.quote_into(io, self.class.table_name, ad)
+          io << " SET "
+          first = true
+          pairs.each do |(n, v)|
+            io << ", " unless first
+            first = false
+            Record.quote_into(io, n, ad)
+            io << " = ?"
+            vals << Record.to_db(self.class.__saci_encode_column(n, v), ad)
+          end
+          io << " WHERE "
+          Record.quote_into(io, pk, ad)
+          io << " = ?"
+        end
+        vals << Record.to_db(pk_val, ad)
+        Record.exec_compat(conn, sql, vals)
         pairs.each do |(n, v)|
           __saci_set_attr(n, v)
           # Direct writes bypass validations/callbacks but the database is
@@ -1656,23 +1670,40 @@ module Saci
         if lock_col && lock_val.nil?
           raise StaleObjectError.new("#{self.class} has a nil #{lock_col}; cannot update with optimistic locking")
         end
-        cols = self.class.__saci_column_names.reject { |(n, _)| n == pk || n == lock_col }
-        sets = cols.map { |(n, _)| "#{Record.quote(n, ad)} = ?" }.join(", ")
-        values = cols.map { |(n, _)| Record.to_db(self.class.__saci_encode_column(n, __saci_get_attr(n)), ad) }
-        if lock_col
-          new_lock = (Record.to_i64(lock_val) || 0_i64) + 1
-          sets = sets.empty? ? "#{Record.quote(lock_col, ad)} = ?" : "#{sets}, #{Record.quote(lock_col, ad)} = ?"
-          values << new_lock
+        columns = self.class.__saci_column_names
+        values = Array(Value).new(columns.size + 2)
+        sql = String.build do |io|
+          io << "UPDATE "
+          Record.quote_into(io, self.class.table_name, ad)
+          io << " SET "
+          first = true
+          columns.each do |(n, _)|
+            next if n == pk || n == lock_col
+            io << ", " unless first
+            first = false
+            Record.quote_into(io, n, ad)
+            io << " = ?"
+            values << Record.to_db(self.class.__saci_encode_column(n, __saci_get_attr(n)), ad)
+          end
+          if lock_col
+            new_lock = (Record.to_i64(lock_val) || 0_i64) + 1
+            io << ", " unless first
+            Record.quote_into(io, lock_col, ad)
+            io << " = ?"
+            values << new_lock
+          end
+          io << " WHERE "
+          Record.quote_into(io, pk, ad)
+          io << " = ?"
+          if lock_col
+            io << " AND "
+            Record.quote_into(io, lock_col, ad)
+            io << " = ?"
+          end
         end
         values << Record.to_db(pk_val, ad)
-        where = "#{Record.quote(pk, ad)} = ?"
-        if lock_col
-          where += " AND #{Record.quote(lock_col, ad)} = ?"
-          values << Record.to_db(lock_val, ad)
-        end
-        res = Record.exec_compat(conn,
-          "UPDATE #{Record.quote(self.class.table_name, ad)} SET #{sets} WHERE #{where}",
-          values)
+        values << Record.to_db(lock_val, ad) if lock_col
+        res = Record.exec_compat(conn, sql, values)
         if lock_col
           if res.rows_affected == 0
             raise StaleObjectError.new("Attempted to update a stale object: #{self.class}##{pk_val}")

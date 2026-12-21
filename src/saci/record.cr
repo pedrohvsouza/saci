@@ -234,14 +234,39 @@ module Saci
       end
     end
 
+    # Writes a quoted identifier straight to *io* (no intermediate strings).
+    def self.quote_into(io : IO, name : String | Symbol, adapter : Adapter = :sqlite) : Nil
+      q = adapter == :mysql ? '`' : '"'
+      s = name.is_a?(String) ? name : name.to_s
+      if !s.includes?('.') && !s.includes?(q)
+        io << q << s << q
+        return
+      end
+      first = true
+      s.split('.').each do |part|
+        io << '.' unless first
+        first = false
+        io << q
+        if part.includes?(q)
+          part.each_char do |ch|
+            io << q if ch == q
+            io << ch
+          end
+        else
+          io << part
+        end
+        io << q
+      end
+    end
+
     # Quotes an identifier for the adapter (`"x"` on SQLite/PostgreSQL,
     # `` `x` `` on MySQL). A dotted name is schema-qualified and each part
     # is quoted on its own: `"staging.sectors"` renders `"staging"."sectors"`.
     def self.quote(name : String | Symbol, adapter : Adapter = :sqlite) : String
       q = adapter == :mysql ? '`' : '"'
-      s = name.to_s
+      s = name.is_a?(String) ? name : name.to_s
       return "#{q}#{s}#{q}" unless s.includes?('.') || s.includes?(q)
-      s.split('.').map { |part| "#{q}#{part.gsub(q.to_s, "#{q}#{q}")}#{q}" }.join('.')
+      String.build { |io| quote_into(io, s, adapter) }
     end
 
     # `"staging.sectors"` → `{"staging", "sectors"}`; an unqualified name

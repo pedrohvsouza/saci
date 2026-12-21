@@ -65,7 +65,32 @@ module Saci
       # `"table"."col"` — base-table references stay unambiguous under `joins`.
       private def qualified(col : String | Symbol) : String
         ad = adapter
-        "#{Record.quote(@klass.table_name, ad)}.#{Record.quote(col.to_s, ad)}"
+        String.build do |io|
+          Record.quote_into(io, @klass.table_name, ad)
+          io << '.'
+          Record.quote_into(io, col, ad)
+        end
+      end
+
+      private def append_string(values : Array(String), value : String) : Array(String)
+        result = Array(String).new(values.size + 1)
+        result.concat(values)
+        result << value
+        result
+      end
+
+      private def condition_sql(name : String, suffix : String, ad : Adapter) : String
+        String.build do |io|
+          Record.quote_into(io, name, ad)
+          io << suffix
+        end
+      end
+
+      private def append_param(values : Array(Value), value : Value) : Array(Value)
+        result = Array(Value).new(values.size + 1)
+        result.concat(values)
+        result << value
+        result
       end
 
       # Clone with overrides — every chain method funnels through here so
@@ -97,20 +122,22 @@ module Saci
       # against an `Array(String)` (string-array) column stays an equality.
       def where(**conds : Object) : Query(T)
         ad = adapter
-        new_conds = @conditions.dup
-        new_params = @params.dup
+        new_conds = Array(String).new(@conditions.size + conds.size)
+        new_conds.concat(@conditions)
+        new_params = Array(Value).new(@params.size + conds.size)
+        new_params.concat(@params)
         conds.each do |key, value|
-          if blind_column = @klass.__saci_blind_index_column(key.to_s)
-            sql, binds = blind_index_condition(key.to_s, blind_column, value, ad, negate: false)
+          name = key.to_s
+          if blind_column = @klass.__saci_blind_index_column(name)
+            sql, binds = blind_index_condition(name, blind_column, value, ad, negate: false)
             new_conds << sql
             new_params.concat(binds)
             next
           end
-          col = Record.quote(key, ad)
           if value.nil?
-            new_conds << "#{col} IS NULL"
-          elsif value.is_a?(Array) && !string_array_column?(key)
-            sql, binds = array_condition(key, value, ad, negate: false)
+            new_conds << condition_sql(name, " IS NULL", ad)
+          elsif value.is_a?(Array) && !string_array_column?(name)
+            sql, binds = array_condition(name, value, ad, negate: false)
             new_conds << sql
             new_params.concat(binds)
           elsif value.is_a?(Range)
@@ -119,20 +146,20 @@ module Saci
             if b.nil? && e.nil?
               # Unbounded — matches everything.
             elsif b.nil?
-              new_conds << (value.excludes_end? ? "#{col} < ?" : "#{col} <= ?")
+              new_conds << condition_sql(name, value.excludes_end? ? " < ?" : " <= ?", ad)
               new_params << Record.to_db(e, ad)
             elsif e.nil?
-              new_conds << "#{col} >= ?"
+              new_conds << condition_sql(name, " >= ?", ad)
               new_params << Record.to_db(b, ad)
             else
-              new_conds << "#{col} >= ?"
+              new_conds << condition_sql(name, " >= ?", ad)
               new_params << Record.to_db(b, ad)
-              new_conds << (value.excludes_end? ? "#{col} < ?" : "#{col} <= ?")
+              new_conds << condition_sql(name, value.excludes_end? ? " < ?" : " <= ?", ad)
               new_params << Record.to_db(e, ad)
             end
           else
-            new_conds << "#{col} = ?"
-            new_params << Record.to_db(@klass.__saci_query_value(key.to_s, value), ad)
+            new_conds << condition_sql(name, " = ?", ad)
+            new_params << Record.to_db(@klass.__saci_query_value(name, value), ad)
           end
         end
         spawn(new_conds, new_params)
@@ -141,49 +168,56 @@ module Saci
       # `where("views > ?", 10)`
       def where(sql : String, *args : Object) : Query(T)
         ad = adapter
-        converted = args.to_a.map { |a| Record.to_db(a, ad) }
-        spawn(conditions: @conditions + ["(#{sql})"], params: @params + converted)
+        new_conds = append_string(@conditions, "(#{sql})")
+        new_params = Array(Value).new(@params.size + args.size)
+        new_params.concat(@params)
+        args.each { |a| new_params << Record.to_db(a, ad) }
+        spawn(new_conds, new_params)
       end
 
       # `where` with an explicit bind array (dynamic-length `IN (...)` lists,
       # which splats cannot express — splats require tuples).
       def where(sql : String, args : Array(Value)) : Query(T)
         ad = adapter
-        converted = [] of Value
-        args.each { |a| converted << Record.to_db(a, ad) }
-        spawn(conditions: @conditions + ["(#{sql})"], params: @params + converted)
+        new_conds = append_string(@conditions, "(#{sql})")
+        new_params = Array(Value).new(@params.size + args.size)
+        new_params.concat(@params)
+        args.each { |a| new_params << Record.to_db(a, ad) }
+        spawn(new_conds, new_params)
       end
 
       # `where("published IS NOT NULL")` — raw condition without binds.
       def where(sql : String) : Query(T)
-        spawn(conditions: @conditions + ["(#{sql})"])
+        spawn(conditions: append_string(@conditions, "(#{sql})"))
       end
 
       # `where.not(title: "x")` — hash negation (`nil` becomes `IS NOT NULL`,
       # an `Array` becomes `NOT IN (?, ...)`; see `array_condition`).
       def not(**conds : Object) : Query(T)
         ad = adapter
-        new_conds = @conditions.dup
-        new_params = @params.dup
+        new_conds = Array(String).new(@conditions.size + conds.size)
+        new_conds.concat(@conditions)
+        new_params = Array(Value).new(@params.size + conds.size)
+        new_params.concat(@params)
         conds.each do |key, value|
-          if blind_column = @klass.__saci_blind_index_column(key.to_s)
-            sql, binds = blind_index_condition(key.to_s, blind_column, value, ad, negate: true)
+          name = key.to_s
+          if blind_column = @klass.__saci_blind_index_column(name)
+            sql, binds = blind_index_condition(name, blind_column, value, ad, negate: true)
             new_conds << sql
             new_params.concat(binds)
             next
           end
-          col = Record.quote(key, ad)
           if value.nil?
-            new_conds << "#{col} IS NOT NULL"
-          elsif value.is_a?(Array) && !string_array_column?(key)
-            sql, binds = array_condition(key, value, ad, negate: true)
+            new_conds << condition_sql(name, " IS NOT NULL", ad)
+          elsif value.is_a?(Array) && !string_array_column?(name)
+            sql, binds = array_condition(name, value, ad, negate: true)
             new_conds << sql
             new_params.concat(binds)
           elsif value.is_a?(Range)
             raise ArgumentError.new("where.not does not support Range values (#{key}); use explicit SQL")
           else
-            new_conds << "#{col} != ?"
-            new_params << Record.to_db(@klass.__saci_query_value(key.to_s, value), ad)
+            new_conds << condition_sql(name, " != ?", ad)
+            new_params << Record.to_db(@klass.__saci_query_value(name, value), ad)
           end
         end
         spawn(new_conds, new_params)
@@ -223,34 +257,46 @@ module Saci
         array_condition(column, digests, ad, negate: negate, raw: true)
       end
 
-      private def array_condition(key, values : Array, ad : Adapter, negate : Bool, raw : Bool = false) : {String, Array(Value)}
-        col = Record.quote(key, ad)
+      private def array_condition(name : String, values : Array, ad : Adapter, negate : Bool, raw : Bool = false) : {String, Array(Value)}
         has_nil = false
-        binds = [] of Value
+        binds = Array(Value).new(values.size)
         values.each do |v|
           if v.nil?
             has_nil = true
           else
-            binds << Record.to_db(raw ? v : @klass.__saci_query_value(key.to_s, v), ad)
+            binds << Record.to_db(raw ? v : @klass.__saci_query_value(name, v), ad)
           end
         end
-        in_sql = binds.empty? ? nil : "#{col} #{negate ? "NOT IN" : "IN"} (#{Array.new(binds.size, "?").join(", ")})"
-        sql = if in_sql && has_nil
-                negate ? "(#{col} IS NOT NULL AND #{in_sql})" : "(#{col} IS NULL OR #{in_sql})"
-              elsif in_sql
-                in_sql
-              elsif has_nil
-                negate ? "#{col} IS NOT NULL" : "#{col} IS NULL"
+        if binds.empty?
+          sql = has_nil ? condition_sql(name, negate ? " IS NOT NULL" : " IS NULL", ad) : (negate ? "1 = 1" : "1 = 0")
+          return {sql, binds}
+        end
+        in_sql = String.build do |io|
+          Record.quote_into(io, name, ad)
+          io << (negate ? " NOT IN (" : " IN (")
+          i = 0
+          while i < binds.size
+            io << ", " if i > 0
+            io << '?'
+            i += 1
+          end
+          io << ')'
+        end
+        sql = if has_nil
+                String.build do |io|
+                  io << '('
+                  Record.quote_into(io, name, ad)
+                  io << (negate ? " IS NOT NULL AND " : " IS NULL OR ") << in_sql << ')'
+                end
               else
-                negate ? "1 = 1" : "1 = 0"
+                in_sql
               end
         {sql, binds}
       end
 
       # True when *key* names an `Array(String)` (string-array) column, whose
       # hash conditions compare the whole array instead of building `IN`.
-      private def string_array_column?(key) : Bool
-        name = key.to_s
+      private def string_array_column?(name : String) : Bool
         @klass.__saci_column_names.any? { |(n, t)| n == name && t == "Array(String)" }
       end
 
@@ -624,8 +670,10 @@ module Saci
       # `where` after `having` keeps placeholder order correct.
       def having(sql : String, *args : Object) : Query(T)
         ad = adapter
-        converted = args.to_a.map { |a| Record.to_db(a, ad) }
-        spawn(having: @having + ["(#{sql})"], having_params: @having_params + converted)
+        new_params = Array(Value).new(@having_params.size + args.size)
+        new_params.concat(@having_params)
+        args.each { |a| new_params << Record.to_db(a, ad) }
+        spawn(having: append_string(@having, "(#{sql})"), having_params: new_params)
       end
 
       def having(sql : String) : Query(T)
@@ -634,27 +682,30 @@ module Saci
 
       def having(sql : String, args : Array(Value)) : Query(T)
         ad = adapter
-        converted = [] of Value
-        args.each { |a| converted << Record.to_db(a, ad) }
-        spawn(having: @having + ["(#{sql})"], having_params: @having_params + converted)
+        new_params = Array(Value).new(@having_params.size + args.size)
+        new_params.concat(@having_params)
+        args.each { |a| new_params << Record.to_db(a, ad) }
+        spawn(having: append_string(@having, "(#{sql})"), having_params: new_params)
       end
 
       # `having(count: 2)` — hash form (`NULL` becomes `IS NULL`, an `Array`
       # becomes `IN (?, ...)`).
       def having(**conds : Object) : Query(T)
         ad = adapter
-        new_conds = @having.dup
-        new_params = @having_params.dup
+        new_conds = Array(String).new(@having.size + conds.size)
+        new_conds.concat(@having)
+        new_params = Array(Value).new(@having_params.size + conds.size)
+        new_params.concat(@having_params)
         conds.each do |key, value|
-          col = Record.quote(key, ad)
+          name = key.to_s
           if value.nil?
-            new_conds << "#{col} IS NULL"
+            new_conds << condition_sql(name, " IS NULL", ad)
           elsif value.is_a?(Array)
-            sql, binds = array_condition(key, value, ad, negate: false)
+            sql, binds = array_condition(name, value, ad, negate: false)
             new_conds << sql
             new_params.concat(binds)
           else
-            new_conds << "#{col} = ?"
+            new_conds << condition_sql(name, " = ?", ad)
             new_params << Record.to_db(value, ad)
           end
         end
@@ -678,7 +729,7 @@ module Saci
 
       # `missing(:bio)` — rows where the column is NULL.
       def missing(col : String | Symbol) : Query(T)
-        spawn(conditions: @conditions + ["#{qualified(col)} IS NULL"])
+        spawn(conditions: append_string(@conditions, "#{qualified(col)} IS NULL"))
       end
 
       # `excluding(record)` / `excluding(records)` — drops the given
@@ -694,10 +745,14 @@ module Saci
         ids = records.map { |r| r.__saci_get_attr(pk) }.reject(&.nil?)
         return spawn if ids.empty?
         if ids.size == 1
-          spawn(conditions: @conditions + ["#{qualified(pk)} != ?"], params: @params + [Record.to_db(ids.first, ad)] of Value)
+          spawn(conditions: append_string(@conditions, "#{qualified(pk)} != ?"),
+            params: append_param(@params, Record.to_db(ids.first, ad)))
         else
           ph = Array(String).new(ids.size, "?").join(", ")
-          spawn(conditions: @conditions + ["#{qualified(pk)} NOT IN (#{ph})"], params: @params + ids.map { |v| Record.to_db(v, ad) })
+          new_params = Array(Value).new(@params.size + ids.size)
+          new_params.concat(@params)
+          ids.each { |v| new_params << Record.to_db(v, ad) }
+          spawn(conditions: append_string(@conditions, "#{qualified(pk)} NOT IN (#{ph})"), params: new_params)
         end
       end
 
@@ -733,7 +788,7 @@ module Saci
 
       def order(field : Symbol | String, dir : Symbol = :asc) : Query(T)
         direction = dir.to_s.upcase == "DESC" ? "DESC" : "ASC"
-        spawn(order: @order + ["#{qualified(field)} #{direction}"])
+        spawn(order: append_string(@order, "#{qualified(field)} #{direction}"))
       end
 
       # `order(created_at: :desc, title: :asc)`
@@ -749,7 +804,7 @@ module Saci
 
       # Raw SQL ordering, e.g. `order_raw("RANDOM()")`.
       def order_raw(sql : String) : Query(T)
-        spawn(order: @order + [sql])
+        spawn(order: append_string(@order, sql))
       end
 
       def limit(n : Int) : Query(T)
