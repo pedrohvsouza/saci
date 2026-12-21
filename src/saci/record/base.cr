@@ -1067,9 +1067,9 @@ module Saci
       @destroyed : Bool = false
       @errors : Errors? = nil
       # Extra result columns from raw-SQL `select` (see `read_attribute`).
-      @__saci_extra : Hash(String, Value) = {} of String => Value
+      @__saci_extra : Hash(String, Value)? = nil
       # Eager-loaded associations (`includes`), keyed by association name.
-      @__saci_assoc_cache : Hash(String, Base | Array(Base) | Nil) = {} of String => Base | Array(Base) | Nil
+      @__saci_assoc_cache : Hash(String, Base | Array(Base) | Nil)? = nil
       # Validation context (`:create`/`:update`), set by `valid?` — drives
       # `on:` options on validations and callbacks.
       @__saci_validation_context : Symbol = :create
@@ -1147,8 +1147,10 @@ module Saci
       # here (model columns take precedence when names collide).
       def read_attribute(name : String | Symbol) : Value
         key = name.to_s
-        if @__saci_extra.has_key?(key)
-          return @__saci_extra[key]
+        if extra = @__saci_extra
+          if extra.has_key?(key)
+            return extra[key]
+          end
         end
         __saci_get_attr(key)
       end
@@ -1160,17 +1162,17 @@ module Saci
 
       # Stores one raw-`select` extra column (called by `Query#to_a`).
       def __saci_push_extra(name : String, value : Value) : Nil
-        @__saci_extra[name] = value
+        (@__saci_extra ||= {} of String => Value)[name] = value
       end
 
       # Eager-loaded association cache (used by association getters).
       def __saci_assoc_cache : Hash(String, Base | Array(Base) | Nil)
-        @__saci_assoc_cache
+        @__saci_assoc_cache ||= {} of String => Base | Array(Base) | Nil
       end
 
       # Assigns one eager-loaded association (called by preloaders).
       def __saci_set_assoc(key : String, value : Base | Array(Base) | Nil) : Nil
-        @__saci_assoc_cache[key] = value
+        __saci_assoc_cache[key] = value
       end
 
       def save : Bool
@@ -1512,7 +1514,7 @@ module Saci
         @new_record = false
         @destroyed = false
         __saci_dirty_reset!
-        @__saci_assoc_cache.clear
+        @__saci_assoc_cache.try(&.clear)
         self
       end
 
