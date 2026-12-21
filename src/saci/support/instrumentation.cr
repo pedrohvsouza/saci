@@ -35,7 +35,7 @@ module Saci
 
       started = Time.instant
       begin
-        Saci::UnitOfWork.run(:request, "#{controller.name}##{action}") do
+        Saci::UnitOfWork.run_request(controller.name, action) do
           if zone
             Saci::TimeZone.with_zone(zone) { previous_def }
           else
