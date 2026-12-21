@@ -38,6 +38,12 @@ module Saci
     end
 
     # First column of the first row (`nil` when there are no rows).
+    #
+    # Exact decimals such as PostgreSQL `numeric` are returned as
+    # `BigDecimal` (arbitrary precision, no Float64 round-trip), so money
+    # aggregates keep every digit. Pass `as: Float64` when approximate
+    # float arithmetic is wanted; it converts through Float64 and may lose
+    # low-order or very large digits.
     def self.select_value(sql : String, args : Array = [] of Value, *, db : DB::Database | DB::Connection = connection) : Value
       value : Value = nil
       query_compat(db, sql, bind_values(args, db)) do |rs|
@@ -50,6 +56,23 @@ module Saci
 
     def self.select_value(sql : String, *args, db : DB::Database | DB::Connection = connection) : Value
       select_value(sql, args.to_a, db: db)
+    end
+
+    # First column of the first row converted to `as` (e.g. `as: Float64`,
+    # `as: BigDecimal` or `as: String`). Numeric driver values convert to
+    # numeric targets; `Float64` is lossy for high-precision decimals.
+    def self.select_value(sql : String, args : Array = [] of Value, *, as type : T.class, db : DB::Database | DB::Connection = connection) : T? forall T
+      value : T? = nil
+      query_compat(db, sql, bind_values(args, db)) do |rs|
+        if rs.move_next && rs.column_count > 0
+          value = read_typed_column(rs, type)
+        end
+      end
+      value
+    end
+
+    def self.select_value(sql : String, *args, as type : T.class, db : DB::Database | DB::Connection = connection) : T? forall T
+      select_value(sql, args.to_a, as: type, db: db)
     end
 
     # First column of every row.
@@ -65,7 +88,9 @@ module Saci
       select_values(sql, args.to_a, db: db)
     end
 
-    # Every row as an array of generic values.
+    # Every row as an array of generic values. Exact decimals (such as
+    # PostgreSQL `numeric`) are returned as `BigDecimal`; convert with
+    # `as:` when a typed row is wanted.
     def self.select_rows(sql : String, args : Array = [] of Value, *, db : DB::Database | DB::Connection = connection) : Array(Array(Value))
       rows = [] of Array(Value)
       query_compat(db, sql, bind_values(args, db)) do |rs|
@@ -76,10 +101,20 @@ module Saci
 
     # Every row read with the given driver types, as tuples
     # (`as: {String, Float64?}`) or named tuples (`as: {name: String}`).
-    # Types are read as-is (`DB::ResultSet#read`), so they must match what
-    # the driver returns (e.g. `Int64` for `count(*)`, `PG::Numeric` for
-    # PostgreSQL `NUMERIC`; cast in SQL when in doubt).
-    def self.select_rows(sql : String, args : Array = [] of Value, *, as types : Tuple | NamedTuple, db : DB::Database | DB::Connection = connection)
+    # Types are read as-is (`DB::ResultSet#read`) except that `Float64` /
+    # `Float32` also accept exact numeric driver values (`PG::Numeric`,
+    # `BigDecimal`) with a lossy conversion. Cast in SQL when another
+    # target type is needed, or use untyped `select_rows` to keep exact
+    # decimals as `BigDecimal`.
+    def self.select_rows(sql : String, args : Array = [] of Value, *, as types : Tuple(*T), db : DB::Database | DB::Connection = connection) forall T
+      rows = [] of typeof(read_typed_row(Pointer(DB::ResultSet).null.value, types))
+      query_compat(db, sql, bind_values(args, db)) do |rs|
+        rs.each { rows << read_typed_row(rs, types) }
+      end
+      rows
+    end
+
+    def self.select_rows(sql : String, args : Array = [] of Value, *, as types : NamedTuple, db : DB::Database | DB::Connection = connection)
       rows = [] of typeof(read_typed_row(Pointer(DB::ResultSet).null.value, types))
       query_compat(db, sql, bind_values(args, db)) do |rs|
         rs.each { rows << read_typed_row(rs, types) }
@@ -97,8 +132,60 @@ module Saci
       args.map { |v| to_db(v, ad).as(Value) }
     end
 
-    private def self.read_typed_row(rs : DB::ResultSet, types : Tuple)
-      rs.read(*types)
+    # Reads one typed column. Float targets also accept exact numeric driver
+    # values (`PG::Numeric`, `BigDecimal`) and convert through Float64/
+    # Float32 (lossy for high-precision decimals); other types delegate to
+    # the driver's `read(type)`.
+    private def self.read_typed_column(rs : DB::ResultSet, type : T.class) : T forall T
+      {% if T == Float64 || T == Float64? || T == Float32 || T == Float32? %}
+        index = rs.next_column_index
+        raw = rs.read
+        if raw.is_a?(T)
+          return raw
+        end
+        {% if @top_level.has_constant?("PG") %}
+          if raw.is_a?(PG::Numeric)
+            {% if T == Float64 || T == Float64? %}
+              return raw.to_f64.as(T)
+            {% else %}
+              return raw.to_f32.as(T)
+            {% end %}
+          end
+        {% end %}
+        case raw
+        when BigDecimal
+          {% if T == Float64 || T == Float64? %}
+            return raw.to_f64.as(T)
+          {% else %}
+            return raw.to_f32.as(T)
+          {% end %}
+        when Number
+          {% if T == Float64 || T == Float64? %}
+            return raw.to_f64.as(T)
+          {% else %}
+            return raw.to_f32.as(T)
+          {% end %}
+        else
+          raise DB::ColumnTypeMismatchError.new(
+            context: "#{self.class}#read_typed_column",
+            column_index: index,
+            column_name: rs.column_name(index),
+            column_type: raw.class.to_s,
+            expected_type: T.to_s)
+        end
+      {% else %}
+        rs.read(type)
+      {% end %}
+    end
+
+    private def self.read_typed_row(rs : DB::ResultSet, types : Tuple(*T)) forall T
+      {% begin %}
+        Tuple.new(
+          {% for type in T %}
+            read_typed_column(rs, {{type.instance}}),
+          {% end %}
+        )
+      {% end %}
     end
 
     private def self.read_typed_row(rs : DB::ResultSet, types : NamedTuple)
@@ -182,5 +269,44 @@ module Saci
         find_by_sql(sql, args.to_a)
       end
     end
+  end
+end
+
+class DB::ResultSet
+  private def __saci_read_float(index : Int32, value) : Float64
+    case value
+    when Float64
+      value
+    when BigDecimal
+      value.to_f64
+    when Number
+      value.to_f64
+    else
+      {% if @top_level.has_constant?("PG") %}
+        if value.is_a?(PG::Numeric)
+          return value.to_f64
+        end
+      {% end %}
+      raise DB::ColumnTypeMismatchError.new(
+        context: "#{self.class}#read",
+        column_index: index,
+        column_name: column_name(index),
+        column_type: value.class.to_s,
+        expected_type: "Float64")
+    end
+  end
+
+  # Reads a `Float64`, also accepting exact numeric driver values
+  # (`PG::Numeric`, `BigDecimal`) through a lossy Float64 conversion.
+  def read(type : Float64.class) : Float64
+    index = next_column_index
+    __saci_read_float(index, read)
+  end
+
+  # Reads a nullable `Float64` with the same numeric conversion.
+  def read(type : Float64?.class) : Float64?
+    index = next_column_index
+    value = read
+    value.nil? ? nil : __saci_read_float(index, value)
   end
 end

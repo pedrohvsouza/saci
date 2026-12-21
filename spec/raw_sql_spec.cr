@@ -176,5 +176,24 @@ describe "Saci::Record raw SQL helpers" do
         Saci::Record.remove_connection("raw_sql_pg")
       end
     end
+
+    it "decodes PostgreSQL numeric aggregates as BigDecimal and converts with as: Float64" do
+      db = Saci::Record.establish_connection("raw_sql_num_pg", ENV["PG_URL"])
+      begin
+        Saci::Record.exec_compat(db, "DROP TABLE IF EXISTS raw_sql_money")
+        Saci::Record.exec_compat(db, "CREATE TABLE raw_sql_money (x NUMERIC(14,2) NOT NULL)")
+        Saci::Record.exec_compat(db, "INSERT INTO raw_sql_money (x) VALUES (1000.56), (234.00)")
+        Saci::Record.select_value("SELECT SUM(x) FROM raw_sql_money", db: db).should eq(BigDecimal.new("1234.56"))
+        Saci::Record.select_value("SELECT SUM(x) FROM raw_sql_money", as: Float64, db: db).should eq(1234.56)
+        Saci::Record.select_rows("SELECT SUM(x) FROM raw_sql_money", db: db).should eq([
+          [BigDecimal.new("1234.56")] of Saci::Record::Value,
+        ])
+        Saci::Record.select_rows("SELECT SUM(x) FROM raw_sql_money", as: {Float64}, db: db).should eq([{1234.56}])
+        Saci::Record.select_rows("SELECT SUM(x) AS total FROM raw_sql_money", as: {total: Float64}, db: db).should eq([{total: 1234.56}])
+      ensure
+        Saci::Record.exec_compat(db, "DROP TABLE IF EXISTS raw_sql_money") rescue nil
+        Saci::Record.remove_connection("raw_sql_num_pg")
+      end
+    end
   {% end %}
 end

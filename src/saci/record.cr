@@ -1257,10 +1257,13 @@ module Saci
     end
 
     # Reads one result column of unknown type (raw `select` expressions,
-    # aggregates, group keys) into a `Value`. Anything the drivers return
-    # outside `Value` (e.g. PG numerics) degrades to its string form.
-    # crystal-pg decodes `json`/`jsonb` as `JSON::PullParser` — consume it
-    # to its raw source text (not `to_s`, which is the parser's inspect).
+    # aggregates, group keys) into a `Value`. Exact decimals (`PG::Numeric`
+    # on PostgreSQL, `BigDecimal` elsewhere) become `BigDecimal` without a
+    # Float64 round-trip so money aggregates keep every digit. Anything the
+    # drivers return outside `Value` (and not a numeric) degrades to its
+    # string form. crystal-pg decodes `json`/`jsonb` as `JSON::PullParser`
+    # — consume it to its raw source text (not `to_s`, which is the
+    # parser's inspect).
     def self.read_generic(rs : DB::ResultSet) : Value
       case v = rs.read
       when Value
@@ -1268,6 +1271,11 @@ module Saci
       when JSON::PullParser
         v.read_raw
       else
+        {% if @top_level.has_constant?("PG") %}
+          if v.is_a?(PG::Numeric)
+            return parse_decimal?(v.to_s) || v.to_s
+          end
+        {% end %}
         v.to_s
       end
     end
