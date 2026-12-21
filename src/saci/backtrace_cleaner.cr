@@ -23,17 +23,30 @@ module Saci
 
     # `includes` keeps frames outside the application (a shard in `lib/`,
     # say) and `excludes` drops frames inside it; a String matches as a
-    # substring of the frame.
+    # substring of the frame. Cleaning stops at generated `__saci_*`
+    # dispatch frames, dropping them and the caller frames after them.
     def self.clean(backtrace : Array(String), includes : Array(String | Regex) = [] of String | Regex,
                    excludes : Array(String | Regex) = [] of String | Regex) : Array(String)
       silencers = @@mutex.synchronize { @@silencers.dup }
       root = Dir.current + "/"
-      backtrace.compact_map do |frame|
+      cleaned = [] of String
+      backtrace.each do |frame|
+        break if generated_frame?(frame)
         next unless matches?(frame, includes) || app_frame?(frame, root)
         next if matches?(frame, excludes)
         next if silencers.any?(&.call(frame))
-        frame.starts_with?(root) ? frame[root.size..] : frame
+        cleaned << (frame.starts_with?(root) ? frame[root.size..] : frame)
       end
+      cleaned
+    end
+
+    private def self.generated_frame?(frame : String) : Bool
+      if index = frame.rindex(" in '")
+        rest = frame[(index + 5)..]
+        method = rest.ends_with?("'") ? rest[0...-1] : rest
+        return method.starts_with?("__saci_")
+      end
+      false
     end
 
     private def self.matches?(frame : String, patterns : Array(String | Regex)) : Bool
