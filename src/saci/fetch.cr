@@ -27,6 +27,15 @@ module Saci
   # with `Range` / `If-Range` after a dropped connection, in the same call
   # or in a later one.
   module Fetch
+    USER_AGENT = "Saci::Fetch/#{Saci::VERSION}"
+
+    @@default_client : Client? = nil
+    @@default_client_mutex = Mutex.new
+
+    private def self.default_client : Client
+      @@default_client_mutex.synchronize { @@default_client ||= Client.new }
+    end
+
     class Error < Exception
     end
 
@@ -181,24 +190,28 @@ module Saci
 
     def self.get(url : String, headers : HTTP::Headers? = nil, *, etag : String? = nil,
                  last_modified : String? = nil, **options) : Result
-      Client.new(**options).get(url, headers, etag: etag, last_modified: last_modified)
+      client = options.empty? ? default_client : Client.new(**options)
+      client.get(url, headers, etag: etag, last_modified: last_modified)
     end
 
     def self.head(url : String, headers : HTTP::Headers? = nil, *, etag : String? = nil,
                   last_modified : String? = nil, **options) : Result
-      Client.new(**options).head(url, headers, etag: etag, last_modified: last_modified)
+      client = options.empty? ? default_client : Client.new(**options)
+      client.head(url, headers, etag: etag, last_modified: last_modified)
     end
 
     def self.download(url : String, to : String, headers : HTTP::Headers? = nil, *,
                       etag : String? = nil, last_modified : String? = nil, **options) : Result
-      Client.new(**options).get(url, headers, to: to, etag: etag, last_modified: last_modified)
+      client = options.empty? ? default_client : Client.new(**options)
+      client.get(url, headers, to: to, etag: etag, last_modified: last_modified)
     end
 
     def self.request(method : String | Symbol, url : String, headers : HTTP::Headers? = nil, *,
                      form : Hash(String, String) | NamedTuple | URI::Params | String | IO | Nil = nil,
                      body : HTTP::Client::BodyType = nil, cookies : HTTP::Cookies? = nil,
                      etag : String? = nil, last_modified : String? = nil, **options) : Result
-      Client.new(**options).request(method, url, headers, form: form, body: body,
+      client = options.empty? ? default_client : Client.new(**options)
+      client.request(method, url, headers, form: form, body: body,
         cookies: cookies, etag: etag, last_modified: last_modified)
     end
 
@@ -237,7 +250,7 @@ module Saci
                      @connect_timeout : Time::Span = 10.seconds, @read_timeout : Time::Span = 60.seconds,
                      @max_redirects : Int32 = 5, max_bytes : Int? = nil,
                      headers : HTTP::Headers? = nil, @cache : Cache? = nil,
-                     @raise_on_error : Bool = true, @allow_file_urls : Bool = false, user_agent : String = "Saci::Fetch/#{Saci::VERSION}",
+                     @raise_on_error : Bool = true, @allow_file_urls : Bool = false, user_agent : String = USER_AGENT,
                      @tls : HTTP::Client::TLSContext = nil, @ca_file : String? = nil,
                      @cookies : HTTP::Cookies? = nil)
         @max_bytes = max_bytes.try(&.to_i64)
