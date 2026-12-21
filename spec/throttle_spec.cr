@@ -150,6 +150,42 @@ describe Saci::Throttle do
   end
 end
 
+describe Saci::Throttle::MemoryStore do
+  it "bounds entries at max_entries, evicting expired buckets before live ones" do
+    now = Time.utc.to_unix
+    window = now // 60
+    store = Saci::Throttle::MemoryStore.new(max_entries: 2)
+    store.increment("live", window, 60_i64, 60).should eq(1)
+    store.increment("stale", 1_i64, 1_i64, 1).should eq(1)
+    store.increment("new", window, 60_i64, 60).should eq(1)
+    # `stale` expired, so the cap kept `live` and `new`.
+    store.increment("live", window, 60_i64, 60).should eq(2)
+    store.increment("new", window, 60_i64, 60).should eq(2)
+    # At capacity with live entries, the oldest is evicted (fresh count).
+    store.increment("other", window, 60_i64, 60).should eq(1)
+    store.increment("live", window, 60_i64, 60).should eq(1)
+  end
+
+  it "sweeps expired buckets on a batch boundary instead of every increment" do
+    now = Time.utc.to_unix
+    window = now // 60
+    store = Saci::Throttle::MemoryStore.new
+    store.increment("stale", 1_i64, 1_i64, 1).should eq(1)
+    interval = Saci::Throttle::MemoryStore::SWEEP_EVERY
+    (interval - 1).times { |i| store.increment("b#{i}", window, 60_i64, 60) }
+    store.increment("stale", window, 60_i64, 60).should eq(1)
+  end
+
+  it "clears state after clear" do
+    now = Time.utc.to_unix
+    window = now // 60
+    store = Saci::Throttle::MemoryStore.new
+    store.increment("k", window, 60_i64, 60).should eq(1)
+    store.clear
+    store.increment("k", window, 60_i64, 60).should eq(1)
+  end
+end
+
 class FakeThrottleRedis
   getter port : Int32
 
@@ -165,6 +201,14 @@ class FakeThrottleRedis
 
   def url : String
     "redis://127.0.0.1:#{@port}"
+  end
+
+  def inject(key : String, value : Int64 = 1_i64) : Nil
+    @mutex.synchronize { @data[key] = value }
+  end
+
+  def has?(key : String) : Bool
+    @mutex.synchronize { @data.has_key?(key) }
   end
 
   def close : Nil
@@ -216,6 +260,34 @@ class FakeThrottleRedis
   rescue
   end
 
+  private def bulk(str : String) : String
+    "$#{str.bytesize}\r\n#{str}\r\n"
+  end
+
+  private def glob_match?(pattern : String, key : String) : Bool
+    regex = String.build do |io|
+      io << "\\A"
+      chars = pattern.chars
+      i = 0
+      while i < chars.size
+        ch = chars[i]
+        if ch == '\\' && i + 1 < chars.size
+          i += 1
+          io << Regex.escape(chars[i].to_s)
+        elsif ch == '*'
+          io << ".*"
+        elsif ch == '?'
+          io << "."
+        else
+          io << Regex.escape(ch.to_s)
+        end
+        i += 1
+      end
+      io << "\\z"
+    end
+    !!(key =~ Regex.new(regex))
+  end
+
   private def handle(sock : TCPSocket) : Nil
     loop do
       args = read_args(sock)
@@ -243,6 +315,42 @@ class FakeThrottleRedis
           removed
         end
         emit(sock, ":#{n}\r\n")
+      when "SCAN"
+        cursor = args[1]? || "0"
+        pattern = "*"
+        count = 10
+        i = 2
+        while i < args.size
+          case args[i].upcase
+          when "MATCH"
+            pattern = args[i + 1]? || "*"
+            i += 2
+          when "COUNT"
+            count = (args[i + 1]?.try(&.to_i?) || 10).clamp(1, 100_000)
+            i += 2
+          else
+            i += 1
+          end
+        end
+        all = @mutex.synchronize do
+          @data.keys.select { |key| glob_match?(pattern, key) }.sort
+        end
+        remaining = if cursor.starts_with?("after:")
+                      marker = cursor["after:".size..]
+                      start = all.index { |key| key > marker } || all.size
+                      all[start..]? || [] of String
+                    else
+                      all
+                    end
+        page = remaining.first(count)
+        next_cursor = remaining.size > page.size ? "after:#{page.last}" : "0"
+        frame = String.build do |io|
+          io << "*2\r\n"
+          io << bulk(next_cursor)
+          io << "*" << page.size << "\r\n"
+          page.each { |key| io << bulk(key) }
+        end
+        emit(sock, frame)
       else
         emit(sock, "-ERR unknown command\r\n")
       end
@@ -359,6 +467,25 @@ describe "Saci::Throttle::RedisStore" do
     store = Saci::Throttle::RedisStore.new("redis://127.0.0.1:63981")
     expect_raises(Saci::Throttle::RedisDown) do
       store.increment("b", 1_i64, 60_i64, 60)
+    end
+  end
+
+  it "clears only keys under its prefix via SCAN (fake redis)" do
+    fake = FakeThrottleRedis.new
+    begin
+      prefix = "saci:spec-clear:"
+      store = Saci::Throttle::RedisStore.new(fake.url, prefix: prefix)
+      begin
+        store.increment("r:k:1", 1_i64, 60_i64, 60).should eq(1)
+        fake.inject("other:throttle:key", 9_i64)
+        store.clear
+        fake.has?("#{prefix}r:k:1").should be_false
+        fake.has?("other:throttle:key").should be_true
+      ensure
+        store.clear
+      end
+    ensure
+      fake.close
     end
   end
 end

@@ -181,6 +181,44 @@ describe Saci::Cache do
     result.should eq("fresh")
     calls.should eq(1)
   end
+
+  it "reads multiple keys with one MemoryStore lock and skips expired entries" do
+    store = Saci::Cache::MemoryStore.new
+    store.write("a", "1")
+    store.write("b", 2_i64)
+    store.write("n", nil)
+    store.write("expired", "x", expires_in: 100.milliseconds)
+    sleep 150.milliseconds
+
+    found = store.read_multi(["a", "b", "n", "expired", "missing"])
+    found["a"].should eq("1")
+    found["b"].should eq(2_i64)
+    found.has_key?("n").should be_true
+    found["n"].should be_nil
+    found.has_key?("expired").should be_false
+    found.has_key?("missing").should be_false
+
+    # Refreshes LRU recency under the same mutex.
+    limited = Saci::Cache::MemoryStore.new(2)
+    limited.write("a", "1")
+    limited.write("b", "2")
+    limited.read_multi(["a"])
+    limited.write("c", "3")
+    limited.read("a").should eq("1")
+    limited.read("b").should be_nil
+    limited.read("c").should eq("3")
+  end
+
+  it "amortizes memory sweeps instead of scanning on every write" do
+    interval = Saci::Cache::MemoryStore::SWEEP_EVERY_WRITES
+    store = Saci::Cache::MemoryStore.new(interval)
+    store.write("live", "kept")
+    store.write("stale", "gone", expires_in: -2.hours)
+    (interval - 2).times { |i| store.write("f#{i}", "v") }
+    # The stale entry was swept before the cap could evict the live entry.
+    store.write("extra", "v")
+    store.read("live").should eq("kept")
+  end
 end
 
 class FakeCacheRedis
@@ -192,6 +230,7 @@ class FakeCacheRedis
     @data = {} of String => Tuple(String, Time?)
     @mutex = Mutex.new
     @io_mutex = Mutex.new
+    @commands = {} of String => Int32
     @closed = false
     spawn { accept_loop }
   end
@@ -206,6 +245,14 @@ class FakeCacheRedis
 
   def has?(key : String) : Bool
     @mutex.synchronize { @data.has_key?(key) }
+  end
+
+  def command_count(name : String) : Int32
+    @mutex.synchronize { @commands[name.upcase]? || 0 }
+  end
+
+  def reset_commands : Nil
+    @mutex.synchronize { @commands.clear }
   end
 
   def close : Nil
@@ -272,11 +319,37 @@ class FakeCacheRedis
     raw
   end
 
+  private def glob_match?(pattern : String, key : String) : Bool
+    regex = String.build do |io|
+      io << "\\A"
+      chars = pattern.chars
+      i = 0
+      while i < chars.size
+        ch = chars[i]
+        if ch == '\\' && i + 1 < chars.size
+          i += 1
+          io << Regex.escape(chars[i].to_s)
+        elsif ch == '*'
+          io << ".*"
+        elsif ch == '?'
+          io << "."
+        else
+          io << Regex.escape(ch.to_s)
+        end
+        i += 1
+      end
+      io << "\\z"
+    end
+    !!(key =~ Regex.new(regex))
+  end
+
   private def handle(sock : TCPSocket) : Nil
     loop do
       args = read_args(sock)
       break if args.nil? || args.empty?
-      case args[0].upcase
+      command = args[0].upcase
+      @mutex.synchronize { @commands[command] = (@commands[command]? || 0) + 1 }
+      case command
       when "PING"
         emit(sock, "+PONG\r\n")
       when "AUTH", "SELECT"
@@ -284,6 +357,19 @@ class FakeCacheRedis
       when "GET"
         raw = @mutex.synchronize { live_locked(args[1]) }
         emit(sock, raw.nil? ? "$-1\r\n" : bulk(raw))
+      when "MGET"
+        values = @mutex.synchronize { args[1..].map { |k| live_locked(k) } }
+        frame = String.build do |io|
+          io << "*" << values.size << "\r\n"
+          values.each do |value|
+            if value.nil?
+              io << "$-1\r\n"
+            else
+              io << "$" << value.bytesize << "\r\n" << value << "\r\n"
+            end
+          end
+        end
+        emit(sock, frame)
       when "SET"
         exp = nil
         if args.size == 5 && args[3].upcase == "EX"
@@ -306,6 +392,42 @@ class FakeCacheRedis
       when "EXISTS"
         hit = @mutex.synchronize { !live_locked(args[1]).nil? }
         emit(sock, hit ? ":1\r\n" : ":0\r\n")
+      when "SCAN"
+        cursor = args[1]? || "0"
+        pattern = "*"
+        count = 10
+        i = 2
+        while i < args.size
+          case args[i].upcase
+          when "MATCH"
+            pattern = args[i + 1]? || "*"
+            i += 2
+          when "COUNT"
+            count = (args[i + 1]?.try(&.to_i?) || 10).clamp(1, 100_000)
+            i += 2
+          else
+            i += 1
+          end
+        end
+        all = @mutex.synchronize do
+          @data.keys.select { |key| glob_match?(pattern, key) }.sort
+        end
+        remaining = if cursor.starts_with?("after:")
+                      marker = cursor["after:".size..]
+                      start = all.index { |key| key > marker } || all.size
+                      all[start..]? || [] of String
+                    else
+                      all
+                    end
+        page = remaining.first(count)
+        next_cursor = remaining.size > page.size ? "after:#{page.last}" : "0"
+        frame = String.build do |io|
+          io << "*2\r\n"
+          io << "$" << next_cursor.bytesize << "\r\n" << next_cursor << "\r\n"
+          io << "*" << page.size << "\r\n"
+          page.each { |key| io << "$" << key.bytesize << "\r\n" << key << "\r\n" }
+        end
+        emit(sock, frame)
       else
         emit(sock, "-ERR unknown command\r\n")
       end
@@ -450,16 +572,71 @@ describe "Saci::Cache::RedisStore" do
     end
   end
 
-  it "clear deletes only keys written through that instance (fake redis)" do
+  it "clear deletes only keys under its prefix via SCAN (fake redis)" do
     fake = FakeCacheRedis.new
     begin
       store = Saci::Cache::RedisStore.new(fake.url)
       begin
         store.write("mine", "v")
-        fake.inject("saci:cache:foreign", "untouched")
+        fake.inject("saci:cache:foreign", "prefix-owned")
+        fake.inject("other:cache:foreign", "untouched")
         store.clear
         store.read("mine").should be_nil
-        fake.has?("saci:cache:foreign").should be_true
+        fake.has?("saci:cache:foreign").should be_false
+        fake.has?("other:cache:foreign").should be_true
+      ensure
+        store.clear
+      end
+    ensure
+      fake.close
+    end
+  end
+
+  it "read_multi uses one MGET and preserves stored Nils (fake redis)" do
+    fake = FakeCacheRedis.new
+    begin
+      store = Saci::Cache::RedisStore.new(fake.url)
+      begin
+        store.write("a", "1")
+        store.write("b", 2_i64)
+        store.write("n", nil)
+        fake.reset_commands
+        found = store.read_multi(["a", "b", "n", "missing"])
+        found["a"].should eq("1")
+        found["b"].should eq(2_i64)
+        found.has_key?("n").should be_true
+        found["n"].should be_nil
+        found.has_key?("missing").should be_false
+        fake.command_count("MGET").should eq(1)
+        fake.command_count("GET").should eq(0)
+        fake.command_count("EXISTS").should eq(0)
+      ensure
+        store.clear
+      end
+    ensure
+      fake.close
+    end
+  end
+
+  it "fetch_value uses a single GET (no EXISTS) on nil and miss (fake redis)" do
+    fake = FakeCacheRedis.new
+    begin
+      store = Saci::Cache::RedisStore.new(fake.url)
+      begin
+        store.write("n", nil)
+        fake.reset_commands
+        calls = 0
+        store.fetch_value("n") { calls += 1; "x" }.should be_nil
+        calls.should eq(0)
+        fake.command_count("GET").should eq(1)
+        fake.command_count("EXISTS").should eq(0)
+
+        fake.reset_commands
+        store.fetch_value("missing") { calls += 1; "computed" }.should eq("computed")
+        calls.should eq(1)
+        fake.command_count("GET").should eq(1)
+        fake.command_count("SET").should eq(1)
+        fake.command_count("EXISTS").should eq(0)
       ensure
         store.clear
       end
