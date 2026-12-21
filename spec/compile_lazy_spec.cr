@@ -148,4 +148,27 @@ describe "lazy model and column registries" do
     geo_type = Saci::Record.type_for(Saci::Geo::Point)
     geo_type.to_db(Saci::Geo::Point.new(1.0, 2.0), :sqlite).should_not be_nil
   end
+
+  it "initializes lazy module state on first access" do
+    Saci::Auth.reset!
+    Saci::Auth.scopes.should contain(Saci::Auth::DEFAULT_SCOPE)
+
+    Saci::Recurring.reset!
+    Saci::Recurring.time_zone.name.should eq("UTC")
+    Saci::Recurring.store.should eq(:memory)
+    Saci::Recurring::Db.run_retention.should eq(Saci::Recurring::Db::DEFAULT_RUN_RETENTION)
+    Saci::Recurring::Db.lock_timeout.should eq(Saci::Recurring::Db::DEFAULT_LOCK_TIMEOUT)
+
+    Saci::Cache.reset!
+    Saci::Cache.store.should be_a(Saci::Cache::MemoryStore)
+
+    Saci::Throttle.reset!
+    Saci::Throttle.store.should be_a(Saci::Throttle::MemoryStore)
+
+    Saci::Audit.current_user.should be_nil
+    Saci::Audit.clear_context!
+
+    Saci::Cable.writer_pool_size.should eq(32)
+    Saci::Cable.write_timeout.should eq(10.seconds)
+  end
 end

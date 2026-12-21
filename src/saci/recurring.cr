@@ -385,16 +385,44 @@ module Saci
 
     STORES = {:memory, :db}
 
-    @@entries = {} of String => Entry
-    @@inflight = Set(String).new
+    @@entries : Hash(String, Entry)? = nil
+    @@inflight : Set(String)? = nil
     @@mutex = Mutex.new
-    @@running = false
-    @@cache_dedup = false
-    @@dedup_ttl : Time::Span = DEFAULT_DEDUP_TTL
-    @@time_zone : Time::Location = Time::Location::UTC
-    @@store : Symbol = :memory
-    @@memory_runs = [] of Run
-    @@memory_run_limit = DEFAULT_MEMORY_RUNS
+    @@running : Bool? = nil
+    @@cache_dedup : Bool? = nil
+    @@dedup_ttl : Time::Span? = nil
+    @@time_zone : Time::Location? = nil
+    @@store : Symbol? = nil
+    @@memory_runs : Array(Run)? = nil
+    @@memory_run_limit : Int32? = nil
+
+    private def self.entries_map : Hash(String, Entry)
+      @@entries ||= {} of String => Entry
+    end
+
+    private def self.inflight_set : Set(String)
+      @@inflight ||= Set(String).new
+    end
+
+    private def self.memory_runs_list : Array(Run)
+      @@memory_runs ||= [] of Run
+    end
+
+    private def self.dedup_ttl_raw : Time::Span
+      @@dedup_ttl || DEFAULT_DEDUP_TTL
+    end
+
+    private def self.time_zone_raw : Time::Location
+      @@time_zone || Time::Location::UTC
+    end
+
+    private def self.store_raw : Symbol
+      @@store || :memory
+    end
+
+    private def self.memory_run_limit_raw : Int32
+      @@memory_run_limit || DEFAULT_MEMORY_RUNS
+    end
 
     # Fixed-cadence entry. `name` must be unique (else `ArgumentError`).
     def self.every(span : Time::Span, name : String, &block : ->) : Entry
@@ -475,7 +503,7 @@ module Saci
 
     # Default zone for cron entries registered without one.
     def self.time_zone : Time::Location
-      @@mutex.synchronize { @@time_zone }
+      @@mutex.synchronize { time_zone_raw }
     end
 
     def self.time_zone=(zone : String | Time::Location) : Nil
@@ -486,7 +514,7 @@ module Saci
     # Where schedule state and the run log live: `:memory` (default, one
     # process) or `:db` (see `Recurring::Db`).
     def self.store : Symbol
-      @@mutex.synchronize { @@store }
+      @@mutex.synchronize { store_raw }
     end
 
     def self.store=(value : Symbol) : Nil
@@ -495,7 +523,7 @@ module Saci
       end
       @@mutex.synchronize do
         @@store = value
-        @@entries.each_value { |e| e.synced = false }
+        entries_map.each_value { |e| e.synced = false }
       end
     end
 
@@ -519,22 +547,22 @@ module Saci
     end
 
     def self.entries : Array(Entry)
-      @@mutex.synchronize { @@entries.values.dup }
+      @@mutex.synchronize { entries_map.values.dup }
     end
 
     def self.find(name : String) : Entry?
-      @@mutex.synchronize { @@entries[name]? }
+      @@mutex.synchronize { entries_map[name]? }
     end
 
     def self.size : Int32
-      @@mutex.synchronize { @@entries.size }
+      @@mutex.synchronize { entries_map.size }
     end
 
     # Removes `name`. Returns false when missing.
     def self.remove(name : String) : Bool
       @@mutex.synchronize do
-        return false unless @@entries.has_key?(name)
-        @@entries.delete(name)
+        return false unless entries_map.has_key?(name)
+        entries_map.delete(name)
         true
       end
     end
@@ -542,8 +570,8 @@ module Saci
     # Drops all entries and in-flight marks (keeps loop/dedup settings).
     def self.clear : Nil
       @@mutex.synchronize do
-        @@entries.clear
-        @@inflight.clear
+        entries_map.clear
+        inflight_set.clear
       end
     end
 
@@ -552,20 +580,20 @@ module Saci
     def self.reset! : Nil
       @@mutex.synchronize do
         @@running = false
-        @@entries.clear
-        @@inflight.clear
+        entries_map.clear
+        inflight_set.clear
         @@cache_dedup = false
-        @@dedup_ttl = DEFAULT_DEDUP_TTL
-        @@time_zone = Time::Location::UTC
-        @@store = :memory
-        @@memory_runs.clear
-        @@memory_run_limit = DEFAULT_MEMORY_RUNS
+        @@dedup_ttl = nil
+        @@time_zone = nil
+        @@store = nil
+        memory_runs_list.clear
+        @@memory_run_limit = nil
       end
       Db.reset!
     end
 
     def self.cache_dedup : Bool
-      @@mutex.synchronize { @@cache_dedup }
+      @@mutex.synchronize { @@cache_dedup || false }
     end
 
     def self.cache_dedup=(value : Bool) : Nil
@@ -573,7 +601,7 @@ module Saci
     end
 
     def self.dedup_ttl : Time::Span
-      @@mutex.synchronize { @@dedup_ttl }
+      @@mutex.synchronize { dedup_ttl_raw }
     end
 
     def self.dedup_ttl=(ttl : Time::Span) : Nil
@@ -582,7 +610,7 @@ module Saci
 
     # Runs kept by the in-memory store (oldest dropped first).
     def self.memory_run_limit : Int32
-      @@mutex.synchronize { @@memory_run_limit }
+      @@mutex.synchronize { memory_run_limit_raw }
     end
 
     def self.memory_run_limit=(limit : Int32) : Nil
@@ -593,7 +621,7 @@ module Saci
     end
 
     def self.running? : Bool
-      @@mutex.synchronize { @@running }
+      @@mutex.synchronize { @@running || false }
     end
 
     # Fires every entry with `next_due <= now` (default `Time.utc`),
@@ -611,7 +639,7 @@ module Saci
       db_store = store == :db
       if db_store
         Db.prune_if_due(now)
-        @@mutex.synchronize { @@entries.values.reject(&.synced?) }.each do |entry|
+        @@mutex.synchronize { entries_map.values.reject(&.synced?) }.each do |entry|
           begin
             Db.sync(entry, now)
           rescue ex
@@ -619,14 +647,14 @@ module Saci
           end
         end
       end
-      due = @@mutex.synchronize { @@entries.values.select { |e| (!db_store || e.synced?) && e.next_due <= now } }
+      due = @@mutex.synchronize { entries_map.values.select { |e| (!db_store || e.synced?) && e.next_due <= now } }
       fired = 0
       due.each do |entry|
         claimed = @@mutex.synchronize do
-          if @@inflight.includes?(entry.name)
+          if inflight_set.includes?(entry.name)
             false
           else
-            @@inflight << entry.name
+            inflight_set << entry.name
             true
           end
         end
@@ -661,7 +689,7 @@ module Saci
           finish_run(entry, run, error, db_store)
           fired += 1
         ensure
-          @@mutex.synchronize { @@inflight.delete(entry.name) }
+          @@mutex.synchronize { inflight_set.delete(entry.name) }
         end
       end
       fired
@@ -672,7 +700,7 @@ module Saci
     def self.runs(name : String? = nil, limit : Int32 = 50) : Array(Run)
       return Db.runs(name, limit) if store == :db
       @@mutex.synchronize do
-        list = @@memory_runs.reverse
+        list = memory_runs_list.reverse
         list = list.select { |r| r.name == name } if name
         list.first(limit)
       end
@@ -688,7 +716,7 @@ module Saci
     def self.tasks(now : Time = Time.utc) : Array(TaskStatus)
       return Db.tasks(now: now) if store == :db
       entries.sort_by(&.name).map do |e|
-        running = @@mutex.synchronize { @@inflight.includes?(e.name) }
+        running = @@mutex.synchronize { inflight_set.includes?(e.name) }
         TaskStatus.new(e.name, e.schedule.description, e.next_due, e.last_run, e.last_status, e.last_error, e.last_finished, running)
       end
     end
@@ -699,7 +727,7 @@ module Saci
     def self.start(tick : Time::Span = DEFAULT_TICK) : Nil
       raise ArgumentError.new("recurring: tick must be positive") if tick <= Time::Span.zero
       @@mutex.synchronize do
-        return if @@running
+        return if @@running == true
         @@running = true
       end
       spawn do
@@ -732,9 +760,9 @@ module Saci
 
     private def self.register(name : String, schedule : Schedule, &block : ->) : Entry
       @@mutex.synchronize do
-        raise ArgumentError.new("recurring: duplicate entry #{name.inspect}") if @@entries.has_key?(name)
+        raise ArgumentError.new("recurring: duplicate entry #{name.inspect}") if entries_map.has_key?(name)
         entry = Entry.new(name, schedule, block, schedule.first_due(Time.utc))
-        @@entries[name] = entry
+        entries_map[name] = entry
         entry
       end
     end
@@ -749,7 +777,7 @@ module Saci
         end
       else
         @@mutex.synchronize do
-          @@memory_runs << run
+          memory_runs_list << run
           trim_memory_runs
         end
       end
@@ -769,22 +797,23 @@ module Saci
         end
       else
         @@mutex.synchronize do
-          if idx = @@memory_runs.index { |r| r.id == run.id }
-            @@memory_runs[idx] = finished
+          if idx = memory_runs_list.index { |r| r.id == run.id }
+            memory_runs_list[idx] = finished
           end
         end
       end
     end
 
     private def self.trim_memory_runs : Nil
-      excess = @@memory_runs.size - @@memory_run_limit
-      @@memory_runs.shift(excess) if excess > 0
+      runs = memory_runs_list
+      excess = runs.size - memory_run_limit_raw
+      runs.shift(excess) if excess > 0
     end
 
     # Best-effort cross-replica claim via Cache (see module docs).
     private def self.cache_claim(name : String, slot : Time) : Bool
       key = claim_key(name, slot)
-      ttl = @@mutex.synchronize { @@dedup_ttl }
+      ttl = @@mutex.synchronize { dedup_ttl_raw }
       begin
         return false if Cache.exist?(key)
         Cache.write(key, "1", expires_in: ttl)

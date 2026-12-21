@@ -56,21 +56,25 @@ module Saci
 
     alias AdapterHandler = Proc(Base.class, String, Time::Span?, String, Int32, Time?, String?, Nil)
 
-    @@adapter : Symbol = :async
+    @@adapter : Symbol? = nil
     @@adapter_mutex = Mutex.new
-    @@custom_adapters = {} of Symbol => AdapterHandler
+    @@custom_adapters : Hash(Symbol, AdapterHandler)? = nil
+
+    private def self.custom_adapters_map : Hash(Symbol, AdapterHandler)
+      @@custom_adapters ||= {} of Symbol => AdapterHandler
+    end
 
     def self.normalize_adapter(name : Symbol) : Symbol
       name == :immediate ? :inline : name
     end
 
     def self.queue_adapter : Symbol
-      @@adapter_mutex.synchronize { @@adapter }
+      @@adapter_mutex.synchronize { @@adapter || :async }
     end
 
     def self.queue_adapter=(name : Symbol) : Nil
       normalized = normalize_adapter(name)
-      custom = @@adapter_mutex.synchronize { @@custom_adapters.has_key?(normalized) }
+      custom = @@adapter_mutex.synchronize { custom_adapters_map.has_key?(normalized) }
       unless BUILTIN_ADAPTERS.includes?(normalized) || custom
         raise ArgumentError.new(
           "Unknown queue adapter #{name.inspect} (expected :inline, :async, :test, :db, :redis, " \
@@ -97,7 +101,7 @@ module Saci
       if BUILTIN_ADAPTERS.includes?(normalized)
         raise ArgumentError.new("Cannot replace built-in queue adapter #{normalized.inspect}")
       end
-      @@adapter_mutex.synchronize { @@custom_adapters[normalized] = handler }
+      @@adapter_mutex.synchronize { custom_adapters_map[normalized] = handler }
     end
 
     def self.register_adapter(name : Symbol, &handler : AdapterHandler) : Nil
@@ -106,11 +110,11 @@ module Saci
 
     def self.unregister_adapter(name : Symbol) : Bool
       normalized = normalize_adapter(name)
-      @@adapter_mutex.synchronize { !@@custom_adapters.delete(normalized).nil? }
+      @@adapter_mutex.synchronize { !custom_adapters_map.delete(normalized).nil? }
     end
 
     def self.adapters : Array(Symbol)
-      custom = @@adapter_mutex.synchronize { @@custom_adapters.keys }
+      custom = @@adapter_mutex.synchronize { custom_adapters_map.keys }
       (BUILTIN_ADAPTERS + custom).uniq.sort_by(&.to_s)
     end
 
@@ -192,25 +196,30 @@ module Saci
       job: String, payload: String, queue: String, priority: Int32, wait_until: Time?,
       tenant: String?)
 
-    @@enqueued = [] of Enqueued
+    @@enqueued : Array(Enqueued)? = nil
     @@enqueued_mutex = Mutex.new
+
+    private def self.enqueued_list : Array(Enqueued)
+      @@enqueued ||= [] of Enqueued
+    end
 
     def self.enqueued_jobs(queue : String? = nil) : Array(Enqueued)
       @@enqueued_mutex.synchronize do
-        queue ? @@enqueued.select { |entry| entry[:queue] == queue } : @@enqueued.dup
+        list = enqueued_list
+        queue ? list.select { |entry| entry[:queue] == queue } : list.dup
       end
     end
 
     def self.clear_enqueued! : Nil
-      @@enqueued_mutex.synchronize { @@enqueued.clear }
+      @@enqueued_mutex.synchronize { @@enqueued.try(&.clear) }
     end
 
     private def self.record_enqueued(job : String, payload : String, queue : String,
                                      priority : Int32, run_at : Time) : Nil
       body, tenant = Saci::Tenant.unwrap_job_payload(payload)
       @@enqueued_mutex.synchronize do
-        @@enqueued << {job: job, payload: body, queue: queue,
-                       priority: priority, wait_until: run_at, tenant: tenant.try(&.to_s)}
+        enqueued_list << {job: job, payload: body, queue: queue,
+                          priority: priority, wait_until: run_at, tenant: tenant.try(&.to_s)}
       end
     end
 
@@ -323,7 +332,7 @@ module Saci
         id != 0
       else
         return false unless reserve_in_memory_unique(unique_mode, unique_key)
-        handler = @@adapter_mutex.synchronize { @@custom_adapters[adapter]? }
+        handler = @@adapter_mutex.synchronize { @@custom_adapters.try(&.[adapter]?) }
         unless handler
           raise ArgumentError.new("Queue adapter #{adapter.inspect} is not registered")
         end
@@ -340,23 +349,28 @@ module Saci
     # Optional observers used by the testing shelf and instrumentation to
     # record logical executions without reopening this method. Observers run
     # once per `execute`/`perform_now`, not on internal retries.
-    @@perform_observers = [] of Proc(Base.class, String, Int32, Nil)
+    @@perform_observers : Array(Proc(Base.class, String, Int32, Nil))? = nil
+
+    private def self.perform_observers_list : Array(Proc(Base.class, String, Int32, Nil))
+      @@perform_observers ||= [] of Proc(Base.class, String, Int32, Nil)
+    end
 
     def self.add_perform_observer(observer : Proc(Base.class, String, Int32, Nil)) : Nil
-      @@perform_observers << observer unless @@perform_observers.includes?(observer)
+      list = perform_observers_list
+      list << observer unless list.includes?(observer)
     end
 
     def self.perform_observer=(observer : Proc(Base.class, String, Int32, Nil)?) : Nil
-      @@perform_observers.clear
-      @@perform_observers << observer if observer
+      @@perform_observers.try(&.clear)
+      perform_observers_list << observer if observer
     end
 
     def self.perform_observers : Array(Proc(Base.class, String, Int32, Nil))
-      @@perform_observers.dup
+      (@@perform_observers || [] of Proc(Base.class, String, Int32, Nil)).dup
     end
 
     private def self.notify_perform_observers(job_class : Base.class, payload_json : String, attempt : Int32) : Nil
-      @@perform_observers.each { |observer| observer.call(job_class, payload_json, attempt) }
+      @@perform_observers.try(&.each { |observer| observer.call(job_class, payload_json, attempt) })
     end
 
     # Runs one job with its uniqueness guard, retry/discard rules,
@@ -483,27 +497,31 @@ module Saci
     # key. The `:db` adapter honors limits through this same path (it runs
     # claimed rows via `execute`), so a duplicate claimed while its key is
     # held is skipped and its row resolves as usual.
-    @@concurrency_running = {} of String => Int32
+    @@concurrency_running : Hash(String, Int32)? = nil
     @@concurrency_mutex = Mutex.new
+
+    private def self.concurrency_running_map : Hash(String, Int32)
+      @@concurrency_running ||= {} of String => Int32
+    end
 
     # Claims a slot for `key`, holding it until `concurrency_release`.
     # Returns false when `limit` runners already hold it (skip-if-running).
     def self.concurrency_try_acquire(key : String, limit : Int32) : Bool
       @@concurrency_mutex.synchronize do
-        running = @@concurrency_running[key]? || 0
+        running = concurrency_running_map[key]? || 0
         return false if running >= limit
-        @@concurrency_running[key] = running + 1
+        concurrency_running_map[key] = running + 1
         true
       end
     end
 
     def self.concurrency_release(key : String) : Nil
       @@concurrency_mutex.synchronize do
-        if running = @@concurrency_running[key]?
+        if running = @@concurrency_running.try(&.[key]?)
           if running <= 1
-            @@concurrency_running.delete(key)
+            @@concurrency_running.try(&.delete(key))
           else
-            @@concurrency_running[key] = running - 1
+            @@concurrency_running.try(&.[key] = running - 1)
           end
         end
       end
@@ -511,7 +529,7 @@ module Saci
 
     # Drops all held slots (spec isolation; normal runs release via ensure).
     def self.reset_concurrency! : Nil
-      @@concurrency_mutex.synchronize { @@concurrency_running.clear }
+      @@concurrency_mutex.synchronize { @@concurrency_running.try(&.clear) }
     end
 
     # In-memory uniqueness registry for adapters other than `:db`.
@@ -524,8 +542,16 @@ module Saci
     #   a time (the later copy skips).
     module Uniqueness
       @@mutex = Mutex.new
-      @@queued = Set(String).new
-      @@executing = Set(String).new
+      @@queued : Set(String)? = nil
+      @@executing : Set(String)? = nil
+
+      private def self.queued_set : Set(String)
+        @@queued ||= Set(String).new
+      end
+
+      private def self.executing_set : Set(String)
+        @@executing ||= Set(String).new
+      end
 
       def self.reserve(mode : Symbol, key : String) : Bool
         case mode
@@ -533,8 +559,8 @@ module Saci
           true
         else
           @@mutex.synchronize do
-            return false if @@queued.includes?(key)
-            @@queued << key
+            return false if queued_set.includes?(key)
+            queued_set << key
             true
           end
         end
@@ -543,12 +569,12 @@ module Saci
       def self.try_start(mode : Symbol, key : String) : Bool
         case mode
         when :until_executing
-          @@mutex.synchronize { @@queued.delete(key) }
+          @@mutex.synchronize { @@queued.try(&.delete(key)) }
           true
         when :while_executing
           @@mutex.synchronize do
-            return false if @@executing.includes?(key)
-            @@executing << key
+            return false if executing_set.includes?(key)
+            executing_set << key
             true
           end
         else
@@ -559,24 +585,24 @@ module Saci
       def self.finish(mode : Symbol, key : String) : Nil
         case mode
         when :until_executed
-          @@mutex.synchronize { @@queued.delete(key) }
+          @@mutex.synchronize { @@queued.try(&.delete(key)) }
         when :while_executing
-          @@mutex.synchronize { @@executing.delete(key) }
+          @@mutex.synchronize { @@executing.try(&.delete(key)) }
         end
       end
 
       def self.queued?(key : String) : Bool
-        @@mutex.synchronize { @@queued.includes?(key) }
+        @@mutex.synchronize { @@queued.try(&.includes?(key)) || false }
       end
 
       def self.executing?(key : String) : Bool
-        @@mutex.synchronize { @@executing.includes?(key) }
+        @@mutex.synchronize { @@executing.try(&.includes?(key)) || false }
       end
 
       def self.clear! : Nil
         @@mutex.synchronize do
-          @@queued.clear
-          @@executing.clear
+          @@queued.try(&.clear)
+          @@executing.try(&.clear)
         end
       end
     end

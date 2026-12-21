@@ -162,13 +162,13 @@ module Saci
       end
     end
 
-    @@delivery : DeliveryMethod = LogDelivery.new
+    @@delivery : DeliveryMethod? = nil
     @@delivery_mutex = Mutex.new
-    @@deliveries = [] of Message
+    @@deliveries : Array(Message)? = nil
     @@deliveries_mutex = Mutex.new
 
     def self.delivery : DeliveryMethod
-      @@delivery_mutex.synchronize { @@delivery }
+      @@delivery_mutex.synchronize { @@delivery ||= LogDelivery.new }
     end
 
     def self.delivery_method=(method : DeliveryMethod) : Nil
@@ -188,15 +188,15 @@ module Saci
 
     # Messages sent while the `:test` adapter is active.
     def self.deliveries : Array(Message)
-      @@deliveries_mutex.synchronize { @@deliveries.dup }
+      @@deliveries_mutex.synchronize { (@@deliveries || [] of Message).dup }
     end
 
     def self.clear_deliveries! : Nil
-      @@deliveries_mutex.synchronize { @@deliveries.clear }
+      @@deliveries_mutex.synchronize { @@deliveries.try(&.clear) }
     end
 
     def self.record_delivery(message : Message) : Nil
-      @@deliveries_mutex.synchronize { @@deliveries << message }
+      @@deliveries_mutex.synchronize { (@@deliveries ||= [] of Message) << message }
     end
 
     # The last message sent (to `to`, when given, compared after

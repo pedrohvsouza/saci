@@ -592,14 +592,18 @@ module Saci
       end
     end
 
-    @@store : Store = MemoryStore.new
+    @@store : Store? = nil
     @@store_mutex = Mutex.new
+
+    private def self.store_locked : Store
+      @@store ||= MemoryStore.new
+    end
 
     # Storage backend (default: in-process `MemoryStore`). Swap for
     # `RedisStore` to share entries across processes:
     # `Saci::Cache.store = Saci::Cache::RedisStore.new(url)`.
     def self.store : Store
-      @@store_mutex.synchronize { @@store }
+      @@store_mutex.synchronize { store_locked }
     end
 
     def self.store=(store : Store) : Nil
