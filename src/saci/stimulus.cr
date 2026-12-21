@@ -75,6 +75,7 @@ module Saci
 
       @cached_all : CachedRender? = nil
       @cached_groups = {} of Array(Symbol) => CachedRender
+      @render_mutex = Mutex.new
 
       def controller(identifier : String, path : String? = nil, group : Symbol = :default) : ControllerEntry
         normalized = Stimulus.normalize_identifier(identifier)
@@ -111,6 +112,10 @@ module Saci
       end
 
       private def fetch_render(groups : Enumerable(Symbol)?) : CachedRender
+        @render_mutex.synchronize { fetch_render_unlocked(groups) }
+      end
+
+      private def fetch_render_unlocked(groups : Enumerable(Symbol)?) : CachedRender
         if groups.nil?
           if entry = @cached_all
             return entry if entry.controllers == @controllers

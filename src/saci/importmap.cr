@@ -84,6 +84,7 @@ module Saci
 
       @cached_all : CachedRender? = nil
       @cached_groups = {} of Array(Symbol) => CachedRender
+      @render_mutex = Mutex.new
 
       def pin(name : String, to : String? = nil, preload : Bool = false, group : Symbol = :default) : Pin
         @pins.reject! { |existing| existing.name == name }
@@ -194,6 +195,10 @@ module Saci
       end
 
       private def fetch_render(groups : Enumerable(Symbol)?) : CachedRender
+        @render_mutex.synchronize { fetch_render_unlocked(groups) }
+      end
+
+      private def fetch_render_unlocked(groups : Enumerable(Symbol)?) : CachedRender
         revision = Assets.revision
         root = Assets.root
         if groups.nil?
