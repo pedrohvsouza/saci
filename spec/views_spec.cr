@@ -325,3 +325,16 @@ describe "Saci::Views.rss_feed" do
     end
   end
 end
+
+describe "Saci::Views.tag_id" do
+  it "matches the character-class rules for ids" do
+    reference = ->(name : String) do
+      cleaned = name.gsub(/[^-a-zA-Z0-9:.]/, "_").gsub(/_+/, "_").gsub(/\A_+|_+\z/, "")
+      cleaned.empty? ? "field" : cleaned
+    end
+    ["user[name]", "foo-bar", "x--y", "-lead", "a__b", "_x_", "é-ü", "user.name:1",
+     "post[tags][]", "", "___", "a_b", "ok", "a b c", "日本", "a__", "__a"].each do |name|
+      Saci::Views.tag_id(name).should eq(reference.call(name))
+    end
+  end
+end

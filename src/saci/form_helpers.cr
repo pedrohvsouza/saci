@@ -10,42 +10,13 @@ module Saci
 
     # `id` attribute derived from a field name: `"user[name]"` -> `"user_name"`.
     def self.tag_id(name : String) : String
-      clean = true
-      previous_underscore = false
-      first = true
-      name.each_byte do |byte|
-        if byte == '_'.ord
-          if first || previous_underscore
-            clean = false
-            break
-          end
-          previous_underscore = true
-        elsif (byte >= 'a'.ord && byte <= 'z'.ord) ||
-              (byte >= 'A'.ord && byte <= 'Z'.ord) ||
-              (byte >= '0'.ord && byte <= '9'.ord) ||
-              byte == ':'.ord || byte == '.'.ord
-          previous_underscore = false
-        else
-          clean = false
-          break
-        end
-        first = false
-      end
-      clean = false if previous_underscore
-      return name if clean
-
+      return name if tag_id_clean?(name)
       cleaned = String.build(name.bytesize) do |io|
         pending_underscore = false
         wrote = false
         name.each_char do |ch|
-          if ch.ascii_alphanumeric? || ch == ':' || ch == '.' || ch == '_'
-            if ch == '_'
-              pending_underscore = true
-              next
-            end
-            if pending_underscore && wrote
-              io << '_'
-            end
+          if tag_id_char?(ch)
+            io << '_' if pending_underscore && wrote
             pending_underscore = false
             wrote = true
             io << ch
@@ -55,6 +26,26 @@ module Saci
         end
       end
       cleaned.empty? ? "field" : cleaned
+    end
+
+    private def self.tag_id_clean?(name : String) : Bool
+      return false if name.empty?
+      previous_underscore = true
+      name.each_byte do |byte|
+        if byte == '_'.ord
+          return false if previous_underscore
+          previous_underscore = true
+        elsif byte < 0x80 && tag_id_char?(byte.unsafe_chr)
+          previous_underscore = false
+        else
+          return false
+        end
+      end
+      !previous_underscore
+    end
+
+    private def self.tag_id_char?(ch : Char) : Bool
+      ch.ascii_alphanumeric? || ch == '-' || ch == ':' || ch == '.'
     end
 
     # `<form>` for non-model forms. Includes the `_method` override and CSRF
