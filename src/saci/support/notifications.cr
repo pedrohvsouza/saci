@@ -109,8 +109,10 @@ module Saci
     end
 
     private def self.publish_payload(name : String, payload : Payload, duration : Float64) : Nil
+      entries = @@mutex.synchronize { @@entries.empty? ? nil : @@entries.dup }
+      return unless entries
       event = Event.new(name, payload.dup, duration)
-      snapshot.each do |entry|
+      entries.each do |entry|
         entry.callback.call(event) if matches?(entry.subscription.pattern, name)
       end
     end
