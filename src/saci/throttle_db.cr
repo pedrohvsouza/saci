@@ -1,5 +1,6 @@
 require "db"
 require "digest/sha256"
+require "set"
 require "./record"
 
 module Saci
@@ -54,7 +55,9 @@ module Saci
       @last_prune : Time = Time::UNIX_EPOCH
       @prune_mutex = Mutex.new
       @schema_mutex = Mutex.new
-      @schema_ready = [] of DB::Database | DB::Connection
+      @schema_ready = Set(UInt64).new
+      @sql_mutex = Mutex.new
+      @increment_sql_cache = {} of Symbol => String
 
       # Uses the primary database (`Saci::Record.connection`), resolved on
       # every hit, so it follows `connection=`/`connected_to` and never
@@ -166,13 +169,15 @@ module Saci
           end
         rescue
         end
-        @schema_mutex.synchronize { @schema_ready << db unless @schema_ready.any?(&.same?(db)) }
+        @schema_mutex.synchronize { @schema_ready << db.object_id }
       end
 
       def increment(bucket : String, window : Int64, period_secs : Int64, ttl_secs : Int32) : Int32
         db = handle
         ad = @adapter || Record.adapter_of(db)
-        ensure_schema! unless @schema_mutex.synchronize { @schema_ready.any?(&.same?(db)) }
+        unless @schema_mutex.synchronize { @schema_ready.includes?(db.object_id) }
+          ensure_schema!
+        end
         now = Time.utc.to_unix
         key = bucket_key(bucket)
         expires_at = now + ttl_secs
@@ -227,24 +232,15 @@ module Saci
       end
 
       private def upsert_increment(db, ad : Symbol, key : String, expires_at : Int64) : Int64
-        t = q(@table, ad)
-        hits = q("hits", ad)
-        sql = "INSERT INTO #{t} (#{q("bucket", ad)}, #{hits}, #{q("expires_at", ad)}) VALUES (?, 1, ?) " \
-              "ON CONFLICT (#{q("bucket", ad)}) DO UPDATE SET #{hits} = #{t}.#{hits} + 1 " \
-              "RETURNING #{hits}"
         count = 0_i64
-        db.query(Record.apply_placeholders(sql, ad), args: [key, expires_at] of Record::Value) do |rs|
+        db.query(increment_sql_for(ad), args: [key, expires_at] of Record::Value) do |rs|
           rs.each { count = rs.read(Int64) }
         end
         count
       end
 
       private def mysql_increment(db, key : String, expires_at : Int64) : Int64
-        t = q(@table, :mysql)
-        hits = q("hits", :mysql)
-        sql = "INSERT INTO #{t} (#{q("bucket", :mysql)}, #{hits}, #{q("expires_at", :mysql)}) " \
-              "VALUES (?, LAST_INSERT_ID(1), ?) " \
-              "ON DUPLICATE KEY UPDATE #{hits} = LAST_INSERT_ID(#{hits} + 1)"
+        sql = increment_sql_for(:mysql)
         run = ->(conn : DB::Connection) do
           conn.exec(sql, args: [key, expires_at] of Record::Value)
           value = conn.scalar("SELECT LAST_INSERT_ID()")
@@ -254,6 +250,28 @@ module Saci
         when DB::Connection then run.call(db)
         else                     db.using_connection { |conn| run.call(conn) }
         end
+      end
+
+      # Cache the adapter-specific upsert SQL (already placeholder-rewritten
+      # for PostgreSQL) so each increment does not rebuild/quote it.
+      private def increment_sql_for(ad : Symbol) : String
+        cached = @sql_mutex.synchronize { @increment_sql_cache[ad]? }
+        return cached if cached
+        t = q(@table, ad)
+        bucket = q("bucket", ad)
+        hits = q("hits", ad)
+        expires = q("expires_at", ad)
+        sql = if ad == :mysql
+                "INSERT INTO #{t} (#{bucket}, #{hits}, #{expires}) " \
+                "VALUES (?, LAST_INSERT_ID(1), ?) " \
+                "ON DUPLICATE KEY UPDATE #{hits} = LAST_INSERT_ID(#{hits} + 1)"
+              else
+                "INSERT INTO #{t} (#{bucket}, #{hits}, #{expires}) VALUES (?, 1, ?) " \
+                "ON CONFLICT (#{bucket}) DO UPDATE SET #{hits} = #{t}.#{hits} + 1 " \
+                "RETURNING #{hits}"
+              end
+        applied = Record.apply_placeholders(sql, ad)
+        @sql_mutex.synchronize { @increment_sql_cache[ad] ||= applied }
       end
 
       private def prune_if_due(db, ad : Symbol) : Nil

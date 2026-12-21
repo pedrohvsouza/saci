@@ -1616,7 +1616,7 @@ module Saci
         query = request.query.try { |q| "?#{q}" } || ""
         context.response.status_code = 301
         context.response.headers["Location"] = "https://#{host}#{path}#{query}"
-      elsif path_match = (find(request.method, path) || find_path(path))
+      elsif path_match = (find(request.method, path) || (request.method == "POST" ? find_path(path) : nil))
         _, path_params = path_match
         params = Params.build(request, path_params)
         if log && !params.empty?

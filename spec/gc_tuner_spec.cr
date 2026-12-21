@@ -69,4 +69,12 @@ describe "Saci::GCTuner memory limit" do
       Saci::GCTuner.rss.not_nil!.should be > 0
     {% end %}
   end
+
+  it "parses the resident page field from statm bytes" do
+    Saci::GCTuner.parse_statm_pages("12345 6789 0 0 0 0 0\n".to_slice).should eq(6789_u64)
+    Saci::GCTuner.parse_statm_pages("  42\t99 1\n".to_slice).should eq(99_u64)
+    Saci::GCTuner.parse_statm_pages("12345".to_slice).should be_nil
+    Saci::GCTuner.parse_statm_pages("".to_slice).should be_nil
+    Saci::GCTuner.parse_statm_pages("12345 nope".to_slice).should be_nil
+  end
 end

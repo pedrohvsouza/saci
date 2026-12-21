@@ -36,6 +36,54 @@ module Saci
         property credentials : Bool = false
         property max_age : Int32? = nil
 
+        private struct OriginMatcher
+          getter wildcard : Bool
+          getter exact : String
+          getter regex : Regex?
+
+          def initialize(pattern : String)
+            pattern = pattern.strip
+            if pattern.empty?
+              @wildcard = false
+              @exact = ""
+              @regex = nil
+            elsif pattern == "*"
+              @wildcard = true
+              @exact = ""
+              @regex = nil
+            else
+              down = pattern.downcase
+              @wildcard = false
+              @exact = down
+              if down.includes?('*')
+                parts = down.split('*')
+                @regex = Regex.new("\\A" + parts.map { |part| Regex.escape(part) }.join("[^/]+") + "\\z")
+              else
+                @regex = nil
+              end
+            end
+          end
+
+          def matches?(origin_down : String) : Bool
+            return true if @wildcard
+            return true if @exact == origin_down
+            if regex = @regex
+              regex.matches?(origin_down)
+            else
+              false
+            end
+          end
+        end
+
+        @origins_snapshot : Array(String)? = nil
+        @origin_matchers = [] of OriginMatcher
+        @methods_snapshot : Array(String)? = nil
+        @methods_header = ""
+        @headers_snapshot : Array(String)? = nil
+        @headers_header = ""
+        @exposed_snapshot : Array(String)? = nil
+        @exposed_header = ""
+
         def initialize
         end
 
@@ -64,7 +112,37 @@ module Saci
         end
 
         def allowed_origin?(origin : String) : Bool
-          @allowed_origins.any? { |pattern| CORS.origin_matches?(pattern, origin) }
+          origin = origin.strip
+          return false if origin.empty?
+          matchers = origin_matchers
+          origin_down = origin.downcase
+          matchers.any? { |matcher| matcher.matches?(origin_down) }
+        end
+
+        # Pre-joined header values, rebuilt only when the underlying arrays
+        # change (including direct in-place mutations like `<<`).
+        def allowed_methods_header : String
+          unless @methods_snapshot == @allowed_methods
+            @methods_snapshot = @allowed_methods.dup
+            @methods_header = @allowed_methods.join(", ")
+          end
+          @methods_header
+        end
+
+        def allowed_headers_header : String
+          unless @headers_snapshot == @allowed_headers
+            @headers_snapshot = @allowed_headers.dup
+            @headers_header = @allowed_headers.join(", ")
+          end
+          @headers_header
+        end
+
+        def exposed_headers_header : String
+          unless @exposed_snapshot == @exposed_headers
+            @exposed_snapshot = @exposed_headers.dup
+            @exposed_header = @exposed_headers.join(", ")
+          end
+          @exposed_header
         end
 
         def allowed_method?(method : String) : Bool
@@ -85,6 +163,14 @@ module Saci
           else
             origin
           end
+        end
+
+        private def origin_matchers : Array(OriginMatcher)
+          unless @origins_snapshot == @allowed_origins
+            @origins_snapshot = @allowed_origins.dup
+            @origin_matchers = @allowed_origins.map { |pattern| OriginMatcher.new(pattern) }
+          end
+          @origin_matchers
         end
       end
 
@@ -152,11 +238,11 @@ module Saci
           end
 
           apply_origin(response, origin)
-          response.headers["Access-Control-Allow-Methods"] = settings.allowed_methods.join(", ")
+          response.headers["Access-Control-Allow-Methods"] = settings.allowed_methods_header
           if requested_headers
             response.headers["Access-Control-Allow-Headers"] = requested_headers
           elsif !settings.allowed_headers.empty?
-            response.headers["Access-Control-Allow-Headers"] = settings.allowed_headers.join(", ")
+            response.headers["Access-Control-Allow-Headers"] = settings.allowed_headers_header
           end
           if max_age = settings.max_age
             response.headers["Access-Control-Max-Age"] = max_age.to_s
@@ -176,7 +262,7 @@ module Saci
 
         apply_origin(response, origin)
         unless settings.exposed_headers.empty?
-          response.headers["Access-Control-Expose-Headers"] = settings.exposed_headers.join(", ")
+          response.headers["Access-Control-Expose-Headers"] = settings.exposed_headers_header
         end
         Middleware.vary(response, "Origin")
         call_next(context)

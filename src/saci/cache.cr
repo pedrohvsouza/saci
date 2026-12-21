@@ -177,12 +177,18 @@ module Saci
       # Entries expired longer than this are swept on write (bounds
       # memory when keys are written but never re-read).
       SWEEP_AFTER = 1.hour
+      # Amortize the O(N) sweep on writes: at most once per interval or
+      # every N writes, instead of scanning the whole table on every write.
+      SWEEP_INTERVAL     = 60.seconds
+      SWEEP_EVERY_WRITES = 256
 
       def initialize(@max_entries : Int32 = 1000)
         @max_entries = 1 if @max_entries < 1
         @data = {} of String => Entry
         @mutex = Mutex.new
         @refreshing = Set(String).new
+        @writes_since_sweep = 0
+        @last_sweep = Time.utc
       end
 
       def read(key : String) : String?
@@ -213,7 +219,12 @@ module Saci
         now = Time.utc
         exp = expires_in.nil? ? nil : now + expires_in.not_nil!
         @mutex.synchronize do
-          sweep_locked(now)
+          @writes_since_sweep += 1
+          if @writes_since_sweep >= SWEEP_EVERY_WRITES || now - @last_sweep >= SWEEP_INTERVAL
+            sweep_locked(now)
+            @writes_since_sweep = 0
+            @last_sweep = now
+          end
           unless @data.has_key?(full)
             while @data.size >= @max_entries
               @data.delete(@data.first_key)
@@ -251,7 +262,28 @@ module Saci
         @mutex.synchronize do
           @data.clear
           @refreshing.clear
+          @writes_since_sweep = 0
+          @last_sweep = Time.utc
         end
+      end
+
+      def read_multi(keys : Enumerable(String)) : Hash(String, Value)
+        result = {} of String => Value
+        now = Time.utc
+        @mutex.synchronize do
+          keys.each do |key|
+            full = namespaced(key)
+            entry = @data[full]?
+            next if entry.nil?
+            if entry.expired?(now)
+              @data.delete(full)
+              next
+            end
+            touch(full, entry)
+            result[key] = entry.value
+          end
+        end
+        result
       end
 
       def increment(key : String, by : Int = 1) : Int64
@@ -419,14 +451,13 @@ module Saci
     #
     # `increment` is read-modify-write (atomic per instance, not across
     # processes — use Throttle-style Lua counters when linearity
-    # matters). `clear` deletes only keys written through that instance
-    # (never FLUSHDB).
+    # matters). `clear` deletes every key under this store's `@prefix`
+    # using SCAN + batched DEL (never FLUSHDB).
     class RedisStore < Store
       getter prefix : String
 
       @info : Cable::RedisWire::Info
       @conn : Cable::RedisWire::Conn?
-      @keys : Set(String)
 
       def initialize(url : String = ENV.fetch("REDIS_URL", "redis://127.0.0.1:6379"), @prefix : String = "saci:cache:")
         info = begin
@@ -438,8 +469,6 @@ module Saci
         @mutex = Mutex.new
         @incr_mutex = Mutex.new
         @conn = nil
-        @keys_mutex = Mutex.new
-        @keys = Set(String).new
       end
 
       def read(key : String) : String?
@@ -462,14 +491,12 @@ module Saci
         else
           with_conn &.call(["SET", full, payload])
         end
-        @keys_mutex.synchronize { @keys << full }
         true
       end
 
       def delete(key : String) : Bool
         full = "#{@prefix}#{namespaced(key)}"
         result = with_conn &.call(["DEL", full])
-        @keys_mutex.synchronize { @keys.delete(full) }
         result == 1_i64
       end
 
@@ -479,16 +506,42 @@ module Saci
       end
 
       def clear : Nil
-        keys = @keys_mutex.synchronize do
-          copy = @keys.dup
-          @keys.clear
-          copy
-        end
-        return if keys.empty?
+        pattern = "#{glob_escape(@prefix)}*"
+        cursor = "0"
         begin
-          with_conn &.call(["DEL"] + keys.to_a)
+          loop do
+            reply = with_conn &.call(["SCAN", cursor, "MATCH", pattern, "COUNT", "500"])
+            parts = reply.as?(Array(Cable::RedisWire::RedisValue))
+            break unless parts && parts.size == 2
+            cursor = parts[0].as?(String) || "0"
+            batch = parts[1].as?(Array(Cable::RedisWire::RedisValue))
+            keys = batch ? batch.compact_map(&.as?(String)) : [] of String
+            with_conn &.call(["DEL"] + keys) unless keys.empty?
+            break if cursor == "0"
+          end
         rescue
         end
+        nil
+      end
+
+      def read_multi(keys : Enumerable(String)) : Hash(String, Value)
+        requested = keys.to_a
+        result = {} of String => Value
+        return result if requested.empty?
+        command = ["MGET"] of String
+        requested.each { |key| command << "#{@prefix}#{namespaced(key)}" }
+        reply = with_conn &.call(command)
+        values = reply.as?(Array(Cable::RedisWire::RedisValue))
+        return result unless values
+        requested.each_with_index do |key, index|
+          next if index >= values.size
+          raw = values[index]
+          next if raw.nil?
+          if value = raw.as?(String)
+            result[key] = decode(value)
+          end
+        end
+        result
       end
 
       def increment(key : String, by : Int = 1) : Int64
@@ -542,10 +595,11 @@ module Saci
       # expired values, so there is no stale value to serve — a miss
       # recomputes synchronously.
       def fetch_value(key : String, expires_in : Time::Span? = nil, race_condition_ttl : Time::Span? = nil, &block : -> Value) : Value
-        hit = read_value(key)
-        return hit unless hit.nil? && !exist?(key)
-        # `read_value` returns nil both for misses and for stored Nils;
-        # `exist?` disambiguates (a stored Nil is a hit).
+        # A single raw GET disambiguates a miss (nil reply) from a stored
+        # Nil hit (`"N:"`), avoiding a second EXISTS round-trip.
+        if raw = get(namespaced(key))
+          return decode(raw)
+        end
         value = block.call
         write(key, value, expires_in)
         value
@@ -554,6 +608,17 @@ module Saci
       private def get(full : String) : String?
         result = with_conn &.call(["GET", "#{@prefix}#{full}"])
         result.as?(String)
+      end
+
+      private def glob_escape(value : String) : String
+        String.build do |io|
+          value.each_char do |ch|
+            if ch == '*' || ch == '?' || ch == '[' || ch == ']' || ch == '\\'
+              io << '\\'
+            end
+            io << ch
+          end
+        end
       end
 
       private def normalize(value : String | Int | Float | Bool | Time | Nil) : Value

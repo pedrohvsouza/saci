@@ -284,6 +284,56 @@ describe "encrypted sessions" do
       (JSON.parse(evil.get("/profile").body)["user_id"]?.try(&.raw)).should be_nil
     end
   end
+
+  it "reuses encrypted session decryption and accepts rotated secrets" do
+    store = Saci::SessionStore::CookieStore.new
+    payload = store.commit("sid", {"user" => JSON::Any.new(7_i64)})
+    2.times do
+      loaded = store.load(payload).not_nil!
+      loaded.data["user"].as_i.should eq(7)
+    end
+    store.load("tampered--value").should be_nil
+
+    old_secret = "old-session-secret"
+    legacy = Saci::Cookies.encrypt_with_secret(%({"user":9}), old_secret, "session")
+    previous = Saci::Cookies.rotations
+    begin
+      Saci::Cookies.rotations = [old_secret]
+      rotated = store.load(legacy).not_nil!
+      rotated.data["user"].as_i.should eq(9)
+    ensure
+      Saci::Cookies.rotations = previous
+    end
+  end
+end
+
+describe "MemoryStore sessions" do
+  it "bounds entries and evicts the oldest session" do
+    store = Saci::SessionStore::MemoryStore.new(max_entries: 2)
+    a = store.commit("a", {"v" => JSON::Any.new(1_i64)})
+    b = store.commit("b", {"v" => JSON::Any.new(2_i64)})
+    c = store.commit("c", {"v" => JSON::Any.new(3_i64)})
+    store.size.should eq(2)
+    store.load(a).should be_nil
+    store.load(b).not_nil!.data["v"].as_i.should eq(2)
+    store.load(c).not_nil!.data["v"].as_i.should eq(3)
+    expect_raises(ArgumentError, /max_entries/) { Saci::SessionStore::MemoryStore.new(max_entries: 0) }
+  end
+
+  it "prunes expired entries on commit when the cap is hit" do
+    store = Saci::SessionStore::MemoryStore.new(expire_after: 1.millisecond, max_entries: 2)
+    a = store.commit("a", {} of String => JSON::Any)
+    b = store.commit("b", {} of String => JSON::Any)
+    sleep 0.01.seconds
+    store.expire_after = nil
+    c = store.commit("c", {} of String => JSON::Any)
+    d = store.commit("d", {} of String => JSON::Any)
+    store.size.should eq(2)
+    store.load(a).should be_nil
+    store.load(b).should be_nil
+    store.load(c).should_not be_nil
+    store.load(d).should_not be_nil
+  end
 end
 
 describe "Saci::Secrets" do

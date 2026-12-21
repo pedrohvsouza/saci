@@ -28,6 +28,15 @@ class RouterSpecController < Saci::Controller
   end
 end
 
+class Saci::Router
+  class_property find_path_lookups : Int32 = 0
+
+  def find_path(path : String) : {Route, Hash(String, String)}?
+    Saci::Router.find_path_lookups += 1
+    previous_def
+  end
+end
+
 # ---- Route sets mirrored from the existing router specs + the benchmark ----
 
 private def diff_spec_router : Saci::Router
@@ -659,5 +668,32 @@ describe "Router segment trie differential" do
     end
     router.find_path("/same").not_nil![0].http_method.should eq("POST")
     router.find("GET", "/same").not_nil![0].http_method.should eq("GET")
+  end
+
+  it "only scans across methods for POST 404s (method override lookup)" do
+    router = Saci::Router.new
+    router.draw do |r|
+      r.get "/only-get", RouterSpecController, :index
+      r.put "/tunneled", RouterSpecController, :update
+    end
+
+    Saci::TestSession.serve(router) do |app|
+      Saci::Router.find_path_lookups = 0
+      app.get("/missing").status_code.should eq(404)
+      app.head("/missing").status_code.should eq(404)
+      app.delete("/missing").status_code.should eq(404)
+      Saci::Router.find_path_lookups.should eq(0)
+
+      app.post("/missing").status_code.should eq(404)
+      Saci::Router.find_path_lookups.should eq(1)
+
+      tunneled = app.post(
+        "/tunneled",
+        HTTP::Headers{"Content-Type" => "application/x-www-form-urlencoded"},
+        "_method=PUT",
+      )
+      tunneled.status_code.should eq(200)
+      Saci::Router.find_path_lookups.should eq(2)
+    end
   end
 end

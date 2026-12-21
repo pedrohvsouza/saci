@@ -77,7 +77,12 @@ module Saci
       # Days scanned for the next match (~4 years, so Feb 29 resolves).
       SCAN_DAYS = 1462
 
+      @hours_list : Array(Int32)
+      @minutes_list : Array(Int32)
+
       def initialize(@minutes, @hours, @days, @months, @weekdays)
+        @hours_list = @hours.try(&.to_a.sort!) || (0..23).to_a
+        @minutes_list = @minutes.try(&.to_a.sort!) || (0..59).to_a
       end
 
       def self.parse(expr : String) : CronExpr
@@ -110,8 +115,28 @@ module Saci
         after = after.to_utc
         local = after.in(location)
         day0 = Time.utc(local.year, local.month, local.day)
-        hours = @hours.try(&.to_a.sort!) || (0..23).to_a
-        minutes = @minutes.try(&.to_a.sort!) || (0..59).to_a
+        hours = @hours_list
+        minutes = @minutes_list
+        # On day 0, skip wall times earlier than `local - 3.hours`: even
+        # with a DST shift they cannot map to an instant after `after`.
+        cutoff_seconds = local.hour * 3600 + local.minute * 60 + local.second - 3 * 3600
+
+        if location == Time::Location::UTC
+          # UTC has no DST gaps or repeats: wall time is the instant.
+          SCAN_DAYS.times do |offset|
+            day = day0 + offset.days
+            next unless date_matches?(day)
+            hours.each do |hour|
+              minutes.each do |minute|
+                next if offset == 0 && hour * 3600 + minute * 60 < cutoff_seconds
+                wall = Time.utc(day.year, day.month, day.day, hour, minute)
+                return wall if wall > after
+              end
+            end
+          end
+          raise ArgumentError.new("recurring: cron expression has no match within #{SCAN_DAYS} days")
+        end
+
         best = nil.as(Time?)
         SCAN_DAYS.times do |offset|
           day = day0 + offset.days
@@ -121,6 +146,7 @@ module Saci
           next unless date_matches?(day)
           hours.each do |hour|
             minutes.each do |minute|
+              next if offset == 0 && hour * 3600 + minute * 60 < cutoff_seconds
               wall = Time.utc(day.year, day.month, day.day, hour, minute)
               lower = wall_instants(wall, location) do |instant|
                 best = instant if instant > after && ((b = best).nil? || instant < b)
@@ -395,6 +421,7 @@ module Saci
     @@store : Symbol? = nil
     @@memory_runs : Array(Run)? = nil
     @@memory_run_limit : Int32? = nil
+    @@stop_channel : Channel(Nil)? = nil
 
     private def self.entries_map : Hash(String, Entry)
       @@entries ||= {} of String => Entry
@@ -578,8 +605,10 @@ module Saci
     # Spec isolation: stops the loop, clears entries and the in-memory run
     # log, and resets dedup, time zone and store options.
     def self.reset! : Nil
-      @@mutex.synchronize do
+      channel = @@mutex.synchronize do
         @@running = false
+        ch = @@stop_channel
+        @@stop_channel = nil
         entries_map.clear
         inflight_set.clear
         @@cache_dedup = false
@@ -588,7 +617,9 @@ module Saci
         @@store = nil
         memory_runs_list.clear
         @@memory_run_limit = nil
+        ch
       end
+      signal_stop(channel)
       Db.reset!
     end
 
@@ -726,24 +757,53 @@ module Saci
     # (`run_due` rescues per entry; a last-resort rescue guards the tick).
     def self.start(tick : Time::Span = DEFAULT_TICK) : Nil
       raise ArgumentError.new("recurring: tick must be positive") if tick <= Time::Span.zero
+      stop_channel = Channel(Nil).new(1)
       @@mutex.synchronize do
         return if @@running == true
         @@running = true
+        @@stop_channel = stop_channel
       end
       spawn do
-        while running?
+        while scheduler_active?(stop_channel)
           begin
             run_due
           rescue ex
             Job.report_error("recurring:scheduler", ex)
           end
-          sleep tick
+          break unless scheduler_active?(stop_channel)
+          select
+          when stop_channel.receive
+            break
+          when timeout(tick)
+          end
         end
       end
     end
 
     def self.stop : Nil
-      @@mutex.synchronize { @@running = false }
+      channel = @@mutex.synchronize do
+        @@running = false
+        ch = @@stop_channel
+        @@stop_channel = nil
+        ch
+      end
+      signal_stop(channel)
+    end
+
+    private def self.scheduler_active?(channel : Channel(Nil)) : Bool
+      @@mutex.synchronize do
+        return false unless @@running == true
+        current = @@stop_channel
+        !current.nil? && current.object_id == channel.object_id
+      end
+    end
+
+    private def self.signal_stop(channel : Channel(Nil)?) : Nil
+      return unless channel
+      select
+      when channel.send(nil)
+      else
+      end
     end
 
     # Multi-replica lease key for (`name`, due-minute slot). Public so

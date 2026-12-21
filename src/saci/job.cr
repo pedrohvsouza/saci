@@ -233,7 +233,7 @@ module Saci
                      wait_until : Time? = nil,
                      batch_id : String? = nil,
                      unique_mode : Symbol? = nil,
-                     unique_key : String? = nil) : Nil
+                     unique_key : String? = nil) : Bool
       mode = unique_mode || job_class.__saci_unique_mode
       if mode && !UNIQUE_MODES.includes?(mode)
         raise ArgumentError.new("Unknown job uniqueness mode #{mode.inspect} (expected #{UNIQUE_MODES.join(", ")})")
@@ -260,6 +260,9 @@ module Saci
               run_at, wait, batch_id, mode, key)
           })
         })
+      end
+      if !accepted && batch_id
+        Batch.__enqueue_rejected(batch_id)
       end
       accepted
     end

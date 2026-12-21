@@ -211,7 +211,7 @@ module Saci
       # client `message`/`unsubscribe` frames and disconnects act on.
       @channels = {} of String => Channel
       @identifiers_mutex = Mutex.new
-      @identifiers = Hash(String, IdentifierValue).new
+      @identifiers : Hash(String, IdentifierValue)? = nil
 
       # Frames waiting for the writer (nil is the close sentinel). A Deque
       # grows on demand, unlike a buffered Channel that preallocates every
@@ -245,13 +245,31 @@ module Saci
       # Cookie jar over the upgrade request (signed/encrypted readers work as
       # in controllers). Nil when the connection has no HTTP context.
       def cookies : Saci::CookieJar?
-        ctx = @context
         req = @request
-        return nil if ctx.nil? || req.nil?
-        @cookies ||= Saci::CookieJar.new(req, ctx.response)
+        return nil if req.nil?
+        if jar = @cookies
+          return jar
+        end
+        if ctx = @context
+          @cookies = Saci::CookieJar.new(req, ctx.response)
+        else
+          # Compaction released the upgrade response; reads only need the
+          # request, so back the jar with a lightweight detached response.
+          @cookies = Saci::CookieJar.new(req, HTTP::Server::Response.new(IO::Memory.new))
+        end
       end
 
       @cookies : Saci::CookieJar? = nil
+
+      # :nodoc:
+      # Releases handshake-only state after `Cable.identify` has finished:
+      # the upgrade context and its response are no longer pinned by an idle
+      # socket. `request`/`headers` stay available, and cookie/session reads
+      # keep working lazily against a lightweight detached response.
+      def compact_handshake_state! : Nil
+        @context = nil
+        @cookies = nil
+      end
 
       # The Saci session carried by the upgrade request's cookie (read-only
       # in practice: nothing writes Set-Cookie on a websocket).
@@ -392,16 +410,26 @@ module Saci
       # User` macro casts at the channel edge.
 
       def set_identifier(name : String | Symbol, value : IdentifierValue) : Nil
-        @identifiers_mutex.synchronize { @identifiers[name.to_s] = value }
+        key = name.to_s
+        @identifiers_mutex.synchronize do
+          (@identifiers ||= Hash(String, IdentifierValue).new)[key] = value
+        end
       end
 
       def identifier_value(name : String | Symbol) : IdentifierValue
-        @identifiers_mutex.synchronize { @identifiers[name.to_s]? }
+        key = name.to_s
+        @identifiers_mutex.synchronize { @identifiers.try(&.[key]?) }
       end
 
       # Snapshot (safe to iterate outside the lock).
       def identifiers : Hash(String, IdentifierValue)
-        @identifiers_mutex.synchronize { @identifiers.dup }
+        @identifiers_mutex.synchronize do
+          if ids = @identifiers
+            ids.dup
+          else
+            Hash(String, IdentifierValue).new
+          end
+        end
       end
 
       def current_user : IdentifierValue
@@ -426,6 +454,12 @@ module Saci
 
       def find_subscription(identifier : String) : Subscription?
         @track_mutex.synchronize { @subscriptions.find { |s| s.identifier == identifier } }
+      end
+
+      # :nodoc:
+      # Subscriptions currently tracked for `channel` on this connection.
+      def subscriptions_for(channel : Channel) : Array(Subscription)
+        @track_mutex.synchronize { @subscriptions.select { |s| s.channel.same?(channel) } }
       end
 
       def drain_subscriptions : Array(Subscription)
@@ -477,30 +511,33 @@ module Saci
       # written straight to the socket, one syscall per chunk of frames. A
       # close sentinel or a socket error (including a write timeout from a
       # peer that stopped reading) ends the connection.
-      def drain(scratch : IO::Memory = IO::Memory.new) : Nil
+      def drain(scratch : IO::Memory = IO::Memory.new, frames : Array(String) = [] of String) : Nil
         finished = false
         io = @socket.@ws.@io
         loop do
           scratch.clear
-          count = 0
+          frames.clear
           sentinel = false
           idle = false
+          queued_bytes = 0
           @queue_mutex.synchronize do
-            until @queue.empty? || scratch.bytesize >= WRITE_CHUNK
+            until @queue.empty? || queued_bytes >= WRITE_CHUNK
               text = @queue.shift
               if text.nil?
                 sentinel = true
                 break
               end
-              Cable.write_text_frame(scratch, text)
-              count += 1
+              frames << text
+              queued_bytes += text.bytesize + 10
             end
-            if count == 0 && !sentinel
+            if frames.empty? && !sentinel
               @writer_active.set(false)
               idle = true
             end
           end
           break if idle
+          count = frames.size
+          frames.each { |text| Cable.write_text_frame(scratch, text) }
           if count > 0
             begin
               io.write(scratch.to_slice)
@@ -521,6 +558,7 @@ module Saci
           break if finished
         end
       ensure
+        frames.clear
         if finished
           begin
             @socket.close
@@ -610,14 +648,20 @@ module Saci
         Info.new(host, port, uri.user, uri.password, db)
       end
 
+      # Writes one command in RESP2 framing directly into `io` (no
+      # intermediate command String).
+      def self.write_command(io : IO, args : Array(String)) : Nil
+        io << "*" << args.size << "\r\n"
+        args.each do |a|
+          io << "$" << a.bytesize << "\r\n"
+          io << a << "\r\n"
+        end
+      end
+
       # Encodes a command in RESP2 framing (unit-specced without a server).
       def self.encode(args : Array(String)) : String
         String.build do |io|
-          io << "*" << args.size << "\r\n"
-          args.each do |a|
-            io << "$" << a.bytesize << "\r\n"
-            io << a << "\r\n"
-          end
+          write_command(io, args)
         end
       end
 
@@ -638,9 +682,17 @@ module Saci
         when '$'
           len = line[1..].to_i? || raise RedisDown.new("redis: bad bulk length #{line.inspect}")
           return nil if len < 0
-          buf = Bytes.new(len + 2)
-          io.read_fully(buf)
-          String.new(buf[0, len])
+          crlf = uninitialized StaticArray(UInt8, 2)
+          if len == 0
+            io.read_fully(crlf.to_slice)
+            return ""
+          end
+          str = String.new(len) do |buffer|
+            io.read_fully(buffer.to_slice(len))
+            {len, 0}
+          end
+          io.read_fully(crlf.to_slice)
+          str
         when '*'
           n = line[1..].to_i? || raise RedisDown.new("redis: bad array length #{line.inspect}")
           return nil if n < 0
@@ -664,6 +716,7 @@ module Saci
           @mutex = Mutex.new
           @sock = uninitialized TCPSocket
           @subscriber = subscriber
+          @write_buf = IO::Memory.new
           connect!
         end
 
@@ -683,8 +736,9 @@ module Saci
         def call_pipeline(commands : Array(Array(String))) : Array(RedisValue)
           @mutex.synchronize do
             begin
-              buf = String.build { |io| commands.each { |c| io << RedisWire.encode(c) } }
-              @sock.write(buf.to_slice)
+              @write_buf.clear
+              commands.each { |c| RedisWire.write_command(@write_buf, c) }
+              @sock.write(@write_buf.to_slice)
             rescue ex : IO::Error
               raise RedisDown.new("redis: write failed (#{ex.message})")
             end
@@ -758,7 +812,9 @@ module Saci
         end
 
         private def write_cmd(args : Array(String)) : Nil
-          @sock.write(RedisWire.encode(args).to_slice)
+          @write_buf.clear
+          RedisWire.write_command(@write_buf, args)
+          @sock.write(@write_buf.to_slice)
         rescue ex : IO::Error
           raise RedisDown.new("redis: write failed (#{ex.message})")
         end
@@ -767,7 +823,9 @@ module Saci
       # Sends a command and discards the reply unless it is an error
       # (errors raise `RedisDown` via `read_reply`).
       protected def self.read_reply_expect_ok(sock : TCPSocket, args : Array(String)) : Nil
-        sock.write(encode(args).to_slice)
+        io = IO::Memory.new
+        write_command(io, args)
+        sock.write(io.to_slice)
         read_reply(sock)
         nil
       end
@@ -784,7 +842,7 @@ module Saci
       getter message_buffer_size : Int32
 
       def initialize(max_connections : Int32 = 0, message_buffer_size : Int32 = Connection::DEFAULT_MESSAGE_BUFFER_SIZE)
-        @streams = Hash(String, Array(Subscription)).new { |h, k| h[k] = [] of Subscription }
+        @streams = Hash(String, Array(Subscription)).new
         @stream_snapshots = {} of String => Array(Subscription)
         @mutex = Mutex.new
         @max_connections = max_connections
@@ -1016,27 +1074,39 @@ module Saci
       def add_stream(connection : Connection, stream : String, identifier : String, channel : Channel) : Nil
         sub = Subscription.new(stream, identifier, channel)
         first = @mutex.synchronize do
-          subs = @streams[stream]
-          subs << sub
-          @stream_snapshots.delete(stream)
-          subs.size == 1
+          subs = @streams[stream]?
+          if subs
+            subs << sub
+            @stream_snapshots.delete(stream)
+            false
+          else
+            @streams[stream] = [sub]
+            @stream_snapshots.delete(stream)
+            true
+          end
         end
         connection.track(sub)
         stream_started(stream) if first
       end
 
       def remove_stream(stream : String, channel : Channel) : Nil
-        sub = nil
+        sub = nil.as(Subscription?)
         last = false
         @mutex.synchronize do
-          if found = @streams[stream]?.try { |subs| subs.find { |s| s.channel.same?(channel) } }
-            @streams[stream].delete(found)
-            @stream_snapshots.delete(stream)
-            sub = found
-            last = @streams[stream].empty?
+          if subs = @streams[stream]?
+            if idx = subs.index { |s| s.channel.same?(channel) }
+              sub = subs.delete_at(idx)
+              @stream_snapshots.delete(stream)
+              if subs.empty?
+                @streams.delete(stream)
+                last = true
+              end
+            end
           end
         end
-        channel.connection.untrack(sub) if sub
+        if found = sub
+          channel.connection.untrack(found)
+        end
         stream_stopped(stream) if last
       end
 
@@ -1055,24 +1125,26 @@ module Saci
       end
 
       def remove_channel(channel : Channel) : Nil
-        leftovers = [] of Subscription
+        # Only visit the streams this channel actually subscribed to instead
+        # of scanning every stream ever created.
+        tracked = channel.connection.subscriptions_for(channel)
+        return if tracked.empty?
         emptied = [] of String
         @mutex.synchronize do
-          @streams.each do |name, subs|
-            before = subs.size
-            subs.reject! do |s|
-              if s.channel.same?(channel)
-                leftovers << s
-                true
-              else
-                false
+          tracked.each do |sub|
+            if subs = @streams[sub.stream]?
+              before = subs.size
+              subs.reject! { |s| s.channel.same?(channel) }
+              next if subs.size == before
+              @stream_snapshots.delete(sub.stream)
+              if subs.empty?
+                @streams.delete(sub.stream)
+                emptied << sub.stream
               end
             end
-            @stream_snapshots.delete(name) if subs.size != before
-            emptied << name if before > 0 && subs.empty?
           end
         end
-        leftovers.each { |s| channel.connection.untrack(s) }
+        tracked.each { |s| channel.connection.untrack(s) }
         emptied.each { |name| stream_stopped(name) }
       end
 
@@ -1141,7 +1213,12 @@ module Saci
             had = subs.size
             subs.delete(sub)
             @stream_snapshots.delete(sub.stream)
-            had > 0 && subs.empty?
+            if subs.empty?
+              @streams.delete(sub.stream)
+              had > 0
+            else
+              false
+            end
           else
             false
           end
@@ -1346,11 +1423,22 @@ module Saci
         end
       end
 
-      # Stops the background subscriber. Servers are otherwise
-      # fire-and-forget (specs should close what they create).
+      # Stops the background subscriber and publisher, closing both Redis
+      # connections. Servers are otherwise fire-and-forget (specs should
+      # close what they create).
       def close : Nil
-        @closed.set(true)
+        return if @closed.swap(true)
         disconnect!
+        @publish_queue.close
+        conn = @pub_mutex.synchronize do
+          c = @pub_conn
+          @pub_conn = nil
+          c
+        end
+        begin
+          conn.try(&.close)
+        rescue
+        end
       end
 
       # Byte-identical to
@@ -1376,8 +1464,13 @@ module Saci
       # accept it (so callers keep the old synchronous semantics), sharing
       # the round trip with every publish queued meanwhile.
       private def publish_envelope(channel : String, envelope : String) : Nil
+        raise RedisDown.new("redis: server closed") if @closed.get
         done = ::Channel(Exception?).new(1)
-        @publish_queue.send({channel, envelope, done})
+        begin
+          @publish_queue.send({channel, envelope, done})
+        rescue ::Channel::ClosedError
+          raise RedisDown.new("redis: server closed")
+        end
         if failure = done.receive
           raise failure
         end
@@ -1385,23 +1478,44 @@ module Saci
 
       private def publisher_loop : Nil
         loop do
-          first = @publish_queue.receive
+          first = @publish_queue.receive?
+          break if first.nil?
+          if @publish_queue.closed?
+            first[2].send(RedisDown.new("redis: server closed"))
+            break
+          end
           batch = [first]
+          stopped = false
           while batch.size < PUBLISH_BATCH
-            select
-            when item = @publish_queue.receive
-              batch << item
-            else
+            begin
+              select
+              when item = @publish_queue.receive
+                batch << item
+              else
+                break
+              end
+            rescue ::Channel::ClosedError
+              stopped = true
               break
             end
           end
           failure = nil.as(Exception?)
-          begin
-            publish_batch(batch)
-          rescue ex
-            failure = ex
+          if stopped
+            failure = RedisDown.new("redis: server closed")
+          else
+            begin
+              publish_batch(batch)
+            rescue ex
+              failure = ex
+            end
           end
           batch.each { |item| item[2].send(failure) }
+          break if stopped
+        end
+      ensure
+        # Unblock any publisher whose item raced with close.
+        while item = @publish_queue.receive?
+          item[2].send(RedisDown.new("redis: server closed"))
         end
       end
 
@@ -1887,6 +2001,10 @@ module Saci
         return
       end
 
+      # Identification is the last thing that needs the upgrade context and
+      # response; release them so an idle socket does not pin the HTTP
+      # request/response state for its whole lifetime.
+      connection.compact_handshake_state!
       connection.send_json({type: "welcome"})
       socket.on_message do |raw|
         begin
@@ -1970,10 +2088,11 @@ module Saci
         # Frames are encoded here before the write: one buffer per worker
         # instead of a write buffer per socket.
         scratch = IO::Memory.new(Connection::WRITE_CHUNK + 1024)
+        frames = [] of String
         loop do
           if connection = @mutex.synchronize { @queue.shift? }
             begin
-              connection.drain(scratch)
+              connection.drain(scratch, frames)
               # One huge frame must not pin a huge buffer for good.
               scratch = IO::Memory.new(Connection::WRITE_CHUNK + 1024) if scratch.@capacity > 4 * Connection::WRITE_CHUNK
             rescue ex

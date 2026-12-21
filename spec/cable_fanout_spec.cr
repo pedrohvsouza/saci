@@ -253,3 +253,59 @@ describe "Cable subscriber snapshots" do
     server.@stream_snapshots.size.should eq(0)
   end
 end
+
+describe "Saci::Cable stream registry cleanup" do
+  it "deletes empty stream keys after stop_stream and unsubscribe" do
+    server = Saci::Cable::Server.new
+    connection = cable_fanout_connection(server)
+    ident = Saci::Cable.identifier_for("CableFanoutChannel")
+    channel = cable_fanout_subscribe(server, connection, ident)
+
+    server.deliver_local("fanout:room", {"n" => 1})
+    server.@streams.has_key?("fanout:room").should be_true
+    server.@stream_snapshots.has_key?("fanout:room").should be_true
+
+    channel.stop_stream("fanout:room")
+    server.@streams.has_key?("fanout:room").should be_false
+    server.@stream_snapshots.has_key?("fanout:room").should be_false
+    server.unsubscribe(connection, ident)
+
+    cable_fanout_subscribe(server, connection, ident)
+    server.deliver_local("fanout:room", {"n" => 2})
+    server.@streams.has_key?("fanout:room").should be_true
+    server.@stream_snapshots.has_key?("fanout:room").should be_true
+    server.unsubscribe(connection, ident)
+    server.@streams.has_key?("fanout:room").should be_false
+    server.@stream_snapshots.has_key?("fanout:room").should be_false
+  end
+
+  it "only removes the channel's own streams and cleans up on disconnect" do
+    server = Saci::Cable::Server.new
+    ident = Saci::Cable.identifier_for("CableFanoutChannel")
+
+    keep_connection = cable_fanout_connection(server)
+    keep_channel = cable_fanout_subscribe(server, keep_connection, ident)
+
+    connection = cable_fanout_connection(server)
+    channel = cable_fanout_subscribe(server, connection, ident)
+    channel.stop_all_streams
+    server.@streams.has_key?("fanout:room").should be_true
+    server.subscriber_count("fanout:room").should eq(1)
+
+    server.unsubscribe_connection(keep_connection)
+    server.@streams.empty?.should be_true
+    server.@stream_snapshots.empty?.should be_true
+    keep_channel.should_not be_nil
+
+    # Many ephemeral streams all disappear with the connection.
+    50.times do |i|
+      ephemeral = cable_fanout_connection(server)
+      ephemeral_ident = Saci::Cable.identifier_for("CableFanoutChannel")
+      cable_fanout_subscribe(server, ephemeral, ephemeral_ident)
+      server.@streams.has_key?("fanout:room").should be_true
+      server.unsubscribe_connection(ephemeral)
+      server.@streams.has_key?("fanout:room").should be_false
+    end
+    server.@streams.size.should eq(0)
+  end
+end

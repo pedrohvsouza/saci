@@ -31,11 +31,15 @@ module Saci
 
     def initialize(name : String)
       @name = name
-      @location = begin
-        Time::Location.load(name)
-      rescue ex : Time::Location::InvalidLocationNameError
-        raise UnknownTimeZone.new("Unknown time zone #{name.inspect}: #{ex.message}")
-      end
+      @location = if name == "UTC"
+                    Time::Location::UTC
+                  else
+                    begin
+                      Time::Location.load(name)
+                    rescue ex : Time::Location::InvalidLocationNameError
+                      raise UnknownTimeZone.new("Unknown time zone #{name.inspect}: #{ex.message}")
+                    end
+                  end
     end
 
     def initialize(@location : Time::Location)
@@ -63,14 +67,25 @@ module Saci
     end
 
     # Process default: explicit override, then `SACI_TIME_ZONE`, then UTC.
+    # The env-derived zone is cached by name so `Time.current` does not hit
+    # the zoneinfo database on every call; changing `SACI_TIME_ZONE` (or
+    # `reset_default!`) re-resolves it.
     def self.default : TimeZone
       @@default_mutex.synchronize do
         if zone = @@default_override
-          zone
-        else
-          name = ENV["SACI_TIME_ZONE"]?.presence || "UTC"
-          find?(name) || new("UTC")
+          return zone
         end
+        name = ENV["SACI_TIME_ZONE"]?.presence || "UTC"
+        if cached = @@default_env_cache
+          return cached[1] if cached[0] == name
+        end
+        zone = if name == "UTC"
+                 new(Time::Location::UTC)
+               else
+                 find?(name) || new(Time::Location::UTC)
+               end
+        @@default_env_cache = {name, zone}
+        zone
       end
     end
 
@@ -80,7 +95,10 @@ module Saci
     end
 
     def self.reset_default! : Nil
-      @@default_mutex.synchronize { @@default_override = nil }
+      @@default_mutex.synchronize do
+        @@default_override = nil
+        @@default_env_cache = nil
+      end
     end
 
     # Fiber-local override (falls back to `default`).
@@ -196,6 +214,7 @@ module Saci
     end
 
     @@default_override : TimeZone? = nil
+    @@default_env_cache : {String, TimeZone}? = nil
     @@default_mutex = Mutex.new
     @@names : Array(String)? = nil
     @@names_mutex = Mutex.new

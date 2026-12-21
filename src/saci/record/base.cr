@@ -1073,11 +1073,24 @@ module Saci
       # column are parsed (an invalid one matches nothing), and values for
       # a registered custom type go through its converter.
       def self.__saci_coerce_column(name : String, value, keep_invalid : Bool = false)
-        case type_name = __saci_column_type(name)
+        __saci_coerce_typed(__saci_column_type(name), value, keep_invalid)
+      end
+
+      # Type-driven half of `__saci_coerce_column` (used directly by bulk
+      # writes, which resolve a column => type map once). Built-in column
+      # types return immediately without touching the custom type registry.
+      def self.__saci_coerce_typed(type_name : String?, value, keep_invalid : Bool = false)
+        case type_name
         when Nil then value
         when "UUID"
           value.is_a?(String) ? (Record.to_uuid(value) || (keep_invalid ? value : nil)) : value
+        when "String", "Text", "Int16", "Int32", "Int64", "Float32", "Float64",
+             "Bool", "Time", "Date", "Bytes", "Decimal", "BigDecimal", "JSON",
+             "Array(String)", "Array(Int32)", "Array(Int64)", "Array(Float64)",
+             "Hash(String, String)"
+          value
         else
+          return value unless Record.types_registered?
           if custom = Record.registered_type?(type_name)
             value.nil? ? nil : custom.cast_value(Record.to_value(value))
           else
@@ -1086,11 +1099,48 @@ module Saci
         end
       end
 
+      # Columns whose stored ciphertext was decrypted with a previous key (or
+      # stored as plain text in `support_unencrypted_data` mode). A save
+      # re-encrypts them with the current keys even if their plaintext did not
+      # change; otherwise untouched encrypted columns are skipped like any
+      # other clean column. Storage lives only on models that declare
+      # `encrypts`, avoiding an extra pointer slot on every other record.
+      def __saci_reencrypt_columns : Array(String)?
+        nil
+      end
+
+      def __saci_reencrypt_columns=(value : Array(String)?) : Array(String)?
+        value
+      end
+
       # Decrypts encrypted columns of a freshly loaded row in place.
       def __saci_decrypt_loaded! : Nil
         return unless self.class.__saci_encrypts?
-        self.class.__saci_encrypted_columns.each do |(col, _, _)|
-          __saci_set_attr(col, Saci::Record::Encryption.decode(__saci_get_attr(col)))
+        reencrypt : Array(String)? = nil
+        self.class.__saci_encrypted_columns.each do |(col, deterministic, _)|
+          raw = __saci_get_attr(col)
+          if raw.is_a?(String) && __saci_ciphertext_needs_rotation?(raw, deterministic)
+            (reencrypt ||= [] of String) << col
+          end
+          __saci_set_attr(col, Saci::Record::Encryption.decode(raw))
+        end
+        self.__saci_reencrypt_columns = reencrypt
+      end
+
+      private def __saci_ciphertext_needs_rotation?(raw : String, deterministic : Bool) : Bool
+        previous_keys = Saci::Record::Encryption.previous_keys
+        support_plain = Saci::Record::Encryption.support_unencrypted_data?
+        return false if previous_keys.empty? && !support_plain
+        unless raw.count('-') >= 4 && raw.split("--").size == 3
+          return support_plain
+        end
+        return false if previous_keys.empty?
+        key = deterministic ? Saci::Record::Encryption.deterministic_aes_key : Saci::Record::Encryption.primary_aes_key
+        begin
+          Saci::MessageEncryptor.decrypt_and_verify(key, raw)
+          false
+        rescue Saci::MessageEncryptor::Error
+          true
         end
       end
 
@@ -1406,6 +1456,7 @@ module Saci
         # Commit dirty state before after_* callbacks so they can read
         # `previous_changes` / `saved_changes` (ActiveModel semantics).
         __saci_dirty_commit!(pre_values, pre_changes, was_new)
+        self.__saci_reencrypt_columns = nil if self.class.__saci_encrypts?
       end
 
       def update(attrs : NamedTuple) : Bool
@@ -1684,6 +1735,7 @@ module Saci
         end
         @new_record = false
         @destroyed = false
+        self.__saci_reencrypt_columns = fresh.__saci_reencrypt_columns if self.class.__saci_encrypts?
         __saci_dirty_reset!
         @__saci_assoc_cache.try(&.clear)
         self
@@ -1844,7 +1896,16 @@ module Saci
         if lock_col && lock_val.nil?
           raise StaleObjectError.new("#{self.class} has a nil #{lock_col}; cannot update with optimistic locking")
         end
-        columns = self.class.__saci_column_names
+        # Partial UPDATE: only dirty columns are sent to the database, plus
+        # encrypted columns still sealed with a rotated previous key.
+        changed = dirty_changes
+        reencrypt = __saci_reencrypt_columns
+        update_cols = [] of String
+        self.class.__saci_column_names.each do |(n, _)|
+          next if n == pk || n == lock_col
+          update_cols << n if (changed && changed.has_key?(n)) || (reencrypt && reencrypt.includes?(n))
+        end
+        return if update_cols.empty? && lock_col.nil?
         key = String.build do |io|
           io << 'U' << Record.adapter_cache_code(ad) << pk.bytesize << ':' << pk
           if lc = lock_col
@@ -1852,17 +1913,16 @@ module Saci
           else
             io << 'N'
           end
+          io << update_cols.size << ';'
+          update_cols.each { |n| io << n.bytesize << ':' << n << ';' }
         end
         sql = cached_write_sql(key) do
           cap = 7 + Record.quoted_identifier_size(self.class.table_name, ad) + 5 + 7 + Record.quoted_identifier_size(pk, ad) + 4
-          first_col = true
-          columns.each do |(n, _)|
-            next if n == pk || n == lock_col
-            cap += (first_col ? 0 : 2) + Record.quoted_identifier_size(n, ad) + 4
-            first_col = false
+          update_cols.each_with_index do |n, i|
+            cap += (i > 0 ? 2 : 0) + Record.quoted_identifier_size(n, ad) + 4
           end
           if lc = lock_col
-            cap += (first_col ? 0 : 2) + Record.quoted_identifier_size(lc, ad) + 4
+            cap += (update_cols.empty? ? 0 : 2) + Record.quoted_identifier_size(lc, ad) + 4
             cap += 5 + Record.quoted_identifier_size(lc, ad) + 4
           end
           String.build(cap) do |io|
@@ -1870,8 +1930,7 @@ module Saci
             Record.quote_into(io, self.class.table_name, ad)
             io << " SET "
             first = true
-            columns.each do |(n, _)|
-              next if n == pk || n == lock_col
+            update_cols.each do |n|
               io << ", " unless first
               first = false
               Record.quote_into(io, n, ad)
@@ -1892,9 +1951,8 @@ module Saci
             end
           end
         end
-        values = Array(Value).new(columns.size + 2)
-        columns.each do |(n, _)|
-          next if n == pk || n == lock_col
+        values = Array(Value).new(update_cols.size + 2)
+        update_cols.each do |n|
           values << Record.to_db(self.class.__saci_encode_column(n, __saci_get_attr(n)), ad)
         end
         if lock_col
@@ -3115,6 +3173,16 @@ module Saci
       # `Saci::Record::Encryption`. `update_all`, `insert_all` and raw SQL
       # bypass encryption.
       macro encrypts(*names, deterministic = false, downcase = false)
+        @__saci_reencrypt_columns : Array(String)?
+
+        def __saci_reencrypt_columns : Array(String)?
+          @__saci_reencrypt_columns
+        end
+
+        def __saci_reencrypt_columns=(value : Array(String)?) : Array(String)?
+          @__saci_reencrypt_columns = value
+        end
+
         def self.__saci_encrypts? : Bool
           true
         end

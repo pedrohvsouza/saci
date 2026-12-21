@@ -215,6 +215,32 @@ describe "partials with locals and collections" do
   end
 end
 
+describe "Saci::Views::OutputBuffer" do
+  it "lazily stacks captures and keeps root writes separate" do
+    buffer = Saci::Views::OutputBuffer.new
+    buffer << "root"
+    captured = buffer.capture do
+      buffer << "outer"
+      inner = buffer.capture { buffer << "inner" }
+      inner.should eq("inner")
+      buffer << "-tail"
+    end
+    captured.should eq("outer-tail")
+    buffer.contents.should eq("root")
+    buffer << "-end"
+    buffer.contents.should eq("root-end")
+    Saci::Views::OutputBuffer.new(512).contents.should eq("")
+  end
+
+  it "renders every collection item into one buffer without leaking state" do
+    Saci::TestSession.serve(spec_parts_router) do |app|
+      resp = app.get("/nested-collection")
+      resp.body.scan(/<div class="comment-box">/).size.should eq(2)
+      resp.body.scan(/BOX-END/).size.should eq(2)
+    end
+  end
+end
+
 describe "model form builder" do
   it "binds values, scopes names and escapes" do
     Saci::TestSession.serve(spec_parts_router) do |app|

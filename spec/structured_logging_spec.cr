@@ -43,6 +43,21 @@ describe Saci::TextLogFormatter do
     query.should contain("\e[1m\e[34m/* app */ SELECT 1\e[0m")
   end
 
+  it "skips whitespace and comments with a byte scan and omits colors when off" do
+    formatter = Saci::TextLogFormatter.new(true)
+    {
+      "  \n/* a */ /* b */\tupdate t set x = 1" => "\e[1m\e[33m",
+      "delete from t"                           => "\e[1m\e[31m",
+      "BEGIN"                                   => "\e[1m\e[36m",
+      "/* unclosed SELECT 1"                    => "\e[1m\e[35m",
+    }.each do |sql, code|
+      line = formatted(formatter, log_entry(Saci::SQL_LOG_SOURCE, sql))
+      line.should contain("#{code}#{sql}\e[0m")
+    end
+    plain = formatted(Saci::TextLogFormatter.new, log_entry(Saci::SQL_LOG_SOURCE, "/* x */ select 1"))
+    plain.should_not contain("\e[")
+  end
+
   it "appends the exception" do
     line = formatted(Saci::TextLogFormatter.new, log_entry("saci", "boom", severity: Log::Severity::Error, exception: ArgumentError.new("bad")))
     line.should start_with("2026/11/14 03:15:02.494236 ERROR saci: boom\n")

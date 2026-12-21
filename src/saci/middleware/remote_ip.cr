@@ -29,6 +29,9 @@ module Saci
         "fc00::/7",
       ]
 
+      @trusted_snapshot : Array(String)? = nil
+      @proxy_matcher : Net::ProxyMatcher? = nil
+
       def initialize(@config : Configuration)
         @trusted_proxies = nil
       end
@@ -56,33 +59,52 @@ module Saci
                   else                        peer.to_s
                   end
         return call_next(context) unless peer_ip
-        return call_next(context) unless Net.trusted_proxy?(peer_ip, trusted_proxies)
+        peer_bytes = Net.ip_bytes(peer_ip)
+        return call_next(context) unless peer_bytes
+        matcher = proxy_matcher
+        return call_next(context) unless matcher.matches?(peer_bytes)
 
         forwarded = context.request.headers["X-Forwarded-For"]?
         return call_next(context) unless forwarded && !forwarded.strip.empty?
 
         hops = forwarded.split(',').map(&.strip).reject(&.empty?)
+        return call_next(context) if hops.empty?
         client : String? = nil
+        leftmost : String? = nil
 
         hops.reverse_each do |hop|
-          ip = Net.normalize_forwarded_ip(hop)
+          parsed = Net.parse_forwarded_ip(hop)
           # One malformed hop makes the whole chain untrustworthy. Falling
           # back to the socket address is safer than guessing.
-          return call_next(context) unless ip
-          if Net.trusted_proxy?(ip, trusted_proxies)
+          return call_next(context) unless parsed
+          normalized, bytes = parsed
+          leftmost = normalized
+          if matcher.matches?(bytes)
             next
           else
-            client = ip
+            client = normalized
             break
           end
         end
 
         # Every hop was a trusted proxy: the left-most value is the client.
-        client ||= Net.normalize_forwarded_ip(hops.first)
+        client ||= leftmost
         if client
           context.remote_address = Socket::IPAddress.new(client, 0)
         end
         call_next(context)
+      end
+
+      private def proxy_matcher : Net::ProxyMatcher
+        entries = trusted_proxies
+        if (matcher = @proxy_matcher) && @trusted_snapshot == entries
+          return matcher
+        end
+        snapshot = entries.dup
+        matcher = Net::ProxyMatcher.new(snapshot)
+        @trusted_snapshot = snapshot
+        @proxy_matcher = matcher
+        matcher
       end
     end
   end

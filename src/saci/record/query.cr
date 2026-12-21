@@ -1367,9 +1367,19 @@ module Saci
 
       def last(n : Int32) : Array(T)
         return [] of T if @none_flag
-        return to_a.last(n) if @records || @limit || @offset || !@order.empty?
+        if r = @records
+          return r.last(n)
+        end
+        return to_a.last(n) if @limit || @offset
         __saci_notify_lazy_load
-        order(@klass.__saci_primary_key, :desc).limit(n).to_a.reverse
+        return [] of T if n <= 0
+        if @order.empty?
+          order(@klass.__saci_primary_key, :desc).limit(n).to_a.reverse
+        else
+          c = count
+          return [] of T if c == 0
+          offset(Math.max(0_i64, c - n).to_i32).limit(n).to_a
+        end
       end
 
       def last(n : Int) : Array(T)
@@ -1423,8 +1433,20 @@ module Saci
       # `nth_from_end(0)` is `last`.
       def nth_from_end(index : Int32) : T?
         return nil if index < 0 || @none_flag
-        recs = to_a
-        recs.size > index ? recs[recs.size - 1 - index] : nil
+        if r = @records
+          return r.size > index ? r[r.size - 1 - index] : nil
+        end
+        if @limit || @offset
+          recs = to_a
+          return recs.size > index ? recs[recs.size - 1 - index] : nil
+        end
+        __saci_notify_lazy_load
+        if @order.empty?
+          order(@klass.__saci_primary_key, :desc).offset(index).limit(1).first?
+        else
+          c = count
+          c > index ? offset(c - 1 - index).limit(1).first? : nil
+        end
       end
 
       # `ids` — primary keys without instantiating records.
@@ -1506,7 +1528,7 @@ module Saci
           return r.size > 1
         end
         __saci_notify_lazy_count
-        __saci_to_a(2).size > 1
+        __saci_fetch_truthy(2) > 1
       end
 
       def none? : Bool
@@ -1520,7 +1542,7 @@ module Saci
         if r = @records
           return r.size == 1
         end
-        __saci_to_a(2).size == 1
+        __saci_fetch_truthy(2) == 1
       end
 
       # `pick(:title)` → first row's value; `pick(:id, :title)` → array of
@@ -1658,7 +1680,7 @@ module Saci
           return !r.empty?
         end
         return false if @none_flag
-        __saci_to_a(1).any?
+        __saci_fetch_truthy(1, distinct_projection: false) > 0
       end
 
       # Scalar aggregates (WHERE + JOINs apply; `ORDER`/`LIMIT` do not).
@@ -2541,6 +2563,71 @@ module Saci
             end
           end
         end
+      end
+
+      # Lightweight existence/cardinality probe: selects a constant instead of
+      # hydrating models (or preloading includes/eager associations).
+      private def truthy_sql(ad : Adapter, limit_override : Int32, distinct_projection : Bool = true) : String
+        String.build do |io|
+          ann = annotation_sql
+          io << ann unless ann.empty?
+          io << "SELECT "
+          if @distinct_flag && distinct_projection
+            io << "DISTINCT "
+            if sc = @select_cols
+              write_joined(io, sc, ", ")
+            else
+              first = true
+              @klass.__saci_column_names.each do |(n, _)|
+                io << ", " unless first
+                first = false
+                Record.quote_into(io, @klass.table_name, ad)
+                io << '.'
+                Record.quote_into(io, n, ad)
+              end
+            end
+          else
+            io << '1'
+          end
+          io << " FROM "
+          if from = @from_clause
+            io << from
+          else
+            Record.quote_into(io, @klass.table_name, ad)
+          end
+          write_joins_sql(io, ad)
+          write_where_sql(io, ad)
+          unless @group_cols.empty?
+            io << " GROUP BY "
+            write_joined(io, @group_cols, ", ")
+          end
+          unless @having.empty?
+            io << " HAVING "
+            write_joined(io, @having, " AND ")
+          end
+          unless @order.empty?
+            io << " ORDER BY "
+            write_joined(io, @order, ", ")
+          end
+          write_limit_sql(io, ad, limit_override)
+          if clause = @lock_clause
+            if emitted = Record.locking_clause(ad, clause)
+              io << ' ' << emitted
+            end
+          end
+        end
+      end
+
+      private def __saci_fetch_truthy(limit_override : Int32, distinct_projection : Bool = true) : Int32
+        sql = truthy_sql(adapter, limit_override, distinct_projection)
+        count = 0
+        Record.query_compat(@klass.connection, sql, query_args) do |rs|
+          while rs.move_next
+            count += 1
+            break if count >= limit_override
+          end
+        end
+        count
       end
 
       private def count_sql(ad : Adapter) : String
