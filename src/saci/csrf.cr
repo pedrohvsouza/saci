@@ -75,7 +75,11 @@ module Saci
     end
 
     def self.safe_method?(method : String) : Bool
-      SAFE_METHODS.includes?(method.upcase)
+      case method
+      when "GET", "HEAD", "OPTIONS", "TRACE" then true
+      when "POST", "PUT", "PATCH", "DELETE"  then false
+      else                                        SAFE_METHODS.any? { |safe| method.compare(safe, case_insensitive: true) == 0 }
+      end
     end
 
     def self.generate_token : String
