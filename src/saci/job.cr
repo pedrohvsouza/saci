@@ -234,17 +234,24 @@ module Saci
       priority_value = priority || job_class.priority
       run_at = wait_until || (wait ? Time.utc + wait : Time.utc)
       payload = JSON.parse(payload_json)
-      instance = job_class.new
-      instance.__saci_set_payload(payload)
 
       accepted = false
       wire_json = Saci::Tenant.wrap_job_payload(payload_json)
-      middleware.run(instance, -> {
-        accepted = instance.__saci_run_enqueue(-> {
-          dispatch_enqueue(job_class, wire_json, queue_name, priority_value,
-            run_at, wait, batch_id, mode, key)
+      chain = middleware
+      if !job_class.__saci_has_enqueue_callbacks? && chain.empty?
+        preparsed = wire_json.same?(payload_json) ? payload : nil
+        accepted = dispatch_enqueue(job_class, wire_json, queue_name, priority_value,
+          run_at, wait, batch_id, mode, key, preparsed)
+      else
+        instance = job_class.new
+        instance.__saci_set_payload(payload)
+        chain.run(instance, -> {
+          accepted = instance.__saci_run_enqueue(-> {
+            dispatch_enqueue(job_class, wire_json, queue_name, priority_value,
+              run_at, wait, batch_id, mode, key)
+          })
         })
-      })
+      end
       accepted
     end
 
@@ -261,13 +268,18 @@ module Saci
     private def self.dispatch_enqueue(job_class : Base.class, payload_json : String,
                                       queue_name : String, priority : Int32, run_at : Time,
                                       wait : Time::Span?, batch_id : String?,
-                                      unique_mode : Symbol?, unique_key : String?) : Bool
+                                      unique_mode : Symbol?, unique_key : String?,
+                                      preparsed : JSON::Any? = nil) : Bool
       adapter = queue_adapter
       case adapter
       when :inline
         return false unless reserve_in_memory_unique(unique_mode, unique_key)
         begin
-          Saci::Job.execute(job_class, payload_json)
+          if pre = preparsed
+            execute_with_parsed(job_class, payload_json, pre.not_nil!)
+          else
+            Saci::Job.execute(job_class, payload_json)
+          end
           Batch.__job_finished(batch_id, false) if batch_id
         rescue ex
           Batch.__job_finished(batch_id, true) if batch_id
@@ -277,10 +289,15 @@ module Saci
       when :async
         return false unless reserve_in_memory_unique(unique_mode, unique_key)
         delay = run_at - Time.utc
+        pre = preparsed
         spawn do
           begin
             sleep delay if delay > Time::Span.zero
-            Saci::Job.execute(job_class, payload_json)
+            if p = pre
+              execute_with_parsed(job_class, payload_json, p.not_nil!)
+            else
+              Saci::Job.execute(job_class, payload_json)
+            end
             Batch.__job_finished(batch_id, false) if batch_id
           rescue
             Batch.__job_finished(batch_id, true) if batch_id
@@ -360,52 +377,82 @@ module Saci
       end
     end
 
+    private def self.execute_with_parsed(job_class : Base.class, payload_json : String,
+                                         payload : JSON::Any, attempt : Int32 = 1,
+                                         checkpoint : Array(String)? = nil,
+                                         checkpoint_sink : Proc(Array(String), Nil)? = nil,
+                                         enforce_in_memory_unique : Bool = true) : Nil
+      Saci::UnitOfWork.run(:job, job_class.name) do
+        Saci::Tenant.around_job(payload_json) do |body|
+          execute_in_tenant(job_class, body, attempt, checkpoint, checkpoint_sink,
+            enforce_in_memory_unique, payload)
+        end
+      end
+    end
+
     private def self.execute_in_tenant(job_class : Base.class, payload_json : String, attempt : Int32,
                                        checkpoint : Array(String)?,
                                        checkpoint_sink : Proc(Array(String), Nil)?,
-                                       enforce_in_memory_unique : Bool) : Nil
+                                       enforce_in_memory_unique : Bool,
+                                       preparsed : JSON::Any? = nil) : Nil
       notify_perform_observers(job_class, payload_json, attempt)
       if enforce_in_memory_unique && (mode = job_class.__saci_unique_mode)
         key = job_class.__saci_unique_key(payload_json)
         return unless Uniqueness.try_start(mode, key)
         begin
-          execute_with_limit(job_class, payload_json, attempt, checkpoint, checkpoint_sink)
+          execute_with_limit(job_class, payload_json, attempt, checkpoint, checkpoint_sink, preparsed)
         ensure
           Uniqueness.finish(mode, key)
         end
       else
-        execute_with_limit(job_class, payload_json, attempt, checkpoint, checkpoint_sink)
+        execute_with_limit(job_class, payload_json, attempt, checkpoint, checkpoint_sink, preparsed)
       end
     end
 
     private def self.execute_with_limit(job_class : Base.class, payload_json : String,
                                         attempt : Int32, checkpoint : Array(String)?,
-                                        checkpoint_sink : Proc(Array(String), Nil)?) : Nil
+                                        checkpoint_sink : Proc(Array(String), Nil)?,
+                                        preparsed : JSON::Any? = nil) : Nil
       if limit = job_class.__saci_concurrency_limit
         key = job_class.__saci_concurrency_key
         return unless concurrency_try_acquire(key, limit)
         begin
-          execute_guarded(job_class, payload_json, attempt, checkpoint, checkpoint_sink)
+          execute_guarded(job_class, payload_json, attempt, checkpoint, checkpoint_sink, preparsed)
         ensure
           concurrency_release(key)
         end
       else
-        execute_guarded(job_class, payload_json, attempt, checkpoint, checkpoint_sink)
+        execute_guarded(job_class, payload_json, attempt, checkpoint, checkpoint_sink, preparsed)
       end
     end
 
     private def self.execute_guarded(job_class : Base.class, payload_json : String,
                                      attempt : Int32, checkpoint : Array(String)?,
-                                     checkpoint_sink : Proc(Array(String), Nil)?) : Nil
-      payload = JSON.parse(payload_json)
+                                     checkpoint_sink : Proc(Array(String), Nil)?,
+                                     preparsed : JSON::Any? = nil) : Nil
+      payload = preparsed || JSON.parse(payload_json)
       instance = job_class.new
       instance.__saci_set_payload(payload)
       instance.__saci_set_checkpoint(checkpoint)
       instance.__saci_set_checkpoint_sink(checkpoint_sink)
       begin
-        middleware.run(instance, -> {
-          instance.__saci_run_perform(-> { instance.perform(payload) })
-        })
+        has_callbacks = job_class.__saci_has_perform_callbacks?
+        chain = middleware
+        if chain.empty?
+          if has_callbacks
+            instance.__saci_run_perform(-> { instance.perform(payload) })
+          else
+            instance.perform(payload)
+          end
+        else
+          chain.run(instance, -> {
+            if has_callbacks
+              instance.__saci_run_perform(-> { instance.perform(payload) })
+            else
+              instance.perform(payload)
+            end
+          })
+        end
       rescue ex
         case job_class.__saci_handle_error(ex, attempt)
         when :retry
@@ -624,6 +671,14 @@ module Saci
         false
       end
 
+      def self.__saci_has_enqueue_callbacks? : Bool
+        false
+      end
+
+      def self.__saci_has_perform_callbacks? : Bool
+        false
+      end
+
       # Enqueue: around -> before -> adapter -> after -> around return.
       # Perform: around -> before -> perform -> after -> around return.
       # `before_enqueue` may raise `Saci::Job::Abort` to cancel silently.
@@ -669,6 +724,10 @@ module Saci
       # run in reverse declaration order (Rails semantics). Around callbacks
       # nest first-declared outermost.
       macro before_enqueue(method)
+        def self.__saci_has_enqueue_callbacks? : Bool
+          true
+        end
+
         def __saci_run_before_enqueue : Nil
           previous_def
           {{method.id}}
@@ -676,6 +735,10 @@ module Saci
       end
 
       macro after_enqueue(method)
+        def self.__saci_has_enqueue_callbacks? : Bool
+          true
+        end
+
         def __saci_run_after_enqueue : Nil
           {{method.id}}
           previous_def
@@ -683,6 +746,10 @@ module Saci
       end
 
       macro before_perform(method)
+        def self.__saci_has_perform_callbacks? : Bool
+          true
+        end
+
         def __saci_run_before_perform : Nil
           previous_def
           {{method.id}}
@@ -690,6 +757,10 @@ module Saci
       end
 
       macro after_perform(method)
+        def self.__saci_has_perform_callbacks? : Bool
+          true
+        end
+
         def __saci_run_after_perform : Nil
           {{method.id}}
           previous_def
@@ -697,12 +768,20 @@ module Saci
       end
 
       macro around_enqueue(method)
+        def self.__saci_has_enqueue_callbacks? : Bool
+          true
+        end
+
         def __saci_run_around_enqueue(next_cb : Proc(Nil)) : Nil
           previous_def(-> { {{method.id}} { next_cb.call } })
         end
       end
 
       macro around_perform(method)
+        def self.__saci_has_perform_callbacks? : Bool
+          true
+        end
+
         def __saci_run_around_perform(next_cb : Proc(Nil)) : Nil
           previous_def(-> { {{method.id}} { next_cb.call } })
         end
