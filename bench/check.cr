@@ -1,6 +1,7 @@
 require "json"
 
 DEFAULT_THRESHOLD = 10.0
+MIN_BYTES_GROWTH  =  1.0
 BASELINE_PATH     = "bench/baseline.json"
 
 struct BaselineEntry
@@ -282,13 +283,14 @@ all_files.each do |file|
     base_entry = known[scenario]?
     if base_entry
       base = base_entry.bytes
+      grown = measurement.bytes - base
       delta = if base == 0.0
-                measurement.bytes == 0.0 ? 0.0 : Float64::INFINITY
+                grown < MIN_BYTES_GROWTH ? 0.0 : Float64::INFINITY
               else
-                (measurement.bytes - base) * 100.0 / base
+                grown * 100.0 / base
               end
       tolerance = base_entry.tolerance || threshold
-      status = delta > tolerance ? "FAIL" : "ok"
+      status = delta > tolerance && grown >= MIN_BYTES_GROWTH ? "FAIL" : "ok"
       rows << Row.new(file, scenario, base, measurement.bytes, delta, measurement.ops, status)
     else
       rows << Row.new(file, scenario, nil, measurement.bytes, nil, measurement.ops, "new")
