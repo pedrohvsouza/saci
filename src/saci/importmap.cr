@@ -37,9 +37,11 @@ module Saci
       "public",
     ]
 
+    EMPTY_GROUPS = [] of Symbol
+
     # One import-map entry. `to` may be a project-relative source path, an
     # `/assets/...` URL, or an absolute/CDN URL.
-    class Pin
+    struct Pin
       getter name : String
       getter to : String?
       getter preload : Bool
@@ -47,6 +49,10 @@ module Saci
 
       def initialize(@name : String, @to : String? = nil, @preload : Bool = false, @group : Symbol = :default)
         raise ArgumentError.new("importmap pin name cannot be empty") if @name.empty?
+      end
+
+      def ==(other : Pin) : Bool
+        @name == other.name && @to == other.to && @preload == other.preload && @group == other.group
       end
 
       # The source string used when resolving this pin.
@@ -63,6 +69,21 @@ module Saci
     # same name twice replaces the earlier entry (last one wins).
     class Manifest
       getter pins : Array(Pin) = [] of Pin
+
+      private struct CachedRender
+        getter pins : Array(Pin)
+        getter assets_revision : UInt64
+        getter assets_root : String
+        getter json : String
+        getter escaped_json : String
+        getter preload_urls : Array(String)
+
+        def initialize(@pins, @assets_revision, @assets_root, @json, @escaped_json, @preload_urls)
+        end
+      end
+
+      @cached_all : CachedRender? = nil
+      @cached_groups = {} of Array(Symbol) => CachedRender
 
       def pin(name : String, to : String? = nil, preload : Bool = false, group : Symbol = :default) : Pin
         @pins.reject! { |existing| existing.name == name }
@@ -146,7 +167,7 @@ module Saci
         @pins.empty?
       end
 
-      def pins_for(groups : Enumerable(Symbol) = [] of Symbol) : Array(Pin)
+      def pins_for(groups : Enumerable(Symbol) = EMPTY_GROUPS) : Array(Pin)
         @pins.select { |entry| entry.group == :default || groups.includes?(entry.group) }
       end
 
@@ -163,18 +184,56 @@ module Saci
       end
 
       def to_json(*, groups : Enumerable(Symbol)? = nil) : String
+        fetch_render(groups).json
+      end
+
+      # :nodoc:
+      def render_data(*, groups : Enumerable(Symbol)) : {String, Array(String)}
+        entry = fetch_render(groups)
+        {entry.escaped_json, entry.preload_urls}
+      end
+
+      private def fetch_render(groups : Enumerable(Symbol)?) : CachedRender
+        revision = Assets.revision
+        root = Assets.root
+        if groups.nil?
+          if entry = @cached_all
+            return entry if entry.assets_revision == revision && entry.assets_root == root && entry.pins == @pins
+          end
+          entry = build_render(nil, revision, root)
+          @cached_all = entry
+          entry
+        else
+          key = groups.is_a?(Array(Symbol)) ? groups : groups.to_a
+          if entry = @cached_groups[key]?
+            return entry if entry.assets_revision == revision && entry.assets_root == root && entry.pins == @pins
+          end
+          entry = build_render(groups, revision, root)
+          @cached_groups[key.dup] = entry
+          entry
+        end
+      end
+
+      private def build_render(groups : Enumerable(Symbol)?, revision : UInt64, root : String) : CachedRender
         entries = groups ? pins_for(groups) : @pins
-        JSON.build do |json|
+        resolved = entries.map { |entry| {entry.name, Importmap.resolve(entry), entry.preload} }
+        json = JSON.build do |json|
           json.object do
             json.field "imports" do
               json.object do
-                entries.each do |entry|
-                  json.field entry.name, Importmap.resolve(entry)
+                resolved.each do |item|
+                  json.field item[0], item[1]
                 end
               end
             end
           end
         end
+        escaped = Importmap.escape_json_for_script(json)
+        preload_urls = [] of String
+        resolved.each do |item|
+          preload_urls << item[1] if item[2]
+        end
+        CachedRender.new(@pins.dup, revision, root, json, escaped, preload_urls)
       end
     end
 
@@ -250,16 +309,19 @@ module Saci
     # `'unsafe-inline'` needs `script-src 'self' 'nonce'` and `nonce:` (the
     # controller helper passes the request's nonce when the policy uses
     # one); the preload links carry it too, as in Rails.
-    def self.importmap_tags(manifest : Manifest = default, preload : Bool = true, *, groups : Enumerable(Symbol) = [] of Symbol, nonce : String? = nil) : String
+    def self.importmap_tags(manifest : Manifest = default, preload : Bool = true, *, groups : Enumerable(Symbol) = EMPTY_GROUPS, nonce : String? = nil) : String
+      data = manifest.render_data(groups: groups)
       String.build do |io|
         io << %(<script type="importmap")
         Saci.nonce_attribute(io, nonce)
         io << '>'
-        io << escape_json_for_script(manifest.to_json(groups: groups))
+        io << data[0]
         io << %(</script>)
         if preload
-          manifest.preloads(groups: groups).each do |entry|
-            io << %(\n<link rel="modulepreload" href=") << HTML.escape(resolve(entry)) << '"'
+          data[1].each do |url|
+            io << %(\n<link rel="modulepreload" href=")
+            HTML.escape(url, io)
+            io << '"'
             Saci.nonce_attribute(io, nonce)
             io << '>'
           end
@@ -269,6 +331,7 @@ module Saci
 
     # Prevents a JSON string from terminating the surrounding `<script>`.
     def self.escape_json_for_script(json : String) : String
+      return json unless json.includes?("</") || json.includes?("<!--") || json.includes?("\u2028") || json.includes?("\u2029")
       json.gsub("</", "<\\/")
         .gsub("<!--", "<\\u0021--")
         .gsub("\u2028", "\\u2028")

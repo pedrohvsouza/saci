@@ -42,6 +42,8 @@ module Saci
     @@manifest_path : String? = nil
     @@manifest : Hash(String, String)? = nil
     @@manifest_mtime : Time? = nil
+    @@manifest_absent : Bool = false
+    @@manifest_revision : UInt64 = 0_u64
     @@mutex = Mutex.new
 
     # Project root used for manifest discovery. Defaults to the compile-time
@@ -101,17 +103,37 @@ module Saci
     # manifest is configured/found. Automatically refreshes on mtime change.
     def self.manifest : Hash(String, String)
       path = manifest_path
-      return {} of String => String unless path && File.file?(path)
+      unless path && File.file?(path)
+        @@mutex.synchronize do
+          unless @@manifest_absent
+            @@manifest_absent = true
+            @@manifest_revision &+= 1
+          end
+        end
+        return {} of String => String
+      end
       mtime = File.info(path).modification_time
       @@mutex.synchronize do
+        if @@manifest_absent
+          @@manifest_absent = false
+          @@manifest_revision &+= 1
+        end
         if cached = @@manifest
           return cached if @@manifest_mtime == mtime
         end
         loaded = parse_manifest(path)
         @@manifest = loaded
         @@manifest_mtime = mtime
+        @@manifest_revision &+= 1
         loaded
       end
+    end
+
+    # Changes whenever the effective manifest or root changes, so render
+    # caches keyed on resolved asset URLs can validate cheaply.
+    def self.revision : UInt64
+      manifest
+      @@mutex.synchronize { @@manifest_revision }
     end
 
     # Resolves a logical asset (`"app.css"`, `"images/logo.png"`) to its
@@ -190,6 +212,8 @@ module Saci
         @@manifest = manifest
         @@manifest_path = path
         @@manifest_mtime = File.info(path).modification_time
+        @@manifest_absent = false
+        @@manifest_revision &+= 1
       end
       manifest
     end

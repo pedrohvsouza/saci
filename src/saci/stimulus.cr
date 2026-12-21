@@ -41,26 +41,40 @@ module Saci
   module Stimulus
     JS = {{ read_file("#{__DIR__}/assets/stimulus.js") }}
 
+    EMPTY_GROUPS = [] of Symbol
+
     # One identifier -> ES module specifier entry from the manifest.
-    class ControllerEntry
+    struct ControllerEntry
       getter identifier : String
       getter path : String?
       getter group : Symbol
+      getter module_path : String
 
       def initialize(identifier : String, @path : String? = nil, @group : Symbol = :default)
         @identifier = Stimulus.normalize_identifier(identifier)
         raise ArgumentError.new("stimulus controller identifier cannot be empty") if @identifier.empty?
+        @module_path = @path || "controllers/#{@identifier.gsub("--", "/").gsub('-', '_')}_controller"
       end
 
-      # Import-map specifier used by the loader when no explicit class was
-      # registered. Defaults to `controllers/<identifier>_controller`.
-      def module_path : String
-        @path || "controllers/#{@identifier.gsub("--", "/").gsub('-', '_')}_controller"
+      def ==(other : ControllerEntry) : Bool
+        @identifier == other.identifier && @path == other.path && @group == other.group && @module_path == other.module_path
       end
     end
 
     class Manifest
       getter controllers : Array(ControllerEntry) = [] of ControllerEntry
+
+      private struct CachedRender
+        getter controllers : Array(ControllerEntry)
+        getter modules_json : String
+        getter names : String
+
+        def initialize(@controllers, @modules_json, @names)
+        end
+      end
+
+      @cached_all : CachedRender? = nil
+      @cached_groups = {} of Array(Symbol) => CachedRender
 
       def controller(identifier : String, path : String? = nil, group : Symbol = :default) : ControllerEntry
         normalized = Stimulus.normalize_identifier(identifier)
@@ -75,7 +89,7 @@ module Saci
         @controllers
       end
 
-      def controllers_for(groups : Enumerable(Symbol) = [] of Symbol) : Array(ControllerEntry)
+      def controllers_for(groups : Enumerable(Symbol) = EMPTY_GROUPS) : Array(ControllerEntry)
         @controllers.select { |entry| entry.group == :default || groups.includes?(entry.group) }
       end
 
@@ -88,6 +102,48 @@ module Saci
         result = {} of String => String
         entries.each { |entry| result[entry.identifier] = entry.module_path }
         result
+      end
+
+      # :nodoc:
+      def render_data(*, groups : Enumerable(Symbol)) : {String, String}
+        entry = fetch_render(groups)
+        {entry.modules_json, entry.names}
+      end
+
+      private def fetch_render(groups : Enumerable(Symbol)?) : CachedRender
+        if groups.nil?
+          if entry = @cached_all
+            return entry if entry.controllers == @controllers
+          end
+          entry = build_render(nil)
+          @cached_all = entry
+          entry
+        else
+          key = groups.is_a?(Array(Symbol)) ? groups : groups.to_a
+          if entry = @cached_groups[key]?
+            return entry if entry.controllers == @controllers
+          end
+          entry = build_render(groups)
+          @cached_groups[key.dup] = entry
+          entry
+        end
+      end
+
+      private def build_render(groups : Enumerable(Symbol)?) : CachedRender
+        entries = groups ? controllers_for(groups) : @controllers
+        json = JSON.build do |json|
+          json.object do
+            entries.each { |entry| json.field entry.identifier, entry.module_path }
+          end
+        end
+        escaped = Stimulus.escape_json_for_script(json)
+        names = String.build do |io|
+          entries.each_with_index do |entry, index|
+            io << ' ' if index > 0
+            io << entry.identifier
+          end
+        end
+        CachedRender.new(@controllers.dup, escaped, names)
       end
     end
 
@@ -125,13 +181,15 @@ module Saci
     # Meta marker, the module manifest and the loader module script. Module
     # specifiers are passed as escaped JSON; the loader JSON parses
     # `data-*-value` attributes.
-    def self.stimulus_tags(manifest : Manifest = default, *, groups : Enumerable(Symbol) = [] of Symbol, nonce : String? = nil, inline : Bool = false) : String
-      entries = manifest.controllers_for(groups)
-      modules_json = escape_json_for_script(manifest.to_h(groups: groups).to_json)
-      names = entries.map(&.identifier).join(" ")
+    def self.stimulus_tags(manifest : Manifest = default, *, groups : Enumerable(Symbol) = EMPTY_GROUPS, nonce : String? = nil, inline : Bool = false) : String
+      data = manifest.render_data(groups: groups)
+      modules_json = data[0]
+      names = data[1]
 
       String.build do |io|
-        io << %(<meta name="stimulus-controllers" content=") << HTML.escape(names) << %(">)
+        io << %(<meta name="stimulus-controllers" content=")
+        HTML.escape(names, io)
+        io << %(">)
         if inline
           io << %(\n<script type="module" data-stimulus)
           Saci.nonce_attribute(io, nonce)
@@ -197,7 +255,9 @@ module Saci
       cleaned
     end
 
-    private def self.escape_json_for_script(json : String) : String
+    # :nodoc:
+    def self.escape_json_for_script(json : String) : String
+      return json unless json.includes?("</") || json.includes?("<!--") || json.includes?("\u2028") || json.includes?("\u2029")
       json.gsub("</", "<\\/")
         .gsub("<!--", "<\\u0021--")
         .gsub("\u2028", "\\u2028")

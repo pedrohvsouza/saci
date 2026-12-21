@@ -64,12 +64,12 @@ module Saci
     end
 
     # Import map + modulepreload links (see `Saci::Importmap`).
-    def self.importmap_tags(manifest : Importmap::Manifest = Importmap.default, preload : Bool = true, *, groups : Enumerable(Symbol) = [] of Symbol, nonce : String? = nil) : String
+    def self.importmap_tags(manifest : Importmap::Manifest = Importmap.default, preload : Bool = true, *, groups : Enumerable(Symbol) = Importmap::EMPTY_GROUPS, nonce : String? = nil) : String
       Importmap.importmap_tags(manifest, preload: preload, groups: groups, nonce: nonce)
     end
 
     # Rails-compatible alias for `importmap_tags`.
-    def self.javascript_importmap_tags(manifest : Importmap::Manifest = Importmap.default, preload : Bool = true, *, groups : Enumerable(Symbol) = [] of Symbol, nonce : String? = nil) : String
+    def self.javascript_importmap_tags(manifest : Importmap::Manifest = Importmap.default, preload : Bool = true, *, groups : Enumerable(Symbol) = Importmap::EMPTY_GROUPS, nonce : String? = nil) : String
       Importmap.importmap_tags(manifest, preload: preload, groups: groups, nonce: nonce)
     end
 
@@ -81,7 +81,7 @@ module Saci
 
     # External `/saci/stimulus-<sha256>.js` by default; see
     # `Saci::Stimulus` for `nonce:` and `inline:`.
-    def self.stimulus_tags(manifest : Stimulus::Manifest = Stimulus.manifest, *, groups : Enumerable(Symbol) = [] of Symbol, nonce : String? = nil, inline : Bool = false) : String
+    def self.stimulus_tags(manifest : Stimulus::Manifest = Stimulus.manifest, *, groups : Enumerable(Symbol) = Importmap::EMPTY_GROUPS, nonce : String? = nil, inline : Bool = false) : String
       Stimulus.stimulus_tags(manifest, groups: groups, nonce: nonce, inline: inline)
     end
 
@@ -117,11 +117,11 @@ module Saci
   # and none otherwise: a nonce nothing checks would only put a
   # per-request value into every page, defeating ETag/304 caching.
   class Controller
-    def importmap_tags(manifest : Importmap::Manifest = Importmap.default, preload : Bool = true, *, groups : Enumerable(Symbol) = [] of Symbol) : String
+    def importmap_tags(manifest : Importmap::Manifest = Importmap.default, preload : Bool = true, *, groups : Enumerable(Symbol) = Importmap::EMPTY_GROUPS) : String
       Views.importmap_tags(manifest, preload, groups: groups, nonce: SecureHeaders.policy_nonce(response))
     end
 
-    def javascript_importmap_tags(manifest : Importmap::Manifest = Importmap.default, preload : Bool = true, *, groups : Enumerable(Symbol) = [] of Symbol) : String
+    def javascript_importmap_tags(manifest : Importmap::Manifest = Importmap.default, preload : Bool = true, *, groups : Enumerable(Symbol) = Importmap::EMPTY_GROUPS) : String
       importmap_tags(manifest, preload, groups: groups)
     end
 
@@ -129,7 +129,7 @@ module Saci
       Views.turbo_drive_tags(enabled, nonce: SecureHeaders.policy_nonce(response), inline: inline)
     end
 
-    def stimulus_tags(manifest : Stimulus::Manifest = Stimulus.manifest, *, groups : Enumerable(Symbol) = [] of Symbol, inline : Bool = false) : String
+    def stimulus_tags(manifest : Stimulus::Manifest = Stimulus.manifest, *, groups : Enumerable(Symbol) = Importmap::EMPTY_GROUPS, inline : Bool = false) : String
       Views.stimulus_tags(manifest, groups: groups, nonce: SecureHeaders.policy_nonce(response), inline: inline)
     end
 
