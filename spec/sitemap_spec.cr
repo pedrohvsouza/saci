@@ -72,3 +72,65 @@ describe Saci::Sitemap do
     end
   end
 end
+
+describe "Saci::Router#robots" do
+  it "serves allow/disallow rules and the sitemap URL" do
+    router = Saci::Router.new.draw do |r|
+      r.sitemap "/sitemap.xml", base_url: "https://tools.example" do |s|
+        s.url "/"
+      end
+      r.robots "/robots.txt", allow: ["/"], disallow: ["/admin", "/private"]
+    end
+    Saci::TestSession.serve(router) do |app|
+      response = app.get("/robots.txt")
+      response.status_code.should eq(200)
+      response.headers["Content-Type"].should contain("text/plain")
+      response.body.should eq(
+        "User-agent: *\n" \
+        "Allow: /\n" \
+        "Disallow: /admin\n" \
+        "Disallow: /private\n" \
+        "Sitemap: https://tools.example/sitemap.xml\n"
+      )
+      router.path_for("robots").should eq("/robots.txt")
+    end
+  end
+
+  it "accepts explicit sitemap URLs and block-style rules" do
+    router = Saci::Router.new.draw do |r|
+      r.robots "/crawl.txt", base_url: "https://tools.example", user_agent: "ExampleBot", crawl_delay: 2 do |robots|
+        robots.allow "/blog"
+        robots.disallow "/drafts"
+        robots.sitemap "/custom-sitemap.xml"
+      end
+    end
+    Saci::TestSession.serve(router) do |app|
+      body = app.get("/crawl.txt").body
+      body.should eq(
+        "User-agent: ExampleBot\n" \
+        "Crawl-delay: 2\n" \
+        "Allow: /blog\n" \
+        "Disallow: /drafts\n" \
+        "Sitemap: https://tools.example/custom-sitemap.xml\n"
+      )
+    end
+  end
+
+  it "uses the request host for a relative sitemap when no base URL is configured" do
+    previous_base = Saci::SEO.base_url
+    Saci::SEO.base_url = nil
+    begin
+      router = Saci::Router.new.draw do |r|
+        r.robots "/robots.txt", sitemap: "/sitemap.xml", allow: "/"
+      end
+      Saci::TestSession.serve(router) do |app|
+        body = app.get("/robots.txt", HTTP::Headers{"Host" => "crawler.example"}).body
+        body.should contain("User-agent: *")
+        body.should contain("Allow: /")
+        body.should contain("Sitemap: http://crawler.example/sitemap.xml")
+      end
+    ensure
+      Saci::SEO.base_url = previous_base
+    end
+  end
+end
