@@ -274,4 +274,26 @@ describe Saci::Middleware::Compression::DeferredOutput do
     inner.to_s.should be_empty
     String.new(output.buffered.not_nil!).should eq("{}")
   end
+
+  it "keeps small multi-write bodies compact and switches to a buffer at the threshold" do
+    middleware = Saci::Middleware::Compression.new(enabled: true, min_size: 8)
+
+    small = HTTP::Server::Response.new(IO::Memory.new)
+    small.headers["Content-Type"] = "text/plain"
+    inner = IO::Memory.new
+    output = Saci::Middleware::Compression::DeferredOutput.new(middleware, small, inner)
+    output.write("abc".to_slice)
+    output.write("de".to_slice)
+    inner.to_s.should be_empty
+    String.new(output.buffered.not_nil!).should eq("abcde")
+
+    crossing = HTTP::Server::Response.new(IO::Memory.new)
+    crossing.headers["Content-Type"] = "text/plain"
+    inner = IO::Memory.new
+    output = Saci::Middleware::Compression::DeferredOutput.new(middleware, crossing, inner)
+    output.write("abc".to_slice)
+    output.write("defgh".to_slice)
+    inner.to_s.should be_empty
+    String.new(output.buffered.not_nil!).should eq("abcdefgh")
+  end
 end

@@ -75,6 +75,7 @@ module Saci
         return call_next(context) unless Compression.accepts_gzip?(context.request)
 
         response = context.response
+        return call_next(context) if response.headers.has_key?("Content-Encoding") || response.headers.has_key?("Content-Range")
         original_output = response.output
         output = DeferredOutput.new(self, response, original_output)
         response.output = output
@@ -100,7 +101,7 @@ module Saci
           if (etag = headers["ETag"]?) && etag.starts_with?('"')
             headers["ETag"] = "W/#{etag}"
           end
-          Middleware.vary(response, "Accept-Encoding")
+          add_vary(response, "Accept-Encoding")
           original_output.write(payload)
         else
           original_output.write(body)
@@ -119,7 +120,7 @@ module Saci
         end
         content_type = headers["Content-Type"]?
         return false unless content_type
-        content_type = content_type.downcase
+        content_type = content_type.downcase if content_type.each_byte.any? { |byte| byte >= 65_u8 && byte <= 90_u8 }
         return false if content_type.starts_with?("text/event-stream")
         settings.content_types.any? do |candidate|
           candidate == "*" || content_type.starts_with?(candidate)
@@ -130,6 +131,8 @@ module Saci
       # may be compressed: if so it buffers, otherwise it writes through.
       class DeferredOutput < IO
         @buffer : IO::Memory? = nil
+        @small : String? = nil
+        @compressible = false
         @decided = false
         @closed = false
 
@@ -139,7 +142,11 @@ module Saci
         # The buffered body, or nil when it was written through.
         def buffered : Bytes?
           decide
-          @buffer.try(&.to_slice)
+          if buffer = @buffer
+            buffer.to_slice
+          elsif small = @small
+            small.to_slice
+          end
         end
 
         def read(slice : Bytes) : Int32
@@ -149,15 +156,15 @@ module Saci
         def write(slice : Bytes) : Nil
           return if slice.empty?
           decide
-          if buffer = @buffer
-            buffer.write(slice)
+          if @compressible
+            buffer(slice)
           else
             @inner.write(slice)
           end
         end
 
         def flush : Nil
-          @inner.flush if @decided && @buffer.nil?
+          @inner.flush if @decided && !@compressible
         end
 
         def closed? : Bool
@@ -168,31 +175,153 @@ module Saci
           return if @closed
           decide
           @closed = true
-          @inner.close unless @buffer
+          @inner.close unless @compressible
         end
 
         private def decide : Nil
           return if @decided
           @decided = true
-          @buffer = IO::Memory.new if @middleware.eligible?(@response)
+          @compressible = @middleware.eligible?(@response)
+        end
+
+        # Small bodies (below `min_size`) are held in a single String rather
+        # than allocating an `IO::Memory`; once they reach the threshold the
+        # bytes move into a pre-sized buffer for compression.
+        private def buffer(slice : Bytes) : Nil
+          if existing = @buffer
+            existing.write(slice)
+          elsif small = @small
+            min_size = @middleware.settings.min_size
+            if small.bytesize + slice.size >= min_size
+              buffer = IO::Memory.new(small.bytesize + slice.size)
+              buffer.write(small.to_slice)
+              buffer.write(slice)
+              @small = nil
+              @buffer = buffer
+            else
+              @small = String.build(small.bytesize + slice.size) do |io|
+                io << small
+                io.write(slice)
+              end
+            end
+          elsif slice.size >= @middleware.settings.min_size
+            buffer = IO::Memory.new(slice.size)
+            buffer.write(slice)
+            @buffer = buffer
+          else
+            @small = String.new(slice)
+          end
         end
       end
 
       # True when the request's `Accept-Encoding` allows gzip (q=0 refuses).
+      # Parses without splitting so the common single-token header allocates
+      # nothing. An explicit `gzip` entry overrides `*`.
       def self.accepts_gzip?(request : HTTP::Request) : Bool
         header = request.headers["Accept-Encoding"]?
-        return false unless header
-        header.split(',').any? do |entry|
-          name, _, params = entry.strip.partition(';')
-          next false unless name.strip.downcase == "gzip" || name.strip == "*"
+        header ? accepts_gzip?(header) : false
+      end
+
+      def self.accepts_gzip?(header : String) : Bool
+        slice = header.to_slice
+        n = slice.size
+        i = 0
+        explicit : Bool? = nil
+        wildcard = false
+        while i < n
+          while i < n && (slice[i] == 32_u8 || slice[i] == 9_u8 || slice[i] == 44_u8)
+            i += 1
+          end
+          break if i >= n
+          name_start = i
+          while i < n && slice[i] != 59_u8 && slice[i] != 44_u8
+            i += 1
+          end
+          name_end = trim_end(slice, name_start, i)
           quality = 1.0
-          params.split(';').each do |parameter|
-            parameter = parameter.strip
-            if parameter.starts_with?("q=")
-              quality = parameter[2..].to_f? || 0.0
+          while i < n && slice[i] == 59_u8
+            i += 1
+            while i < n && (slice[i] == 32_u8 || slice[i] == 9_u8)
+              i += 1
+            end
+            param_start = i
+            while i < n && slice[i] != 59_u8 && slice[i] != 44_u8
+              i += 1
+            end
+            param_end = trim_end(slice, param_start, i)
+            if param_end - param_start >= 2 && (slice[param_start] | 32_u8) == 113_u8 && slice[param_start + 1] == 61_u8
+              quality = quality_value(slice, param_start + 2, param_end)
             end
           end
-          quality > 0
+          if equals_ascii_ci?(slice, name_start, name_end, "gzip")
+            explicit = quality > 0
+          elsif name_end - name_start == 1 && slice[name_start] == 42_u8
+            wildcard = quality > 0
+          end
+          while i < n && slice[i] != 44_u8
+            i += 1
+          end
+        end
+        explicit.nil? ? wildcard : explicit
+      end
+
+      private def self.trim_end(slice : Bytes, start : Int32, finish : Int32) : Int32
+        while finish > start && (slice[finish - 1] == 32_u8 || slice[finish - 1] == 9_u8)
+          finish -= 1
+        end
+        finish
+      end
+
+      private def self.equals_ascii_ci?(slice : Bytes, start : Int32, finish : Int32, expected : String) : Bool
+        return false unless finish - start == expected.bytesize
+        expected.to_slice.each_with_index do |byte, index|
+          actual = slice[start + index]
+          actual |= 32_u8 if actual >= 65_u8 && actual <= 90_u8
+          return false unless actual == byte
+        end
+        true
+      end
+
+      private def self.quality_value(slice : Bytes, start : Int32, finish : Int32) : Float64
+        i = start
+        while i < finish && (slice[i] == 32_u8 || slice[i] == 9_u8)
+          i += 1
+        end
+        return 0.0 if i >= finish
+        digits = 0
+        value = 0.0
+        while i < finish
+          byte = slice[i]
+          break unless byte >= 48_u8 && byte <= 57_u8
+          value = value * 10.0 + (byte - 48_u8)
+          digits += 1
+          i += 1
+        end
+        return 0.0 if digits == 0
+        if i < finish && slice[i] == 46_u8
+          i += 1
+          scale = 0.1
+          frac_digits = 0
+          while i < finish
+            byte = slice[i]
+            break unless byte >= 48_u8 && byte <= 57_u8
+            value += (byte - 48_u8) * scale
+            scale *= 0.1
+            frac_digits += 1
+            i += 1
+          end
+          return 0.0 if frac_digits == 0
+        end
+        return 0.0 if i < finish
+        value
+      end
+
+      private def add_vary(response : HTTP::Server::Response, value : String) : Nil
+        if existing = response.headers["Vary"]?
+          return if existing == value
+          Middleware.vary(response, value)
+        else
+          response.headers["Vary"] = value
         end
       end
     end

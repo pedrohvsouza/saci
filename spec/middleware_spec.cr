@@ -99,6 +99,10 @@ def middleware_router : Saci::Router
         ctx.response.print(address.try(&.to_s) || "")
       end
     end
+    r.get("/preencoded") do |ctx, _params|
+      ctx.response.headers["Content-Encoding"] = "br"
+      ctx.response.print("already encoded " * 200)
+    end
   end
 end
 
@@ -547,6 +551,17 @@ describe Saci::Middleware::Compression do
     Saci::TestSession.serve(middleware_router, config: middleware_compression_config) do |app|
       rejected = app.get("/big", HTTP::Headers{"Accept-Encoding" => "gzip;q=0"})
       rejected.headers["Content-Encoding"]?.should be_nil
+      explicit = app.get("/big", HTTP::Headers{"Accept-Encoding" => "gzip;q=0, *;q=1"})
+      explicit.headers["Content-Encoding"]?.should be_nil
+      upper = app.get("/big", HTTP::Headers{"Accept-Encoding" => "GZIP;Q=0.5"})
+      upper.headers["Content-Encoding"].should eq("gzip")
+      wildcard = app.get("/big", HTTP::Headers{"Accept-Encoding" => "identity, *;q=0.1"})
+      wildcard.headers["Content-Encoding"].should eq("gzip")
+
+      preencoded = app.get("/preencoded", HTTP::Headers{"Accept-Encoding" => "gzip"})
+      preencoded.status_code.should eq(200)
+      preencoded.headers["Content-Encoding"].should eq("br")
+      preencoded.body.should eq("already encoded " * 200)
     end
   end
 end
