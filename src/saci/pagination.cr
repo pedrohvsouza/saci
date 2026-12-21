@@ -1,4 +1,5 @@
 require "html"
+require "uri"
 require "./i18n"
 
 module Saci
@@ -58,6 +59,89 @@ module Saci
       next_page = current < total_pages ? (current + 1) : nil
       prev_page = total_pages > 0 && current > 1 ? (current - 1) : nil
       Page(T).new(records, total, total_pages, current, pp, next_page, prev_page)
+    end
+
+    # Paginates a raw SQL `SELECT` with positional *args* (same bind values
+    # as `Record.select_all`). The total comes from a wrapped `COUNT(*)`, so
+    # grouped and aggregate queries work; the page slice is the original
+    # statement plus `LIMIT`/`OFFSET`. Rows are returned as
+    # `Hash(String, Record::Value)` by default; pass `as:` to read typed
+    # tuples or named tuples like `Record.select_rows`.
+    #
+    # ```
+    # page = Saci::Pagination.paginate_sql(
+    #   "SELECT year, COUNT(*) AS total FROM posts GROUP BY year ORDER BY year",
+    #   [] of Saci::Record::Value,
+    #   page: 2, per: 20
+    # )
+    # page.records # => [{"year" => 2025_i64, "total" => 12_i64}, ...]
+    # ```
+    def self.paginate_sql(sql : String, args : Array = [] of Record::Value, *, page : Int = 1, per : Int = DEFAULT_PER_PAGE,
+                          max_per : Int = MAX_PER_PAGE, db : DB::Database | DB::Connection = Record.connection) : Page(Hash(String, Record::Value))
+      paginate_sql_with(sql, args, page: page, per: per, max_per: max_per, db: db) do |page_sql|
+        Record.select_all(page_sql, args, db: db)
+      end
+    end
+
+    # Typed-rows form of `paginate_sql` (see `Record.select_rows`).
+    def self.paginate_sql(sql : String, args : Array = [] of Record::Value, *, as types : Tuple, page : Int = 1, per : Int = DEFAULT_PER_PAGE,
+                          max_per : Int = MAX_PER_PAGE, db : DB::Database | DB::Connection = Record.connection)
+      paginate_sql_with(sql, args, page: page, per: per, max_per: max_per, db: db) do |page_sql|
+        Record.select_rows(page_sql, args, as: types, db: db)
+      end
+    end
+
+    # Named-tuple form of `paginate_sql` (see `Record.select_rows`).
+    def self.paginate_sql(sql : String, args : Array = [] of Record::Value, *, as types : NamedTuple, page : Int = 1, per : Int = DEFAULT_PER_PAGE,
+                          max_per : Int = MAX_PER_PAGE, db : DB::Database | DB::Connection = Record.connection)
+      paginate_sql_with(sql, args, page: page, per: per, max_per: max_per, db: db) do |page_sql|
+        Record.select_rows(page_sql, args, as: types, db: db)
+      end
+    end
+
+    private def self.paginate_sql_with(sql : String, args : Array, *, page : Int, per : Int, max_per : Int,
+                                       db : DB::Database | DB::Connection, &fetch : String -> Array(T)) : Page(T) forall T
+      pp = sanitize_per_page(per, max_per)
+      base = sql.strip
+      while base.ends_with?(';')
+        base = base[0...-1].strip
+      end
+      total_value = Record.select_value("SELECT COUNT(*) FROM (#{base}) AS saci_pagination_count", args, db: db)
+      total = Record.to_i64(total_value) || 0_i64
+      total_pages = total <= 0 ? 0_i32 : ((total + pp - 1) // pp).to_i32
+      current = sanitize_page(page, total_pages)
+      records = fetch.call("#{base} LIMIT #{pp} OFFSET #{(current - 1) * pp}")
+      next_page = current < total_pages ? (current + 1) : nil
+      prev_page = total_pages > 0 && current > 1 ? (current - 1) : nil
+      Page(T).new(records, total, total_pages, current, pp, next_page, prev_page)
+    end
+
+    # Builds a page URL for *request*, preserving its path and all query
+    # parameters except an existing `page`, which is replaced with *page*.
+    #
+    # ```
+    # request = HTTP::Request.new("GET", "/posts?year=2026&q=x")
+    # Saci::Pagination.page_url(request, 2) # => "/posts?year=2026&q=x&page=2"
+    # ```
+    def self.page_url(request : HTTP::Request, page : Int) : String
+      path = request.path || "/"
+      pairs = [] of String
+      if query = request.query
+        query.split('&').each do |part|
+          next if part.empty?
+          raw_key = part.partition('=')[0]
+          key = raw_key.includes?('%') || raw_key.includes?('+') ? URI.decode_www_form(raw_key) : raw_key
+          next if key == "page"
+          pairs << part
+        end
+      end
+      pairs << "page=#{page}"
+      "#{path}?#{pairs.join("&")}"
+    end
+
+    # Context convenience overload for `page_url`.
+    def self.page_url(context : HTTP::Server::Context, page : Int) : String
+      page_url(context.request, page)
     end
 
     # Windowed page navigation (`/base`, `/base/page/N`, ...), mirroring
