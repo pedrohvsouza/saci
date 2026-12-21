@@ -228,12 +228,13 @@ module Saci
           str << " (" << duration << "ms)"
         end
       end
+      sql = Saci.log_sql_single_line ? Saci.squish_sql(entry.message) : entry.message
       if @color
         paint(io, label, "#{BOLD}#{CYAN}")
         io << "  "
-        paint(io, entry.message, "#{BOLD}#{sql_color(entry.message)}")
+        paint(io, sql, "#{BOLD}#{sql_color(sql)}")
       else
-        io << label << "  " << entry.message
+        io << label << "  " << sql
       end
     end
 
@@ -398,6 +399,10 @@ module Saci
   @@log_queries : Bool = !%w(0 false off no).includes?(ENV["SACI_LOG_QUERIES"]?.try(&.downcase))
   @@log_queries_mutex = Mutex.new
 
+  # Collapse multi-line SQL statements onto a single console line by default.
+  # Disable with `Saci.log_sql_single_line = false` or `SACI_LOG_SQL_SINGLE_LINE=0`.
+  @@log_sql_single_line = Atomic(Bool).new(!%w(0 false off no).includes?(ENV["SACI_LOG_SQL_SINGLE_LINE"]?.try(&.downcase)))
+
   def self.log_queries : Bool
     @@log_queries_mutex.synchronize { @@log_queries }
   end
@@ -406,9 +411,172 @@ module Saci
     @@log_queries_mutex.synchronize { @@log_queries = value }
   end
 
+  def self.log_sql_single_line : Bool
+    @@log_sql_single_line.get
+  end
+
+  def self.log_sql_single_line=(value : Bool) : Nil
+    @@log_sql_single_line.set(value)
+  end
+
+  # Collapses newlines, tabs and runs of spaces outside SQL string literals
+  # into a single space so logged statements stay on one console line.
+  # Returns *sql* untouched (zero allocations) when it is already a clean
+  # single line.
+  def self.squish_sql(sql : String) : String
+    bytes = sql.to_slice
+    size = bytes.size
+    return sql if size == 0
+
+    # Fast path: already a clean single line without leading/trailing spaces,
+    # control whitespace, doubled spaces, or line comments.
+    if !sql_ws_byte?(bytes[0]) && !sql_ws_byte?(bytes[size - 1])
+      clean = true
+      in_sq = false
+      in_dq = false
+      prev_space = false
+      i = 0
+      while i < size
+        b = bytes[i]
+        if in_sq
+          if b == 10_u8 || b == 13_u8
+            clean = false
+            break
+          elsif b == 39_u8
+            if i + 1 < size && bytes[i + 1] == 39_u8
+              i += 1
+            else
+              in_sq = false
+            end
+          end
+        elsif in_dq
+          if b == 10_u8 || b == 13_u8
+            clean = false
+            break
+          elsif b == 34_u8
+            if i + 1 < size && bytes[i + 1] == 34_u8
+              i += 1
+            else
+              in_dq = false
+            end
+          end
+        elsif b == 39_u8
+          in_sq = true
+          prev_space = false
+        elsif b == 34_u8
+          in_dq = true
+          prev_space = false
+        elsif b == 32_u8
+          if prev_space
+            clean = false
+            break
+          end
+          prev_space = true
+        elsif sql_ws_byte?(b)
+          clean = false
+          break
+        else
+          prev_space = false
+        end
+        i += 1
+      end
+      return sql if clean
+    end
+
+    String.build(size) do |io|
+      i = 0
+      in_sq = false
+      in_dq = false
+      wrote_any = false
+      pending_space = false
+
+      while i < size
+        b = bytes[i]
+        if in_sq
+          if b == 13_u8
+            i += 1 if i + 1 < size && bytes[i + 1] == 10_u8
+            io << "\\n"
+          elsif b == 10_u8
+            io << "\\n"
+          else
+            io.write_byte(b)
+            if b == 39_u8
+              if i + 1 < size && bytes[i + 1] == 39_u8
+                io.write_byte(39_u8)
+                i += 1
+              else
+                in_sq = false
+              end
+            end
+          end
+        elsif in_dq
+          if b == 13_u8
+            i += 1 if i + 1 < size && bytes[i + 1] == 10_u8
+            io << "\\n"
+          elsif b == 10_u8
+            io << "\\n"
+          else
+            io.write_byte(b)
+            if b == 34_u8
+              if i + 1 < size && bytes[i + 1] == 34_u8
+                io.write_byte(34_u8)
+                i += 1
+              else
+                in_dq = false
+              end
+            end
+          end
+        elsif b == 45_u8 && i + 1 < size && bytes[i + 1] == 45_u8 # "--" line comment
+          j = i + 2
+          while j < size && bytes[j] != 10_u8 && bytes[j] != 13_u8
+            j += 1
+          end
+          if j < size
+            # Convert to block comment so collapsing the newline does not
+            # comment out the rest of the SQL statement.
+            comment = String.new(bytes[i + 2, j - (i + 2)]).strip
+            io.write_byte(32_u8) if pending_space && wrote_any
+            io << "/*"
+            unless comment.empty?
+              io << ' ' << comment.gsub("*/", "* /") << ' '
+            end
+            io << "*/"
+            wrote_any = true
+            pending_space = true
+            i = j
+          else
+            io.write_byte(32_u8) if pending_space && wrote_any
+            pending_space = false
+            io.write(bytes[i, j - i])
+            wrote_any = true
+            i = j
+          end
+        elsif sql_ws_byte?(b)
+          pending_space = true if wrote_any
+        else
+          io.write_byte(32_u8) if pending_space && wrote_any
+          pending_space = false
+          io.write_byte(b)
+          wrote_any = true
+          if b == 39_u8
+            in_sq = true
+          elsif b == 34_u8
+            in_dq = true
+          end
+        end
+        i += 1
+      end
+    end
+  end
+
+  private def self.sql_ws_byte?(byte : UInt8) : Bool
+    byte == 32_u8 || byte == 9_u8 || byte == 10_u8 || byte == 13_u8 || byte == 12_u8 || byte == 11_u8
+  end
+
   def self.log_query(sql : String, duration_ms : Float64, adapter : String? = nil) : Nil
     return unless log_queries
-    SQL_LOG.info &.emit(sql, duration_ms: duration_ms.round(1), adapter: adapter.to_s)
+    logged = log_sql_single_line ? squish_sql(sql) : sql
+    SQL_LOG.info &.emit(logged, duration_ms: duration_ms.round(1), adapter: adapter.to_s)
   end
 
   @@slow_query_threshold : Time::Span = 200.milliseconds
@@ -435,9 +603,10 @@ module Saci
   def self.log_slow_query(sql : String, duration : Time::Span) : Nil
     threshold = slow_query_threshold
     return if duration < threshold
+    logged = log_sql_single_line ? squish_sql(sql) : sql
     handler = @@slow_query_mutex.synchronize { @@slow_query_handler }
-    logger.warn { "Slow query #{duration.total_milliseconds.round(1)}ms: #{sql}" }
-    handler.try(&.call(sql, duration))
+    logger.warn { "Slow query #{duration.total_milliseconds.round(1)}ms: #{logged}" }
+    handler.try(&.call(logged, duration))
   end
 end
 

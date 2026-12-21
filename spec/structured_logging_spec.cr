@@ -43,16 +43,59 @@ describe Saci::TextLogFormatter do
     query.should contain("\e[1m\e[34m/* app */ SELECT 1\e[0m")
   end
 
+  it "collapses multi-line queries onto a single line by default" do
+    multiline = <<-SQL
+      SELECT s.code, s.mesh_version, s.situation, s.area_km2::double precision AS area_km2,
+             s.municipality_code, m.name AS municipality_name, m.uf
+        FROM curated.sectors s
+        LEFT JOIN curated.municipalities m ON m.code = s.municipality_code
+       WHERE s.code = '355620605000001'
+         AND m.name = 'Valinhos   SP'
+       ORDER BY s.mesh_version DESC
+       LIMIT 1
+      SQL
+    data = Log::Metadata.build({duration_ms: 0.3, adapter: "postgres"})
+    line = formatted(Saci::TextLogFormatter.new, log_entry(Saci::SQL_LOG_SOURCE, multiline, data))
+    line.should_not contain("\n")
+    line.should eq(
+      "2026/11/14 03:15:02.494236 INFO  SQL (0.3ms)  SELECT s.code, s.mesh_version, s.situation, s.area_km2::double precision AS area_km2, " \
+      "s.municipality_code, m.name AS municipality_name, m.uf " \
+      "FROM curated.sectors s LEFT JOIN curated.municipalities m ON m.code = s.municipality_code " \
+      "WHERE s.code = '355620605000001' AND m.name = 'Valinhos   SP' ORDER BY s.mesh_version DESC LIMIT 1"
+    )
+  end
+
+  it "keeps line comments safe and preserves multi-line output when log_sql_single_line is off" do
+    Saci.squish_sql("-- lookup\nSELECT 'a\nb'   FROM t").should eq("/* lookup */ SELECT 'a\\nb' FROM t")
+    single = "SELECT * FROM posts WHERE id = 1"
+    Saci.squish_sql(single).same?(single).should be_true
+
+    previous = Saci.log_sql_single_line
+    begin
+      Saci.log_sql_single_line = false
+      line = formatted(Saci::TextLogFormatter.new, log_entry(Saci::SQL_LOG_SOURCE, "SELECT 1\n  FROM dual"))
+      line.should contain("SELECT 1\n  FROM dual")
+    ensure
+      Saci.log_sql_single_line = previous
+    end
+  end
+
   it "skips whitespace and comments with a byte scan and omits colors when off" do
     formatter = Saci::TextLogFormatter.new(true)
-    {
-      "  \n/* a */ /* b */\tupdate t set x = 1" => "\e[1m\e[33m",
-      "delete from t"                           => "\e[1m\e[31m",
-      "BEGIN"                                   => "\e[1m\e[36m",
-      "/* unclosed SELECT 1"                    => "\e[1m\e[35m",
-    }.each do |sql, code|
-      line = formatted(formatter, log_entry(Saci::SQL_LOG_SOURCE, sql))
-      line.should contain("#{code}#{sql}\e[0m")
+    previous = Saci.log_sql_single_line
+    begin
+      Saci.log_sql_single_line = false
+      {
+        "  \n/* a */ /* b */\tupdate t set x = 1" => "\e[1m\e[33m",
+        "delete from t"                           => "\e[1m\e[31m",
+        "BEGIN"                                   => "\e[1m\e[36m",
+        "/* unclosed SELECT 1"                    => "\e[1m\e[35m",
+      }.each do |sql, code|
+        line = formatted(formatter, log_entry(Saci::SQL_LOG_SOURCE, sql))
+        line.should contain("#{code}#{sql}\e[0m")
+      end
+    ensure
+      Saci.log_sql_single_line = previous
     end
     plain = formatted(Saci::TextLogFormatter.new, log_entry(Saci::SQL_LOG_SOURCE, "/* x */ select 1"))
     plain.should_not contain("\e[")
