@@ -57,19 +57,19 @@ module Saci
       #
       # -- callback registries (overridden by the macros below) ----------------
       def self.__saci_before_callbacks : Array(Callback)
-        [] of Callback
+        @@__saci_before_callbacks ||= [] of Callback
       end
 
       def self.__saci_after_callbacks : Array(Callback)
-        [] of Callback
+        @@__saci_after_callbacks ||= [] of Callback
       end
 
       def self.__saci_around_callbacks : Array(AroundCallback)
-        [] of AroundCallback
+        @@__saci_around_callbacks ||= [] of AroundCallback
       end
 
       def self.__saci_rescue_handlers : Array(RescueHandler)
-        [] of RescueHandler
+        @@__saci_rescue_handlers ||= [] of RescueHandler
       end
 
       # Registers a callback run before the mail is constructed. Callback
@@ -112,20 +112,22 @@ module Saci
         {% end %}
 
         def self.__saci_before_callbacks : Array(Saci::Mailer::Callback)
-          {% if first %}
-            super + [
-          {% else %}
-            previous_def + [
-          {% end %}
-            {% for name in names %}
-              Saci::Mailer::Callback.new(
-                "{{name.id}}",
-                ->(ctx : Saci::Mailer::Context) { self.{{name.id}} },
-                ({{only_list}} of String),
-                ({{except_list}} of String)
-              ),
+          @@__saci_before_callbacks ||= (
+            {% if first %}
+              super + [
+            {% else %}
+              previous_def + [
             {% end %}
-          ]
+              {% for name in names %}
+                Saci::Mailer::Callback.new(
+                  "{{name.id}}",
+                  ->(ctx : Saci::Mailer::Context) { self.{{name.id}} },
+                  ({{only_list}} of String),
+                  ({{except_list}} of String)
+                ),
+              {% end %}
+            ]
+          )
         end
       end
 
@@ -158,20 +160,22 @@ module Saci
         {% end %}
 
         def self.__saci_after_callbacks : Array(Saci::Mailer::Callback)
-          {% if first %}
-            super + [
-          {% else %}
-            previous_def + [
-          {% end %}
-            {% for name in names %}
-              Saci::Mailer::Callback.new(
-                "{{name.id}}",
-                ->(ctx : Saci::Mailer::Context) { self.{{name.id}} },
-                ({{only_list}} of String),
-                ({{except_list}} of String)
-              ),
+          @@__saci_after_callbacks ||= (
+            {% if first %}
+              super + [
+            {% else %}
+              previous_def + [
             {% end %}
-          ]
+              {% for name in names %}
+                Saci::Mailer::Callback.new(
+                  "{{name.id}}",
+                  ->(ctx : Saci::Mailer::Context) { self.{{name.id}} },
+                  ({{only_list}} of String),
+                  ({{except_list}} of String)
+                ),
+              {% end %}
+            ]
+          )
         end
       end
 
@@ -215,22 +219,24 @@ module Saci
         {% end %}
 
         def self.__saci_around_callbacks : Array(Saci::Mailer::AroundCallback)
-          {% if first %}
-            super + [
-          {% else %}
-            previous_def + [
-          {% end %}
-            {% for name in names %}
-              Saci::Mailer::AroundCallback.new(
-                "{{name.id}}",
-                ->(ctx : Saci::Mailer::Context, nxt : Proc(Saci::Mailer::Mail)) {
-                  self.{{name.id}} { nxt.call }
-                },
-                ({{only_list}} of String),
-                ({{except_list}} of String)
-              ),
+          @@__saci_around_callbacks ||= (
+            {% if first %}
+              super + [
+            {% else %}
+              previous_def + [
             {% end %}
-          ]
+              {% for name in names %}
+                Saci::Mailer::AroundCallback.new(
+                  "{{name.id}}",
+                  ->(ctx : Saci::Mailer::Context, nxt : Proc(Saci::Mailer::Mail)) {
+                    self.{{name.id}} { nxt.call }
+                  },
+                  ({{only_list}} of String),
+                  ({{except_list}} of String)
+                ),
+              {% end %}
+            ]
+          )
         end
       end
 
@@ -248,17 +254,19 @@ module Saci
           {% raise "rescue_from requires with: :handler" %}
         {% end %}
         def self.__saci_rescue_handlers : Array(Saci::Mailer::RescueHandler)
-          {% if first %}
-            super + [
-          {% else %}
-            previous_def + [
-          {% end %}
-            Saci::Mailer::RescueHandler.new(
-              "{{handler.id}}",
-              ->(ex : Exception) { ex.is_a?({{error}}) },
-              ->(ex : Exception) : Saci::Mailer::Mail? { self.{{handler.id}}(ex.as({{error}})) }
-            ),
-          ]
+          @@__saci_rescue_handlers ||= (
+            {% if first %}
+              super + [
+            {% else %}
+              previous_def + [
+            {% end %}
+              Saci::Mailer::RescueHandler.new(
+                "{{handler.id}}",
+                ->(ex : Exception) { ex.is_a?({{error}}) },
+                ->(ex : Exception) : Saci::Mailer::Mail? { self.{{handler.id}}(ex.as({{error}})) }
+              ),
+            ]
+          )
         end
       end
 
