@@ -12,6 +12,27 @@ require "../src/saci/support/instrumentation"
 require "../src/saci/support/record_extensions"
 require "./support/spec_tmp"
 
+module Saci::Notifications
+  def self.spec_snapshot
+    @@mutex.synchronize { @@entries.dup }
+  end
+
+  def self.spec_restore(entries) : Nil
+    unsubscribe_all
+    @@mutex.synchronize { @@entries.concat(entries) }
+    entries.each { |entry| track_subscription(entry.subscription.pattern, 1) }
+  end
+end
+
+private def keep_framework_subscribers(example) : Nil
+  saved = Saci::Notifications.spec_snapshot
+  begin
+    example.run
+  ensure
+    Saci::Notifications.spec_restore(saved)
+  end
+end
+
 SUPPORT_LOCALE_TMP = "#{SPEC_TMP}/saci-support-i18n"
 
 def support_with_i18n(files : Hash(String, String), &block : -> Nil) : Nil
@@ -574,7 +595,7 @@ describe "Saci::I18n depth" do
 end
 
 describe "Saci::Notifications" do
-  after_each { Saci::Notifications.unsubscribe_all }
+  around_each { |example| keep_framework_subscribers(example) }
 
   it "instruments blocks with monotonic durations and payloads" do
     events = [] of Saci::Notifications::Event
@@ -633,7 +654,7 @@ describe "Saci::Notifications" do
 end
 
 describe "framework instrumentation" do
-  after_each { Saci::Notifications.unsubscribe_all }
+  around_each { |example| keep_framework_subscribers(example) }
 
   it "emits process_action.saci and request-scoped Current/zone" do
     events = [] of Saci::Notifications::Event
