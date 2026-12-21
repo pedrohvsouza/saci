@@ -268,23 +268,34 @@ module Saci
 
     getter values : Hash(String, String)
     getter data : Hash(String, JSON::Any)
-    getter files : Hash(String, UploadedFile)
+    @files : Hash(String, UploadedFile)? = nil
+
+    def files : Hash(String, UploadedFile)
+      @files ||= {} of String => UploadedFile
+    end
 
     def initialize(@values : Hash(String, String) = {} of String => String)
       @data = {} of String => JSON::Any
       @values.each { |k, v| @data[k] = JSON::Any.new(v) }
-      @files = {} of String => UploadedFile
+      @files = nil
+    end
+
+    protected def initialize(@data : Hash(String, JSON::Any), @files : Hash(String, UploadedFile)?)
+      @values = {} of String => String
+      @data.each do |k, v|
+        @values[k] = self.class.scalar_string(v) || v.to_json
+      end
     end
 
     # Build params from an incoming request plus already-extracted path params.
     # Precedence (highest last): query < body < path.
     def self.build(request : HTTP::Request, path_params : Hash(String, String)) : Params
       data = {} of String => JSON::Any
-      files = {} of String => UploadedFile
+      files : Hash(String, UploadedFile)? = nil
 
       # Query string (bracket-aware: `story[title]=x`, `tags[]=y`).
       if query = request.query
-        URI::Params.parse(query).each do |key, value|
+        URI::Params.parse(query) do |key, value|
           assign_nested(data, key, value)
         end
       end
@@ -308,7 +319,7 @@ module Saci
               fname = part.name
               next if fname.nil? || fname.empty?
               if fn = part.filename
-                files[fname] = UploadedFile.new(
+                (files ||= {} of String => UploadedFile)[fname] = UploadedFile.new(
                   fname, fn, part.body.gets_to_end,
                   part.headers["Content-Type"]? || "application/octet-stream",
                   part.headers
@@ -323,7 +334,7 @@ module Saci
           # Form bodies, plus typeless bodies that look like forms
           # (spec clients often omit the header).
           begin
-            URI::Params.parse(raw).each do |key, value|
+            URI::Params.parse(raw) do |key, value|
               assign_nested(data, key, value)
             end
           rescue
@@ -335,10 +346,7 @@ module Saci
       # Path params win over everything.
       path_params.each { |k, v| data[k] = JSON::Any.new(v) }
 
-      params = new
-      params.set_data!(data)
-      params.set_files!(files)
-      params
+      new(data, files)
     end
 
     protected def set_data!(data : Hash(String, JSON::Any)) : Nil
@@ -544,13 +552,13 @@ module Saci
     # Uploaded file for a multipart field (nil when absent).
     # NOTE: several files under one field name keep the last one only.
     def file(key : String | Symbol) : UploadedFile?
-      @files[key.to_s]?
+      @files.try(&.[key.to_s]?)
     end
 
     # Required-file counterpart used with `expect`-style controller code:
     # raises `ParameterMissing` (400) when the upload is absent.
     def expect_file(key : String | Symbol) : UploadedFile
-      @files[key.to_s]? || raise ParameterMissing.new("file param is missing: #{key}")
+      @files.try(&.[key.to_s]?) || raise ParameterMissing.new("file param is missing: #{key}")
     end
 
     def int(key : String | Symbol, default : Int32? = nil) : Int32?
@@ -654,6 +662,11 @@ module Saci
     end
 
     private def self.assign_nested(root : Hash(String, JSON::Any), key : String, value : String) : Nil
+      unless key.includes?('[')
+        return if key.empty?
+        root[key] = JSON::Any.new(value)
+        return
+      end
       assign_parts(root, parse_key(key), JSON::Any.new(value))
     end
 
