@@ -43,6 +43,7 @@ module Saci
     HSTS_HEADER = "Strict-Transport-Security"
 
     @@headers : Hash(String, String) = DEFAULTS.dup
+    @@snapshot : Hash(String, String) = DEFAULTS.dup
     @@mutex = Mutex.new
 
     # nil = automatic (follows `Saci.force_ssl`); true/false force it.
@@ -59,7 +60,13 @@ module Saci
     @@regexp_timeout : Time::Span? = nil
 
     def self.configure(& : Hash(String, String) ->) : Nil
-      @@mutex.synchronize { yield @@headers }
+      @@mutex.synchronize do
+        begin
+          yield @@headers
+        ensure
+          @@snapshot = @@headers.dup
+        end
+      end
     end
 
     def self.headers : Hash(String, String)
@@ -67,7 +74,10 @@ module Saci
     end
 
     def self.headers=(value : Hash(String, String)) : Nil
-      @@mutex.synchronize { @@headers = value.dup }
+      @@mutex.synchronize do
+        @@headers = value.dup
+        @@snapshot = @@headers.dup
+      end
     end
 
     # Rails `config.action_dispatch.default_headers` equivalent.
@@ -84,12 +94,14 @@ module Saci
     def self.reset! : Nil
       @@mutex.synchronize do
         @@headers = DEFAULTS.dup
+        @@snapshot = @@headers.dup
         @@hsts = nil
         @@hsts_max_age = 31_536_000
         @@hsts_include_subdomains = true
         @@hsts_preload = false
         @@regexp_timeout = nil
         @@permissions_policy = {} of String => Array(String)
+        @@permissions_snapshot = @@permissions_policy
       end
     end
 
@@ -100,7 +112,8 @@ module Saci
       # `HTTP::Server` reuses one Response per keep-alive connection; clear
       # the previous request's nonce so each request gets a fresh one.
       response.saci_csp_nonce = nil
-      headers.each do |name, value|
+      snapshot = @@mutex.synchronize { @@snapshot }
+      snapshot.each do |name, value|
         next if response.headers.has_key?(name)
         response.headers[name] = if name == CSP_HEADER
                                    interpolate_csp_nonce(value, response)

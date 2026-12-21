@@ -120,18 +120,14 @@ module Saci
       started = Time.instant
       begin
         result = previous_def
-        Saci::Notifications.publish("sql.saci", Saci::Notifications::Payload{
-          "sql"     => sql,
-          "adapter" => adapter_of(db).to_s,
-          "binds"   => args.size,
-        }, (Time.instant - started).total_milliseconds)
+        if Saci::Notifications.subscribed?("sql.saci")
+          Saci::Notifications.publish_owned("sql.saci", sql_payload(db, sql, args), (Time.instant - started).total_milliseconds)
+        end
         result
       rescue ex
-        Saci::Notifications.publish("sql.saci", Saci::Notifications::Payload{
-          "sql"     => sql,
-          "adapter" => adapter_of(db).to_s,
-          "binds"   => args.size,
-        }, (Time.instant - started).total_milliseconds)
+        if Saci::Notifications.subscribed?("sql.saci")
+          Saci::Notifications.publish_owned("sql.saci", sql_payload(db, sql, args), (Time.instant - started).total_milliseconds)
+        end
         raise ex
       end
     end
@@ -141,11 +137,9 @@ module Saci
       begin
         previous_def(db, sql, args) { |rs| block.call(rs) }
       ensure
-        Saci::Notifications.publish("sql.saci", Saci::Notifications::Payload{
-          "sql"     => sql,
-          "adapter" => adapter_of(db).to_s,
-          "binds"   => args.size,
-        }, (Time.instant - started).total_milliseconds)
+        if Saci::Notifications.subscribed?("sql.saci")
+          Saci::Notifications.publish_owned("sql.saci", sql_payload(db, sql, args), (Time.instant - started).total_milliseconds)
+        end
       end
     end
 
@@ -154,12 +148,22 @@ module Saci
       begin
         previous_def(db, sql) { |io| block.call(io) }
       ensure
-        Saci::Notifications.publish("sql.saci", Saci::Notifications::Payload{
-          "sql"     => sql,
-          "adapter" => adapter_of(db).to_s,
-          "binds"   => 0,
-        }, (Time.instant - started).total_milliseconds)
+        if Saci::Notifications.subscribed?("sql.saci")
+          Saci::Notifications.publish_owned("sql.saci", Saci::Notifications::Payload{
+            "sql"     => sql,
+            "adapter" => adapter_of(db).to_s,
+            "binds"   => 0,
+          }, (Time.instant - started).total_milliseconds)
+        end
       end
+    end
+
+    private def self.sql_payload(db : DB::Database | DB::Connection, sql : String, args : Array(Value)) : Saci::Notifications::Payload
+      Saci::Notifications::Payload{
+        "sql"     => sql,
+        "adapter" => adapter_of(db).to_s,
+        "binds"   => args.size,
+      }
     end
   end
 end

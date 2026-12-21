@@ -515,6 +515,21 @@ describe "Permissions-Policy" do
       app.get("/extras/token_info").headers.has_key?("Permissions-Policy").should be_false
     end
   end
+
+  it "applies policy changes after earlier requests and clears them on reset" do
+    Saci::SecureHeaders.permissions_policy(camera: [] of String)
+    Saci::TestSession.serve(extras_router) do |app|
+      app.get("/extras/token_info").headers["Permissions-Policy"].should eq("camera=()")
+    end
+    Saci::SecureHeaders.permissions_policy(camera: ["self"])
+    Saci::TestSession.serve(extras_router) do |app|
+      app.get("/extras/token_info").headers["Permissions-Policy"].should eq("camera=(self)")
+    end
+    Saci::SecureHeaders.reset!
+    Saci::TestSession.serve(extras_router) do |app|
+      app.get("/extras/token_info").headers.has_key?("Permissions-Policy").should be_false
+    end
+  end
 end
 
 describe "extra default headers" do
@@ -547,6 +562,25 @@ describe "extra default headers" do
     Saci::TestSession.serve(extras_router) do |app|
       app.get("/extras/token_info").headers["Strict-Transport-Security"].should eq("max-age=600; includeSubDomains")
     end
+  end
+
+  it "applies header changes made after earlier requests keep iteration order" do
+    Saci::SecureHeaders.configure do |headers|
+      headers["X-Frame-Options"] = "DENY"
+      headers.delete("X-Download-Options")
+    end
+    Saci::TestSession.serve(extras_router) do |app|
+      resp = app.get("/extras/token_info")
+      resp.headers["X-Frame-Options"].should eq("DENY")
+      resp.headers.has_key?("X-Download-Options").should be_false
+      resp.headers["Content-Security-Policy"].should eq("default-src 'self'")
+    end
+  end
+
+  it "returns an isolated copy from headers" do
+    copy = Saci::SecureHeaders.headers
+    copy["X-Frame-Options"] = "DENY"
+    Saci::SecureHeaders.headers["X-Frame-Options"].should eq("SAMEORIGIN")
   end
 
   it "lets default_headers be replaced wholesale" do

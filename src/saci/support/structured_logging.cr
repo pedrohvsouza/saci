@@ -30,26 +30,106 @@ module Saci
   end
 
   def self.request_tags(context : HTTP::Server::Context, request_id : String? = nil, path : String? = nil) : Array(String)
-    log_tags.compact_map do |tag|
+    tags = @@log_tags_mutex.synchronize { @@log_tags }
+    result = Array(String).new(initial_capacity: tags.size)
+    tags.each do |tag|
+      if value = resolve_log_tag(tag, context, request_id, path)
+        result << value
+      end
+    end
+    result
+  end
+
+  private def self.resolve_log_tag(tag : String | Symbol, context : HTTP::Server::Context,
+                                   request_id : String?, path : String?) : String?
+    case tag
+    when Symbol
       case tag
-      when Symbol
-        case tag
-        when :request_id
-          request_id || context.request.headers["X-Request-Id"]?
-        when :remote_ip
-          case address = context.request.remote_address
-          when Socket::IPAddress then address.address
-          else                        address.to_s
-          end
-        when :method
-          context.request.method
-        when :path, :route
-          path || context.request.path
-        else
-          nil
+      when :request_id
+        request_id || context.request.headers["X-Request-Id"]?
+      when :remote_ip
+        case address = context.request.remote_address
+        when Socket::IPAddress then address.address
+        when Nil               then ""
+        else                        address.to_s
         end
+      when :method
+        context.request.method
+      when :path, :route
+        path || context.request.path
       else
-        tag
+        nil
+      end
+    else
+      tag
+    end
+  end
+
+  TAG_STACK_POOL_LIMIT = 64
+  @@tag_stack_pool = [] of Array(String)
+
+  private def self.take_tag_stack : Array(String)
+    @@tag_mutex.synchronize { @@tag_stack_pool.pop? } || Array(String).new
+  end
+
+  private def self.return_tag_stack(stack : Array(String)) : Nil
+    return unless stack.empty?
+    @@tag_mutex.synchronize do
+      @@tag_stack_pool << stack if @@tag_stack_pool.size < TAG_STACK_POOL_LIMIT
+    end
+  end
+
+  def self.with_request_tags(context : HTTP::Server::Context, request_id : String, path : String, & : -> T) : T forall T
+    log_tags = @@log_tags_mutex.synchronize { @@log_tags }
+    return yield if log_tags.empty?
+
+    tags = take_tag_stack
+    begin
+      log_tags.each do |tag|
+        if value = resolve_log_tag(tag, context, request_id, path)
+          tags << value
+        end
+      end
+      if tags.empty?
+        return_tag_stack(tags)
+        return yield
+      end
+    rescue ex
+      tags.clear
+      return_tag_stack(tags)
+      raise ex
+    end
+
+    key = Fiber.current.object_id
+    added = tags.size
+    adopted = false
+    stack = @@tag_mutex.synchronize do
+      if existing = @@tag_stacks[key]?
+        existing.concat(tags)
+        existing
+      else
+        adopted = true
+        @@tag_stacks[key] = tags
+        tags
+      end
+    end
+    unless adopted
+      tags.clear
+      return_tag_stack(tags)
+    end
+
+    begin
+      yield
+    ensure
+      @@tag_mutex.synchronize do
+        current = @@tag_stacks[key]?
+        if current
+          added.times { current.pop? }
+          if current.empty?
+            @@tag_stacks.delete(key)
+            @@tag_stack_pool << current if @@tag_stack_pool.size < TAG_STACK_POOL_LIMIT
+          end
+        end
       end
     end
   end
@@ -359,12 +439,7 @@ module Saci
       request = context.request
       request_id = request.headers["X-Request-Id"]? || Saci.request_id
       request.headers["X-Request-Id"] = request_id
-      tags = Saci.request_tags(context, request_id, request.path || "/")
-      if tags.empty?
-        previous_def
-      else
-        Saci.tagged_list(tags) { previous_def }
-      end
+      Saci.with_request_tags(context, request_id, request.path || "/") { previous_def }
     end
   end
 

@@ -26,12 +26,20 @@ class RangeFilesController < Saci::Controller
     response.headers["ETag"] = %("v1")
     send_file File.join(RANGE_SPEC_ROOT, "data.bin"), content_type: "application/x-custom"
   end
+
+  def cached
+    path = File.join(RANGE_SPEC_ROOT, "data.bin")
+    info = File.info(path)
+    return unless stale?(etag: Saci::HTTPRange.file_etag(info), last_modified: info.modification_time, strong: true)
+    send_file path
+  end
 end
 
 def range_router : Saci::Router
   Saci::Router.new.draw do |r|
     r.get "/files/show", RangeFilesController, :show
     r.get "/files/tagged", RangeFilesController, :tagged
+    r.get "/files/cached", RangeFilesController, :cached
     r.get "/files/geojson", RangeFilesController, :geojson
   end
 end
@@ -250,6 +258,27 @@ describe "send_file byte ranges" do
       tagged.headers["ETag"].should eq(%("v1"))
       tagged.headers["Content-Type"].should eq("application/x-custom")
       app.get("/files/tagged", range_headers("bytes=0-1", if_range: %("v0"))).status_code.should eq(200)
+    end
+  end
+
+  it "keeps headers, HEAD and 304 behavior for send_file" do
+    Saci::TestSession.serve(range_router, config: range_config) do |app|
+      full = app.get("/files/cached")
+      full.status_code.should eq(200)
+      full.headers["Content-Type"].should eq("application/octet-stream")
+      full.headers["Accept-Ranges"].should eq("bytes")
+      full.headers["Content-Length"].should eq("1000")
+      full.body.should eq(RANGE_SPEC_BODY)
+
+      cached = app.get("/files/cached", HTTP::Headers{"If-None-Match" => full.headers["ETag"]})
+      cached.status_code.should eq(304)
+      cached.body.should be_empty
+
+      head = app.head("/files/cached")
+      head.status_code.should eq(200)
+      head.headers["Content-Length"].should eq("1000")
+      head.headers["Accept-Ranges"].should eq("bytes")
+      head.body.should be_empty
     end
   end
 end

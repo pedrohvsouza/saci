@@ -118,6 +118,7 @@ module Saci
       end
       return plan if request.method == "HEAD" || plan.length == 0
       File.open(path, "rb") do |file|
+        file.read_buffering = false
         file.seek(plan.offset) if plan.offset > 0
         IO.copy(file, response, plan.length)
       end

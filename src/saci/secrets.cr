@@ -98,21 +98,52 @@ module Saci
     # `payload--hmac(payload)` with a URL-safe payload encoding.
     def self.sign(payload : String) : String
       encoded = Base64.urlsafe_encode(payload, false)
-      "#{encoded}--#{OpenSSL::HMAC.hexdigest(:sha256, secret_key_base, encoded)}"
+      digest = OpenSSL::HMAC.digest(:sha256, secret_key_base, encoded)
+      String.build(encoded.bytesize + 66) do |io|
+        io << encoded << "--"
+        append_hex(io, digest)
+      end
+    end
+
+    private def self.append_hex(io : IO, digest : Bytes) : Nil
+      hex = "0123456789abcdef"
+      digest.each do |byte|
+        io.write_byte(hex.to_unsafe[byte >> 4])
+        io.write_byte(hex.to_unsafe[byte & 0x0f])
+      end
+    end
+
+    private def self.hex_nibble(value : UInt8) : UInt8
+      value < 10 ? (48_u8 + value) : (87_u8 + value)
+    end
+
+    private def self.constant_time_hex_match?(digest : Bytes, signature : Bytes) : Bool
+      return false unless signature.size == digest.size * 2
+      diff = 0_u8
+      index = 0
+      digest.each do |byte|
+        high = byte >> 4
+        low = byte & 0x0f
+        diff |= hex_nibble(high) ^ signature[index]
+        diff |= hex_nibble(low) ^ signature[index + 1]
+        index += 2
+      end
+      ::Crypto::Subtle.constant_time_byte_eq(diff, 0) == 1
     end
 
     # Returns the payload, or nil when tampered/malformed.
     def self.verify_signed(signed : String) : String?
       # Signature is fixed-width (SHA256 hex); split from the right so `--`
       # inside the payload encoding can never confuse parsing.
-      return nil if signed.bytesize < 67
-      sig = signed[-64..]
-      return nil unless signed[-66...-64] == "--"
-      encoded = signed[0...-66]
+      size = signed.bytesize
+      return nil if size < 67
+      bytes = signed.to_slice
+      return nil unless bytes[size - 66] == '-'.ord.to_u8 && bytes[size - 65] == '-'.ord.to_u8
+      encoded = bytes[0, size - 66]
       return nil if encoded.empty?
-      expected = OpenSSL::HMAC.hexdigest(:sha256, secret_key_base, encoded)
-      return nil unless ::Crypto::Subtle.constant_time_compare(expected, sig)
-      String.new(Base64.decode(encoded))
+      digest = OpenSSL::HMAC.digest(:sha256, secret_key_base, encoded)
+      return nil unless constant_time_hex_match?(digest, bytes[size - 64, 64])
+      Base64.decode_string(encoded)
     rescue
       nil
     end
