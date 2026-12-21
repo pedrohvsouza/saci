@@ -3,6 +3,14 @@ require "file"
 require "../src/saci"
 require "./support/spec_tmp"
 
+{% if env("PG_URL") %}
+  require "pg"
+{% end %}
+
+{% if env("MYSQL_URL") %}
+  require "mysql"
+{% end %}
+
 def with_mx_db(& : DB::Database -> T) : T forall T
   path = File.join(SPEC_TMP, "saci_mx_#{Random.rand(1_000_000_000)}.db")
   File.delete(path) if File.exists?(path)
@@ -26,6 +34,76 @@ end
 class MxExecute < Saci::Record::Migration
   def change
     execute "CREATE TABLE mx_raw (id INTEGER PRIMARY KEY, name TEXT)"
+  end
+end
+
+class MxScript < Saci::Record::Migration
+  def up
+    execute <<-SQL
+      CREATE TABLE mx_script_items (id INTEGER PRIMARY KEY, name TEXT);
+      CREATE INDEX mx_script_items_name_idx ON mx_script_items (name);
+      CREATE VIEW mx_script_item_names AS SELECT name FROM mx_script_items;
+      SQL
+  end
+
+  def down
+    execute <<-SQL
+      DROP VIEW mx_script_item_names;
+      DROP TABLE mx_script_items;
+      SQL
+  end
+end
+
+class MxPgScriptSql < Saci::Record::Migration
+  def up
+    execute <<-SQL
+      CREATE TABLE mx_script_pg_items (id BIGSERIAL PRIMARY KEY, name TEXT);
+      CREATE INDEX mx_script_pg_items_name_idx ON mx_script_pg_items (name);
+      CREATE VIEW mx_script_pg_names AS SELECT name FROM mx_script_pg_items;
+      SQL
+  end
+
+  def down
+    execute <<-SQL
+      DROP VIEW mx_script_pg_names;
+      DROP TABLE mx_script_pg_items;
+      SQL
+  end
+end
+
+class MxPgScriptFunction < Saci::Record::Migration
+  def up
+    execute <<-SQL
+      CREATE TABLE mx_script_pg_extra (id INTEGER);
+      CREATE OR REPLACE FUNCTION mx_script_double(n INTEGER) RETURNS INTEGER
+      LANGUAGE sql AS $$
+        SELECT n * 2;
+      $$;
+      SQL
+  end
+
+  def down
+    execute <<-SQL
+      DROP FUNCTION mx_script_double(INTEGER);
+      DROP TABLE mx_script_pg_extra;
+      SQL
+  end
+end
+
+class MxMyScriptSql < Saci::Record::Migration
+  def up
+    execute <<-SQL
+      CREATE TABLE mx_script_my_items (id INT PRIMARY KEY, name VARCHAR(80));
+      CREATE INDEX mx_script_my_items_name_idx ON mx_script_my_items (name);
+      CREATE VIEW mx_script_my_names AS SELECT name FROM mx_script_my_items;
+      SQL
+  end
+
+  def down
+    execute <<-SQL
+      DROP VIEW mx_script_my_names;
+      DROP TABLE mx_script_my_items;
+      SQL
   end
 end
 
@@ -273,6 +351,84 @@ describe "migration DSL depth (G35)" do
       end
     end
   end
+
+  it "runs multi-statement execute scripts and their up/down on SQLite" do
+    with_mx_db do |db|
+      Saci::Record::Migrator.migrate(db, [MxScript] of Saci::Record::Migration.class)
+      Saci::Record::Introspection.table_exists?(db, "mx_script_items").should be_true
+      Saci::Record::Introspection.index_exists?(db, "mx_script_items", name: "mx_script_items_name_idx").should be_true
+      Saci::Record::Introspection.view_exists?(db, "mx_script_item_names").should be_true
+      db.exec("INSERT INTO mx_script_items (name) VALUES ('row')")
+      db.scalar("SELECT name FROM mx_script_item_names").should eq("row")
+
+      Saci::Record::Migrator.rollback(db, [MxScript] of Saci::Record::Migration.class)
+      Saci::Record::Introspection.table_exists?(db, "mx_script_items").should be_false
+      Saci::Record::Introspection.view_exists?(db, "mx_script_item_names").should be_false
+    end
+  end
+
+  {% if env("PG_URL") %}
+    it "runs multi-statement execute scripts and their up/down on PostgreSQL" do
+      db = Saci::Record.establish_connection("mx_script_pg", ENV["PG_URL"])
+      cleanup = -> do
+        Saci::Record.exec_compat(db, "DROP VIEW IF EXISTS mx_script_pg_names")
+        Saci::Record.exec_compat(db, "DROP TABLE IF EXISTS mx_script_pg_items")
+        Saci::Record.exec_compat(db, "DROP TABLE IF EXISTS mx_script_pg_extra")
+        Saci::Record.exec_compat(db, "DROP FUNCTION IF EXISTS mx_script_double(INTEGER)")
+        Saci::Record.exec_compat(db, "DELETE FROM schema_migrations WHERE name LIKE 'MxPgScript%'") rescue nil
+        nil
+      end
+      cleanup.call
+      begin
+        Saci::Record::Migrator.migrate(db, [
+          MxPgScriptSql,
+          MxPgScriptFunction,
+        ] of Saci::Record::Migration.class)
+        Saci::Record::Introspection.table_exists?(db, "mx_script_pg_items").should be_true
+        Saci::Record::Introspection.index_exists?(db, "mx_script_pg_items", name: "mx_script_pg_items_name_idx").should be_true
+        Saci::Record::Introspection.view_exists?(db, "mx_script_pg_names").should be_true
+        Saci::Record.select_value("SELECT mx_script_double(21)", db: db).should eq(42)
+
+        Saci::Record::Migrator.rollback(db, [
+          MxPgScriptSql,
+          MxPgScriptFunction,
+        ] of Saci::Record::Migration.class, steps: 2)
+        Saci::Record::Introspection.table_exists?(db, "mx_script_pg_items").should be_false
+        Saci::Record::Introspection.view_exists?(db, "mx_script_pg_names").should be_false
+        Saci::Record.select_value("SELECT to_regprocedure('mx_script_double(integer)')", db: db).should be_nil
+      ensure
+        cleanup.call
+        Saci::Record.remove_connection("mx_script_pg")
+      end
+    end
+  {% end %}
+
+  {% if env("MYSQL_URL") %}
+    it "runs multi-statement execute scripts and their up/down on MySQL" do
+      db = Saci::Record.establish_connection("mx_script_my", ENV["MYSQL_URL"])
+      cleanup = -> do
+        Saci::Record.exec_compat(db, "DROP VIEW IF EXISTS mx_script_my_names") rescue nil
+        Saci::Record.exec_compat(db, "DROP TABLE IF EXISTS mx_script_my_items") rescue nil
+        Saci::Record.exec_compat(db, "DELETE FROM schema_migrations WHERE name = 'MxMyScriptSql'") rescue nil
+        nil
+      end
+      cleanup.call
+      begin
+        Saci::Record::Migrator.migrate(db, [MxMyScriptSql] of Saci::Record::Migration.class)
+        Saci::Record::Introspection.table_exists?(db, "mx_script_my_items").should be_true
+        Saci::Record::Introspection.view_exists?(db, "mx_script_my_names").should be_true
+        Saci::Record.exec_compat(db, "INSERT INTO mx_script_my_items (id, name) VALUES (1, 'row')")
+        Saci::Record.select_value("SELECT name FROM mx_script_my_names", db: db).should eq("row")
+
+        Saci::Record::Migrator.rollback(db, [MxMyScriptSql] of Saci::Record::Migration.class)
+        Saci::Record::Introspection.table_exists?(db, "mx_script_my_items").should be_false
+        Saci::Record::Introspection.view_exists?(db, "mx_script_my_names").should be_false
+      ensure
+        cleanup.call
+        Saci::Record.remove_connection("mx_script_my")
+      end
+    end
+  {% end %}
 
   it "runs reversible up blocks and queues down blocks for rollback" do
     with_mx_db do |db|

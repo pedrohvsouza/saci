@@ -196,13 +196,20 @@ module Saci
         end
       end
 
-      # Runs raw SQL. Irreversible inside `change` (Rails behavior) — use
-      # `reversible` or `up`/`down`.
+      # Runs raw SQL (one or more statements). Irreversible inside `change`
+      # (Rails behavior) — use `reversible` or `up`/`down`. On PostgreSQL
+      # the script runs through the simple query protocol, so multiple
+      # statements, `DO` blocks and function bodies need no splitting.
       def execute(sql : String) : Nil
         if @inverting
           raise IrreversibleMigration.new("Cannot auto-invert execute(#{sql.inspect}); wrap it in reversible or define up/down.")
         end
-        Record.exec_compat(@db, sql)
+        Record.exec_script(@db, sql)
+      end
+
+      # Alias for `execute` for scripts that run several statements.
+      def execute_script(sql : String) : Nil
+        execute(sql)
       end
 
       # Reverts another migration (runs its `down` now) or, with a block,

@@ -423,6 +423,125 @@ module Saci
       db.query(apply_placeholders(sql, adapter_of(db)), args: args) { |rs| yield rs }
     end
 
+    # Runs one or more SQL statements without bind values. PostgreSQL uses
+    # the simple query protocol, so multi-statement scripts, `DO` blocks
+    # and function bodies run as-is; SQLite runs the script through
+    # `sqlite3_exec` and MySQL executes each statement after splitting.
+    #
+    # ```
+    # Saci::Record.exec_script(db, <<-SQL)
+    # CREATE TABLE events (id BIGSERIAL PRIMARY KEY);
+    # CREATE INDEX events_id_idx ON events (id);
+    # SQL
+    # ```
+    def self.exec_script(db : DB::Database | DB::Connection, sql : String) : Nil
+      if db.is_a?(DB::Connection)
+        exec_script_on(db, sql)
+      elsif tx = tx_for_database(db)
+        exec_script_on(tx, sql)
+      else
+        db.using_connection { |conn| exec_script_on(conn, sql) }
+      end
+    end
+
+    # Runs a SQL script on the current connection.
+    def self.exec_script(sql : String, *, db : DB::Database | DB::Connection = connection) : Nil
+      exec_script(db, sql)
+    end
+
+    private def self.exec_script_on(conn : DB::Connection, sql : String) : Nil
+      case adapter_of(conn)
+      when :postgres
+        {% if @top_level.has_constant?("PG") %}
+          pg = conn.as?(PG::Connection) || raise ArgumentError.new("exec_script needs a PostgreSQL connection (got #{conn.class})")
+          pg.exec_all(sql)
+        {% else %}
+          raise NotImplementedError.new("exec_script on PostgreSQL needs the pg driver: add `require \"pg\"` to your app")
+        {% end %}
+      when :sqlite
+        sq = conn.as?(SQLite3::Connection) || raise ArgumentError.new("exec_script needs a SQLite connection (got #{conn.class})")
+        unless LibSQLite3.exec(sq.to_unsafe, sql, nil, nil, nil) == 0
+          raise SQLite3::Exception.new(sq)
+        end
+      when :mysql
+        split_sql_statements(sql).each do |statement|
+          next if statement.strip.empty?
+          conn.exec(statement)
+        end
+      end
+    end
+
+    # Splits a SQL script on top-level semicolons without touching quoted
+    # strings, identifiers or comments (used where the driver has no
+    # multi-statement protocol).
+    private def self.split_sql_statements(sql : String) : Array(String)
+      statements = [] of String
+      current = String::Builder.new
+      i = 0
+      size = sql.bytesize
+      bytes = sql.to_slice
+      while i < size
+        b = bytes[i]
+        case b
+        when 39_u8, 34_u8, 96_u8 # ' " `
+          quote = b
+          current.write_byte(b)
+          i += 1
+          while i < size
+            c = bytes[i]
+            current.write_byte(c)
+            if c == 92_u8 && quote != 96_u8 && i + 1 < size # backslash escape
+              i += 1
+              current.write_byte(bytes[i])
+            elsif c == quote
+              if i + 1 < size && bytes[i + 1] == quote
+                i += 1
+                current.write_byte(bytes[i])
+              else
+                i += 1
+                break
+              end
+            end
+            i += 1
+          end
+          next
+        when 45_u8 # -- line comment
+          if i + 1 < size && bytes[i + 1] == 45_u8
+            while i < size && bytes[i] != 10_u8
+              current.write_byte(bytes[i])
+              i += 1
+            end
+            next
+          end
+        when 47_u8 # /* block comment */
+          if i + 1 < size && bytes[i + 1] == 42_u8
+            current.write_byte(b)
+            current.write_byte(bytes[i + 1])
+            i += 2
+            while i < size
+              current.write_byte(bytes[i])
+              if bytes[i] == 42_u8 && i + 1 < size && bytes[i + 1] == 47_u8
+                current.write_byte(bytes[i + 1])
+                i += 2
+                break
+              end
+              i += 1
+            end
+            next
+          end
+        when 59_u8 # ;
+          statements << current.to_s
+          current = String::Builder.new
+          i += 1
+          next
+        end
+        current.write_byte(b)
+        i += 1
+      end
+      statements << current.to_s
+      statements
+    end
+
     def self.scalar_compat(db : DB::Database | DB::Connection, sql : String, args : Array(Value) = [] of Value)
       db.scalar(apply_placeholders(sql, adapter_of(db)), args: args)
     end
