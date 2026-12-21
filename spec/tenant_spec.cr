@@ -2,6 +2,7 @@ require "spec"
 require "file"
 require "uuid"
 require "../src/saci"
+require "../src/saci/job"
 
 {% if env("PG_URL") %}
   require "pg"

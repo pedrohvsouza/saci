@@ -769,6 +769,38 @@ module Saci
         puts "  note: require #{path} before the #{File.dirname(path)}/* glob in your entrypoint and spec/spec_helper.cr"
       end
 
+      # Adds `require "saci/<feature>"` idempotently after the leading
+      # `require "saci"` line of each existing file. Generated code that
+      # uses an opt-in feature (job, otp, ...) calls this for the app's
+      # entrypoint and its standalone runners/spec helper.
+      def self.ensure_feature_require!(feature : String, *paths : String) : Nil
+        line = %(require "saci/#{feature}")
+        all_line = %(require "saci/all")
+        paths.each do |path|
+          next unless File.exists?(path)
+          current = File.read(path)
+          if current.lines.any? { |entry| stripped = entry.strip; stripped == line || stripped == all_line }
+            puts "  note: #{path} already has require \"saci/#{feature}\""
+            next
+          end
+          if pretend?
+            puts "  update #{path} (add #{line})"
+            next
+          end
+          updated = if current.lines.any? { |entry| entry.strip == %(require "saci") }
+                      current.sub(/(?m)^require "saci"\r?\n/, "require \"saci\"\n#{line}\n")
+                    else
+                      "#{line}\n" + current
+                    end
+          File.write(path, updated)
+          puts "  update #{path} (add #{line})"
+        end
+      end
+
+      def self.main_file : String
+        File.join("src", "#{Util.shard_name(Dir.current)}.cr")
+      end
+
       def self.channel(args : Array(String)) : Nil
         raw_name = args.shift? || raise Error.new("Usage: saci generate channel Name")
         base = Util.class_name(Util.file_name(raw_name.sub(/Channel$/i, "")))
@@ -842,6 +874,8 @@ module Saci
           spec_path = "spec/jobs/#{Util.file_name(class_name)}_spec.cr"
           write_file(spec_path, job_spec_source(class_name))
         end
+
+        ensure_feature_require!("job", main_file, "spec/spec_helper.cr")
       end
 
       def self.job_source(class_name : String) : String
@@ -2409,6 +2443,7 @@ module Saci
         end
         ensure_app_layout!
         create_migration_file("CreateSaciOtpCodes", otp_migration_source)
+        ensure_feature_require!("otp", main_file, "db/migrate.cr", "spec/spec_helper.cr")
       end
 
       def self.otp_migration_source : String

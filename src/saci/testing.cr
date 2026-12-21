@@ -13,6 +13,7 @@
 # coordinator owns that file). Everything in this shelf is spec-only and
 # pulls in the `spec` stdlib for assertion failures.
 require "spec"
+require "./job"
 
 require "./testing/queries"
 require "./testing/record_hooks"

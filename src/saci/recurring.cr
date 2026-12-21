@@ -1,3 +1,5 @@
+require "../saci"
+require "./job"
 require "mutex"
 require "set"
 
@@ -824,3 +826,6 @@ module Saci
     end
   end
 end
+
+require "./recurring_db"
+require "./recurring_dashboard"

@@ -378,17 +378,36 @@ module Saci
           "Saci::Record.connect_app(env_name, \"#{default_url}\")\n"
         end
 
-        # Driver require, plus `saci/geo` when the app's entrypoint loads it
-        # (models may declare geometry columns).
+        # Optional `require "saci/<feature>"` lines declared by the app's
+        # entrypoint, in declaration order (deduplicated).
+        def self.optional_features(name : String) : Array(String)
+          entry = File.join("src", "#{name}.cr")
+          return [] of String unless File.exists?(entry)
+          features = [] of String
+          File.read(entry).each_line do |line|
+            if m = line.match(/\A\s*require\s+"saci\/([^"]+)"/)
+              features << m[1] unless features.includes?(m[1])
+            end
+          end
+          features
+        end
+
+        # Driver require, plus every opt-in feature the app's entrypoint
+        # requires (models may declare geometry columns, job classes, ...).
+        # `saci/geo` stays last for the historical runner line shape.
         def self.driver_require_line(name : String) : String
           line = New.db_driver_require(db_kind(name))
-          line += Util.internal_require("geo") + "\n" if geo?(name)
+          features = optional_features(name)
+          ordered = features.reject { |feature| feature == "geo" }
+          ordered << "geo" if features.includes?("geo")
+          ordered.each do |feature|
+            line += Util.internal_require(feature) + "\n"
+          end
           line
         end
 
         def self.geo?(name : String) : Bool
-          entry = File.join("src", "#{name}.cr")
-          File.exists?(entry) && File.read(entry).includes?("require \"saci/geo\"")
+          optional_features(name).includes?("geo")
         end
 
         # File-relative require from tmp/ to the user file (Crystal has no

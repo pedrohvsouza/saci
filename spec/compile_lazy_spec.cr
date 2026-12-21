@@ -1,6 +1,7 @@
 require "spec"
 require "file"
 require "../src/saci"
+require "../src/saci/recurring"
 require "../src/saci/geo"
 require "./support/spec_tmp"
 

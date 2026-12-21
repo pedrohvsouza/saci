@@ -1,6 +1,7 @@
 require "spec"
 require "file_utils"
 require "../src/saci"
+require "../src/saci/job"
 require "../src/saci/cli/util"
 require "../src/saci/cli/new_command"
 require "../src/saci/cli/generate_command"

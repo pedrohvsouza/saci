@@ -2,6 +2,8 @@ require "spec"
 require "db"
 require "sqlite3"
 require "../src/saci"
+require "../src/saci/job"
+require "../src/saci/mailbox"
 require "./support/spec_tmp"
 
 class SchemaCheckWidget < Saci::Record::Base

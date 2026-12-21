@@ -3,6 +3,7 @@ require "file_utils"
 require "compress/zlib"
 require "digest/crc32"
 require "../src/saci"
+require "../src/saci/storage"
 
 SV_TMP = File.join(Dir.tempdir, "saci-storage-variants-#{Process.pid}")
 SV_DB  = File.join(Dir.tempdir, "saci_storage_variants_#{Process.pid}.db")

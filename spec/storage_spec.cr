@@ -1,6 +1,7 @@
 require "spec"
 require "file_utils"
 require "../src/saci"
+require "../src/saci/storage"
 require "./support/spec_tmp"
 
 STORAGE_TMP = "#{SPEC_TMP}/saci-storage"

@@ -304,5 +304,3 @@ module Saci
     end
   end
 end
-
-require "./action_text"

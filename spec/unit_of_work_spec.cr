@@ -1,5 +1,6 @@
 require "spec"
 require "../src/saci"
+require "../src/saci/job"
 require "../src/saci/cable_testing"
 
 class UowSpecController < Saci::Controller

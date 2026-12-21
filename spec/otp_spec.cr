@@ -1,6 +1,7 @@
 require "spec"
 require "file_utils"
 require "../src/saci"
+require "../src/saci/otp"
 
 {% if env("PG_URL") %}
   require "pg"

@@ -1,5 +1,6 @@
 require "spec"
 require "../src/saci"
+require "../src/saci/job"
 
 class SaciMetricsDemoController < Saci::Controller
   def index

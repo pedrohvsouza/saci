@@ -1120,7 +1120,11 @@ describe "saci runners in a --geo app" do
       FileUtils.rm_rf(dir)
     end
     with_extras_app("nogeo") do |app_dir|
-      Dir.cd(app_dir) { Saci::CLI::Inspect::Runner.driver_require_line("nogeo").should eq("") }
+      Dir.cd(app_dir) do
+        line = Saci::CLI::Inspect::Runner.driver_require_line("nogeo")
+        line.should contain("saci/job")
+        line.should_not contain("saci/geo")
+      end
     end
   end
 end

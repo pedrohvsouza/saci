@@ -8,6 +8,8 @@
 # multidatabase. See `examples/forem_lite_app.cr` (runnable server) and
 # `spec/forem_lite_spec.cr` (full validation suite).
 require "../src/saci"
+require "../src/saci/job"
+require "../src/saci/storage"
 
 class LiteCreatePrimary < Record::Migration
   def change
