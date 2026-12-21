@@ -921,7 +921,7 @@ module Saci
     def find_ws(path : String) : {WsHandler, Hash(String, String)}?
       @ws_routes.each do |regex, names, _, handler|
         if m = regex.match(path)
-          path_params = {} of String => String
+          path_params = Hash(String, String).new(initial_capacity: names.size)
           names.each do |name|
             path_params[name] = URI.decode(m[name]? || "")
           end
@@ -936,11 +936,7 @@ module Saci
     def find_path(path : String) : {Route, Hash(String, String)}?
       @routes.each do |route|
         if m = route.regex.match(path)
-          path_params = route.defaults.dup
-          route.param_names.each do |name|
-            path_params[name] = URI.decode(m[name]? || "")
-          end
-          return {route, path_params}
+          return {route, extract_path_params(route, m)}
         end
       end
       nil
@@ -950,8 +946,10 @@ module Saci
     # through a hidden `_method` param (also what `form_with`/`link_to` emit).
     def override_method(request : HTTP::Request, params : Params) : String?
       return nil unless request.method == "POST"
-      case params["_method"]?.try(&.upcase)
-      when "PUT", "PATCH", "DELETE" then params["_method"].upcase
+      return nil unless raw = params["_method"]?
+      upcased = raw.upcase
+      case upcased
+      when "PUT", "PATCH", "DELETE" then upcased
       else                               nil
       end
     end
@@ -1047,10 +1045,29 @@ module Saci
     # A `HEAD` with no route of its own uses the `GET` route (as Rails does);
     # `Middleware::Head` drops the body.
     def find(method : String, path : String) : {Route, Hash(String, String)}?
-      verb = method.upcase
+      verb = upcase_method(method)
       found = find_verb(verb, path)
       found = find_verb("GET", path) if found.nil? && verb == "HEAD"
       found
+    end
+
+    private def upcase_method(method : String) : String
+      method.each_byte do |byte|
+        return method.upcase if 97_u8 <= byte <= 122_u8
+      end
+      method
+    end
+
+    private def same_method?(left : String, right : String) : Bool
+      left.compare(right, case_insensitive: true) == 0
+    end
+
+    private def extract_path_params(route : Route, match : Regex::MatchData) : Hash(String, String)
+      path_params = route.defaults.dup
+      route.param_names.each do |name|
+        path_params[name] = URI.decode(match[name]? || "")
+      end
+      path_params
     end
 
     private def find_verb(verb : String, path : String) : {Route, Hash(String, String)}?
@@ -1060,11 +1077,7 @@ module Saci
         next unless path.starts_with?(entry.prefix)
         route = entry.route
         if m = route.regex.match(path)
-          path_params = route.defaults.dup
-          route.param_names.each do |name|
-            path_params[name] = URI.decode(m[name]? || "")
-          end
-          return {route, path_params}
+          return {route, extract_path_params(route, m)}
         end
       end
       nil
@@ -1319,13 +1332,13 @@ module Saci
       elsif path_match = (find(request.method, path) || find_path(path))
         _, path_params = path_match
         params = Params.build(request, path_params)
-        if log
+        if log && !params.empty?
           logged_params = params.to_h
           logged_path_params = path_params
         end
         method = override_method(request, params) || request.method
         # Reuse the first lookup unless `_method` changed the verb.
-        found = path_match[0].http_method == method.upcase ? path_match : find(method, path)
+        found = same_method?(path_match[0].http_method, method) ? path_match : find(method, path)
         if found
           route, _ = found
           begin
@@ -1337,8 +1350,8 @@ module Saci
           render_not_found(context, method, path)
         end
       elsif fb = @fallback
-        params = Params.build(request, {} of String => String)
-        logged_params = params.to_h if log
+        params = Params.build(request, EMPTY_LOGGED_PARAMS)
+        logged_params = params.to_h if log && !params.empty?
         begin
           fb.call(context, params)
         rescue ex : Exception
