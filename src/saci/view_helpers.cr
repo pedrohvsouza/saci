@@ -696,6 +696,31 @@ module Saci
     end
 
     private def self.build_tag(name : String, options, content : String?, *, escape_content : Bool, defaults : Hash(String, String)? = nil) : String
+      if content && content.bytesize > 256
+        head = String.build do |io|
+          io << '<' << name
+          if defaults
+            defaults.each do |key, value|
+              next if has_attribute?(options, key)
+              io << ' ' << key << %(=")
+              HTML.escape(value, io)
+              io << '"'
+            end
+          end
+          render_attributes(io, options) if options
+          io << '>'
+        end
+        body_size = escape_content ? escaped_bytesize(content) : content.bytesize
+        return String.build(head.bytesize + body_size + name.bytesize + 3) do |io|
+          io << head
+          if escape_content
+            HTML.escape(content, io)
+          else
+            io << content
+          end
+          io << "</" << name << '>'
+        end
+      end
       String.build do |io|
         io << '<' << name
         if defaults
@@ -717,6 +742,21 @@ module Saci
           io << "</" << name << '>'
         end
       end
+    end
+
+    private def self.escaped_bytesize(string : String) : Int32
+      total = 0
+      string.each_byte do |byte|
+        total += case byte
+                 when '&'.ord  then 5
+                 when '<'.ord  then 4
+                 when '>'.ord  then 4
+                 when '"'.ord  then 6
+                 when '\''.ord then 5
+                 else               1
+                 end
+      end
+      total
     end
 
     private def self.render_attributes(io : IO, options) : Nil
