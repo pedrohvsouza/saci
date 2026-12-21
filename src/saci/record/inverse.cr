@@ -1,5 +1,5 @@
 module Saci::Record
-  @@inverse_names = {} of Tuple(String, String, String) => String?
+  @@inverse_names = Atomic(Hash(Tuple(String, String, String), String?)).new({} of Tuple(String, String, String) => String?)
   @@inverse_mutex = Mutex.new
 
   # Name of the `belongs_to` on `klass` that points back at a record of
@@ -7,9 +7,8 @@ module Saci::Record
   # ambiguous. Cached per (class, owner table, foreign key).
   def self.inverse_name(klass : Base.class, owner_table : String, fk : String) : String?
     key = {klass.name, owner_table, fk}
-    @@inverse_mutex.synchronize do
-      return @@inverse_names[key] if @@inverse_names.has_key?(key)
-    end
+    snapshot = @@inverse_names.get(:acquire)
+    return snapshot[key]? if snapshot.has_key?(key)
     found = nil
     ambiguous = false
     klass.__saci_assoc_kinds.each do |name, kind|
@@ -21,7 +20,11 @@ module Saci::Record
       found = name
     end
     found = nil if ambiguous
-    @@inverse_mutex.synchronize { @@inverse_names[key] = found }
+    @@inverse_mutex.synchronize do
+      updated = @@inverse_names.get(:relaxed).dup
+      updated[key] = found
+      @@inverse_names.set(updated, :release)
+    end
     found
   end
 

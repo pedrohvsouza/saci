@@ -173,7 +173,7 @@ module Saci
     # Name a database is registered under (`establish_connection`/`connect`),
     # nil for an unregistered database or a transaction connection.
     def self.database_name_of(db : DB::Database | DB::Connection) : String?
-      @@databases_mutex.synchronize { @@databases.find { |_, d| d.same?(db) }.try(&.[0]) }
+      @@databases.get(:acquire).find { |_, d| d.same?(db) }.try(&.[0])
     end
 
     # Every table in the database mapped to its column NAMES (types are not

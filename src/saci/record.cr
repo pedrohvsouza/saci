@@ -165,7 +165,7 @@ module Saci
     # Open transactions: (database, connection) pairs keyed by fiber, so
     # concurrent fibers never share one and nested blocks reuse the right
     # database's transaction. Entries push/pop symmetrically — no leaks.
-    @@tx_stacks = {} of UInt64 => Array(Tuple(DB::Database, DB::Connection))
+    @@tx_stacks = Atomic(Hash(UInt64, Array(Tuple(DB::Database, DB::Connection)))).new({} of UInt64 => Array(Tuple(DB::Database, DB::Connection)))
     @@tx_mutex = Mutex.new
 
     # Named databases. `"primary"` is the default; `connection=` assigns it.
@@ -174,13 +174,13 @@ module Saci
     # ```
     # Saci::Record.establish_connection("analytics", "sqlite3://./db/analytics.db")
     # ```
-    @@databases = {} of String => DB::Database
+    @@databases = Atomic(Hash(String, DB::Database)).new({} of String => DB::Database)
     @@databases_mutex = Mutex.new
 
     # Connection URLs per database name (adapter detection; see
     # `adapter_for_url`). `connection=` records the URL when given it.
     @@database_urls = {} of String => String
-    @@database_adapters = {} of String => Adapter
+    @@database_adapters = Atomic(Hash(String, Adapter)).new({} of String => Adapter)
     @@database_urls_mutex = Mutex.new
 
     # Detects the adapter from a connection URL scheme. Raises on unknown
@@ -197,17 +197,23 @@ module Saci
     # Adapter of a named database (`:sqlite` when no URL was recorded —
     # e.g. `connection=` without one — preserving single-DB behavior).
     def self.adapter_for_name(name : String) : Adapter
+      if adapter = @@database_adapters.get(:acquire)[name]?
+        return adapter
+      end
       @@database_urls_mutex.synchronize do
-        if adapter = @@database_adapters[name]?
+        current = @@database_adapters.get(:relaxed)
+        if adapter = current[name]?
           return adapter
         end
-        if url = @@database_urls[name]?
-          adapter = adapter_for_url(url)
-          @@database_adapters[name] = adapter
-          adapter
-        else
-          :sqlite
-        end
+        adapter = if url = @@database_urls[name]?
+                    adapter_for_url(url)
+                  else
+                    :sqlite
+                  end
+        updated = current.dup
+        updated[name] = adapter
+        @@database_adapters.set(updated, :release)
+        adapter
       end
     end
 
@@ -217,13 +223,12 @@ module Saci
     # database (and pooled connections to their context database).
     def self.adapter_of(db : DB::Database | DB::Connection) : Adapter
       if db.is_a?(DB::Database)
-        found_name = @@databases_mutex.synchronize do
-          if @@databases["primary"]? == db
-            "primary"
-          else
-            @@databases.each_key.find { |name| @@databases[name]? == db }
-          end
-        end
+        snapshot = @@databases.get(:acquire)
+        found_name = if snapshot["primary"]? == db
+                       "primary"
+                     else
+                       snapshot.each_key.find { |name| snapshot[name]? == db }
+                     end
         if found_name
           adapter_for_name(found_name)
         else
@@ -234,12 +239,7 @@ module Saci
           end
         end
       else
-        owner = @@tx_mutex.synchronize do
-          @@tx_stacks[Fiber.current.object_id]?.try do |stack|
-            stack.find { |(_, conn)| conn == db }.try(&.[0])
-          end
-        end
-        if owner
+        if owner = tx_database_for(db)
           adapter_of(owner)
         elsif (context = db.context).is_a?(DB::Database)
           adapter_of(context)
@@ -391,7 +391,7 @@ module Saci
     end
 
     # Fiber-local default-database override (`connected_to`).
-    @@connected_db = {} of UInt64 => String
+    @@connected_db = Atomic(Hash(UInt64, String)).new({} of UInt64 => String)
     @@connected_mutex = Mutex.new
 
     # `search_path:` (PostgreSQL only) sets the schema search path of
@@ -406,34 +406,52 @@ module Saci
       apply_sqlite_tuning(db, url) if adapter == :sqlite
       apply_search_path(db, search_path) if search_path
       cancel_pending_app_connection if name == "primary"
-      @@databases_mutex.synchronize { @@databases[name] = db }
+      @@databases_mutex.synchronize do
+        updated = @@databases.get(:relaxed).dup
+        updated[name] = db
+        @@databases.set(updated, :release)
+      end
       @@database_urls_mutex.synchronize do
         @@database_urls[name] = url
-        @@database_adapters[name] = adapter
+        updated = @@database_adapters.get(:relaxed).dup
+        updated[name] = adapter
+        @@database_adapters.set(updated, :release)
       end
       db
     end
 
     def self.database(name : String) : DB::Database
       open_pending_app_connection
-      @@databases_mutex.synchronize do
-        @@databases[name]? || raise "Unknown database #{name.inspect} (known: #{@@databases.keys.inspect}). Register it with Saci::Record.establish_connection."
-      end
+      snapshot = @@databases.get(:acquire)
+      snapshot[name]? || raise "Unknown database #{name.inspect} (known: #{snapshot.keys.inspect}). Register it with Saci::Record.establish_connection."
     end
 
     def self.configuration_names : Array(String)
       open_pending_app_connection
-      @@databases_mutex.synchronize { @@databases.keys }
+      @@databases.get(:acquire).keys
     end
 
     # Unregisters a named database and closes it. The default `"primary"`
     # connection is left alone (use `connection=` to replace it).
     def self.remove_connection(name : String) : Nil
       return if name == "primary"
-      db = @@databases_mutex.synchronize { @@databases.delete(name) }
+      db = @@databases_mutex.synchronize do
+        current = @@databases.get(:relaxed)
+        if removed = current[name]?
+          updated = current.dup
+          updated.delete(name)
+          @@databases.set(updated, :release)
+          removed
+        end
+      end
       @@database_urls_mutex.synchronize do
         @@database_urls.delete(name)
-        @@database_adapters.delete(name)
+        current = @@database_adapters.get(:relaxed)
+        if current.has_key?(name)
+          updated = current.dup
+          updated.delete(name)
+          @@database_adapters.set(updated, :release)
+        end
       end
       begin
         db.try(&.close)
@@ -449,7 +467,11 @@ module Saci
       if adapter_for_name("primary") == :sqlite
         apply_sqlite_tuning(db, @@database_urls_mutex.synchronize { @@database_urls["primary"]? })
       end
-      @@databases_mutex.synchronize { @@databases["primary"] = db }
+      @@databases_mutex.synchronize do
+        updated = @@databases.get(:relaxed).dup
+        updated["primary"] = db
+        @@databases.set(updated, :release)
+      end
     end
 
     # Re-points the primary database without running connection tuning.
@@ -459,7 +481,11 @@ module Saci
     def self.assign_primary(db : DB::Database) : Nil
       cancel_pending_app_connection
       @@connection = db
-      @@databases_mutex.synchronize { @@databases["primary"] = db }
+      @@databases_mutex.synchronize do
+        updated = @@databases.get(:relaxed).dup
+        updated["primary"] = db
+        @@databases.set(updated, :release)
+      end
     end
 
     # Opens a URL and assigns it as the primary database, recording the URL
@@ -487,23 +513,32 @@ module Saci
     def self.connected_to(database : String, & : -> T) : T forall T
       self.database(database) # fail fast on typos
       key = Fiber.current.object_id
-      prev = @@connected_mutex.synchronize { @@connected_db[key]? }
-      @@connected_mutex.synchronize { @@connected_db[key] = database }
+      prev : String? = nil
+      @@connected_mutex.synchronize do
+        current = @@connected_db.get(:relaxed)
+        prev = current[key]?
+        updated = current.dup
+        updated[key] = database
+        @@connected_db.set(updated, :release)
+      end
       begin
         yield
       ensure
         @@connected_mutex.synchronize do
+          current = @@connected_db.get(:relaxed)
+          updated = current.dup
           if before = prev
-            @@connected_db[key] = before
+            updated[key] = before
           else
-            @@connected_db.delete(key)
+            updated.delete(key)
           end
+          @@connected_db.set(updated, :release)
         end
       end
     end
 
     def self.current_database_name : String
-      @@connected_mutex.synchronize { @@connected_db[Fiber.current.object_id]? } || "primary"
+      @@connected_db.get(:acquire)[Fiber.current.object_id]? || "primary"
     end
 
     # Connection for a named database, joining its open transaction when
@@ -589,32 +624,43 @@ module Saci
 
     # Connection of this fiber's open transaction on `db` (`nil` when none).
     def self.tx_for_database(db : DB::Database?) : DB::Connection?
-      @@tx_mutex.synchronize do
-        if stack = @@tx_stacks[Fiber.current.object_id]?
-          found = nil
-          stack.reverse_each do |entry_db, conn|
-            if db.nil? || entry_db == db
-              found = conn
-              break
-            end
+      if stack = @@tx_stacks.get(:acquire)[Fiber.current.object_id]?
+        found = nil
+        stack.reverse_each do |entry_db, conn|
+          if db.nil? || entry_db == db
+            found = conn
+            break
           end
-          found
         end
+        found
       end
     end
 
     private def self.tx_push(db : DB::Database, conn : DB::Connection) : Nil
+      key = Fiber.current.object_id
       @@tx_mutex.synchronize do
-        stack = @@tx_stacks[Fiber.current.object_id] ||= [] of Tuple(DB::Database, DB::Connection)
-        stack << {db, conn}
+        current = @@tx_stacks.get(:relaxed)
+        stack = current[key]? || [] of Tuple(DB::Database, DB::Connection)
+        updated_stack = stack.dup
+        updated_stack << {db, conn}
+        updated = current.dup
+        updated[key] = updated_stack
+        @@tx_stacks.set(updated, :release)
       end
     end
 
     private def self.tx_pop : Nil
+      key = Fiber.current.object_id
       @@tx_mutex.synchronize do
-        if stack = @@tx_stacks[Fiber.current.object_id]?
-          stack.pop if stack.any?
-          @@tx_stacks.delete(Fiber.current.object_id) if stack.empty?
+        current = @@tx_stacks.get(:relaxed)
+        if stack = current[key]?
+          updated = current.dup
+          if stack.size > 1
+            updated[key] = stack[0, stack.size - 1]
+          else
+            updated.delete(key)
+          end
+          @@tx_stacks.set(updated, :release)
         end
       end
     end
@@ -622,10 +668,8 @@ module Saci
     # Owning database behind a transaction connection (`nil` when the
     # connection is not part of this fiber's transaction stack).
     def self.tx_database_for(conn : DB::Connection) : DB::Database?
-      @@tx_mutex.synchronize do
-        @@tx_stacks[Fiber.current.object_id]?.try do |stack|
-          stack.find { |(_, c)| c == conn }.try(&.[0])
-        end
+      if stack = @@tx_stacks.get(:acquire)[Fiber.current.object_id]?
+        stack.find { |(_, c)| c == conn }.try(&.[0])
       end
     end
 

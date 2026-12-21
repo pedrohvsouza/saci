@@ -114,6 +114,29 @@ describe "Saci::Record encrypts" do
     dup.errors["email"].should contain("has already been taken")
   end
 
+  it "encrypts and decrypts concurrently with cached keys" do
+    enc_with_keys("concurrent-primary-key", "concurrent-deterministic-key") do
+      done = Channel(Exception?).new(16)
+      16.times do |worker|
+        spawn do
+          begin
+            25.times do |i|
+              plaintext = "worker-#{worker}-value-#{i}"
+              encrypted = Saci::Record::Encryption.encrypt(plaintext)
+              raise "roundtrip failed" unless Saci::Record::Encryption.decrypt(encrypted) == plaintext
+            end
+            done.send(nil)
+          rescue ex
+            done.send(ex)
+          end
+        end
+      end
+      16.times { if ex = done.receive
+        raise ex
+      end }
+    end
+  end
+
   it "encrypts update_columns and updates" do
     user = EncUser.create!(ssn: "one")
     user.update!(ssn: "two")
