@@ -525,7 +525,7 @@ module Saci
         end
         roots = ([root.to_s] + settings.extra_roots).join(", ")
         Saci.logger.debug do
-          "Static: refusing #{file}: resolved path #{target} is outside the public root and extra_roots (#{roots})"
+          "Static: refusing symlink #{file}: target #{target} is outside the public root and extra_roots (#{roots})"
         end
       end
 
