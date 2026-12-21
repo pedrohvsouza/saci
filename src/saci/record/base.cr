@@ -91,7 +91,6 @@ module Saci
       property errors : Errors? = nil
       property extra : Hash(String, Value)? = nil
       property validation_context : Symbol = :create
-      property dirty_original : Hash(String, Value)? = nil
       property dirty_changes : Hash(String, Array(Value))? = nil
       property previous_changes : Hash(String, Array(Value))? = nil
       property strict_loading : Symbol? = nil
@@ -1155,10 +1154,6 @@ module Saci
 
       private def dirty_changes : Hash(String, Array(Value))?
         @__saci_state.try(&.dirty_changes)
-      end
-
-      private def dirty_original : Hash(String, Value)?
-        @__saci_state.try(&.dirty_original)
       end
 
       private def previous_changes_map : Hash(String, Array(Value))?

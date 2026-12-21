@@ -4,16 +4,14 @@ module Saci
     # (G10). Reopened from `base.cr` so the core class stays readable.
     #
     # Snapshot model:
-    # * `RecordState#dirty_original` holds the values at load/create/save time.
-    # * `RecordState#dirty_changes` holds `{old, new}` for attributes differing
-    #   from that snapshot.
+    # * `RecordState#dirty_changes` holds `{old, new}` for attributes
+    #   differing from their last load/create/save value.
     # * `RecordState#previous_changes` holds what the last successful save
     #   persisted; it survives until the next save and is cleared by
     #   `reload` (Rails semantics).
     #
     # Dirty maps are allocated lazily: a freshly loaded record starts with
-    # none, and a missing original snapshot entry falls back to the current
-    # attribute value (equal until the first write).
+    # none, and an untouched attribute's previous value is its current one.
     #
     # Failed validations/saves leave both maps untouched (no commit).
     class Base
@@ -134,9 +132,6 @@ module Saci
             return pair[0]
           end
         end
-        if original = dirty_original
-          return original[name] if original.has_key?(name)
-        end
         __saci_get_attr(name)
       end
 
@@ -173,13 +168,12 @@ module Saci
         return if @__saci_loading
         @__saci_assigned_updated_at = true if name == "updated_at"
         state = write_state
-        original = (state.dirty_original ||= {} of String => Value)
-        unless original.has_key?(name)
-          # Defensive fallback for objects constructed outside the normal
-          # initializer path: the pre-write value becomes the snapshot.
-          original[name] = old_value
+        original_value = old_value
+        if changes = state.dirty_changes
+          if pair = changes[name]?
+            original_value = pair[0]
+          end
         end
-        original_value = original[name]
         if __saci_values_equal?(original_value, new_value)
           state.dirty_changes.try(&.delete(name))
         else
@@ -222,7 +216,6 @@ module Saci
       # defaults applied, before mass assignment).
       def __saci_dirty_reset! : Nil
         if state = @__saci_state
-          state.dirty_original = nil
           state.dirty_changes = nil
           state.previous_changes = nil
         end
@@ -248,7 +241,6 @@ module Saci
         end
         state = write_state
         state.previous_changes = previous
-        state.dirty_original = nil
         state.dirty_changes = nil
         @__saci_assigned_updated_at = false
         @__saci_previously_new_record = was_new
@@ -257,10 +249,7 @@ module Saci
       # Direct writes (`update_column`, `update_columns`, `touch`) leave
       # the in-memory value and the database in sync.
       def __saci_mark_attribute_clean(name : String) : Nil
-        state = write_state
-        original = (state.dirty_original ||= {} of String => Value)
-        original[name] = __saci_get_attr(name)
-        state.dirty_changes.try(&.delete(name))
+        write_state.dirty_changes.try(&.delete(name))
         @__saci_assigned_updated_at = false if name == "updated_at"
       end
 
