@@ -53,27 +53,41 @@ module Saci
     def self.form_tag(action : String, method : String | Symbol = "post", authenticity_token : String? = nil, multipart : Bool = false, **attributes, &block : -> String) : String
       verb = method.to_s.downcase
       form_method = (verb == "get" || verb == "post") ? verb : "post"
-      attrs = attributes_hash(attributes)
-      attrs["action"] = action
-      attrs["method"] = form_method
-      attrs["enctype"] = "multipart/form-data" if multipart
-      String.build do |io|
-        io << "<form"
-        render_attributes(io, attrs)
-        io << '>'
-        if form_method == "post" && verb != "post"
-          io << %(<input type="hidden" name="_method" value=")
-          HTML.escape(verb.upcase, io)
-          io << %(">)
-        end
-        if token = authenticity_token
-          io << %(<input type="hidden" name=") << CSRF::PARAM_NAME << %(" value=")
-          HTML.escape(token, io)
-          io << %(">)
-        end
-        io << block.call
-        io << "</form>"
+      body = block.call
+      method_token = (form_method == "post" && verb != "post") ? verb.upcase : nil
+      overrides = {
+        {"action", action},
+        {"method", form_method},
+        {"enctype", multipart ? "multipart/form-data" : nil},
+      }
+      size = 0
+      write_form_tag(Views::SizeWriter.new(pointerof(size)), attributes, overrides, method_token, authenticity_token, body)
+      written = 0
+      String.new(size) do |pointer|
+        write_form_tag(Views::SliceWriter.new(pointer, pointerof(written)), attributes, overrides, method_token, authenticity_token, body)
+        {written, 0}
       end
+    end
+
+    private def self.write_form_tag(w, attributes, overrides : Tuple, method_token : String?, token : String?, body : String) : Nil
+      Views.write_text(w, "<form")
+      Views.write_attributes_with_overrides(w, attributes, overrides)
+      Views.write_char(w, '>')
+      if verb = method_token
+        Views.write_text(w, %(<input type="hidden" name="_method" value="))
+        Views.write_escaped(w, verb)
+        Views.write_text(w, %(">))
+      end
+      if auth = token
+        Views.write_text(w, %(<input type="hidden" name="))
+        Views.write_text(w, CSRF::PARAM_NAME)
+        Views.write_text(w, %(" value="))
+        Views.write_escaped(w, auth)
+        Views.write_text(w, %(">))
+      end
+      Views.write_text(w, body)
+      Views.write_text(w, "</form>")
+      nil
     end
 
     def self.text_field_tag(name : String, value : FormValue = nil, **attributes) : String
@@ -141,51 +155,65 @@ module Saci
     end
 
     def self.text_area_tag(name : String, content : FormValue = nil, **attributes) : String
-      attrs = attributes_hash(attributes)
-      attrs["name"] = name unless attrs.has_key?("name")
-      attrs["id"] = tag_id(name) unless attrs.has_key?("id")
-      build_tag("textarea", attrs, content.nil? ? "" : content.to_s, escape_content: true)
+      name_override = has_attribute?(attributes, "name") ? nil : name
+      id_override = has_attribute?(attributes, "id") ? nil : Views::ScopedFieldId.new(nil, name)
+      build_tag_with_overrides("textarea", attributes, {
+        {"name", name_override},
+        {"id", id_override},
+      }, content.nil? ? "" : content.to_s, escape_content: true)
     end
 
     def self.check_box_tag(name : String, value : FormValue = "1", checked : Bool = false, **attributes) : String
-      attrs = attributes_hash(attributes)
-      attrs["type"] = "checkbox"
-      attrs["name"] = name
-      attrs["id"] = tag_id(name) unless attrs.has_key?("id")
-      attrs["value"] = value.to_s
-      attrs["checked"] = true if checked
-      build_tag("input", attrs, nil, escape_content: true)
+      id_override = has_attribute?(attributes, "id") ? nil : Views::ScopedFieldId.new(nil, name)
+      build_tag_with_overrides("input", attributes, {
+        {"type", "checkbox"},
+        {"name", name},
+        {"id", id_override},
+        {"value", value.to_s},
+        {"checked", checked ? true : nil},
+      })
     end
 
     def self.radio_button_tag(name : String, value : FormValue, checked : Bool = false, **attributes) : String
-      attrs = attributes_hash(attributes)
-      attrs["type"] = "radio"
-      attrs["name"] = name
-      attrs["id"] = "#{tag_id(name)}_#{tag_id(value.to_s)}" unless attrs.has_key?("id")
-      attrs["value"] = value.to_s
-      attrs["checked"] = true if checked
-      build_tag("input", attrs, nil, escape_content: true)
+      value_string = value.to_s
+      id_override = if has_attribute?(attributes, "id")
+                      nil
+                    else
+                      "#{tag_id(name)}_#{tag_id(value_string)}"
+                    end
+      build_tag_with_overrides("input", attributes, {
+        {"type", "radio"},
+        {"name", name},
+        {"id", id_override},
+        {"value", value_string},
+        {"checked", checked ? true : nil},
+      })
     end
 
     def self.submit_tag(value : FormValue = "Save", **attributes) : String
-      attrs = attributes_hash(attributes)
-      attrs["type"] = "submit"
-      attrs["value"] = value.to_s
-      build_tag("input", attrs, nil, escape_content: true)
+      build_tag_with_overrides("input", attributes, {
+        {"type", "submit"},
+        {"value", value.to_s},
+      })
     end
 
     def self.label_tag(name : String? = nil, text : FormValue = nil, **attributes) : String
-      attrs = attributes_hash(attributes)
-      attrs["for"] = tag_id(name.not_nil!) if name && !attrs.has_key?("for")
+      for_override = if (field = name) && !has_attribute?(attributes, "for")
+                       Views::ScopedFieldId.new(nil, field)
+                     else
+                       nil
+                     end
       label_text = text.nil? ? (name || "") : text.to_s
-      build_tag("label", attrs, label_text, escape_content: true)
+      build_tag_with_overrides("label", attributes, { {"for", for_override} }, label_text, escape_content: true)
     end
 
     def self.select_tag(name : String, option_tags : String? = nil, **attributes) : String
-      attrs = attributes_hash(attributes)
-      attrs["name"] = name unless attrs.has_key?("name")
-      attrs["id"] = tag_id(name) unless attrs.has_key?("id")
-      build_tag("select", attrs, option_tags || "", escape_content: false)
+      name_override = has_attribute?(attributes, "name") ? nil : name
+      id_override = has_attribute?(attributes, "id") ? nil : Views::ScopedFieldId.new(nil, name)
+      build_tag_with_overrides("select", attributes, {
+        {"name", name_override},
+        {"id", id_override},
+      }, option_tags || "", escape_content: false)
     end
 
     def self.select_tag(name : String, options : Array, selected : Object? = nil, **attributes) : String
@@ -299,12 +327,20 @@ module Saci
     end
 
     private def self.input_tag(type : String, name : String, value : FormValue, attributes) : String
-      attrs = attributes_hash(attributes)
-      attrs["type"] = type unless attrs.has_key?("type")
-      attrs["name"] = name unless attrs.has_key?("name")
-      attrs["id"] = tag_id(name) unless attrs.has_key?("id")
-      attrs["value"] = value.to_s unless value.nil? || attrs.has_key?("value")
-      build_tag("input", attrs, nil, escape_content: true)
+      type_override = has_attribute?(attributes, "type") ? nil : type
+      name_override = has_attribute?(attributes, "name") ? nil : name
+      id_override = has_attribute?(attributes, "id") ? nil : Views::ScopedFieldId.new(nil, name)
+      value_override = if value.nil? || has_attribute?(attributes, "value")
+                         nil
+                       else
+                         value.to_s
+                       end
+      build_tag_with_overrides("input", attributes, {
+        {"type", type_override},
+        {"name", name_override},
+        {"id", id_override},
+        {"value", value_override},
+      })
     end
 
     # Normalizes mixed collections into `{label, value}` tuples.
@@ -364,7 +400,7 @@ module Saci
       checked_override = is_checked ? true : nil
       Views.build_tag_with_overrides("input", attributes, {
         {"type", "radio"},
-        {"name", field_name(name)},
+        {"name", Views::ScopedFieldName.new(@scope, name)},
         {"id", id_override},
         {"value", string_value},
         {"checked", checked_override},
@@ -426,8 +462,8 @@ module Saci
 
     # `select` with a prebuilt options string (e.g. `options_for_select`).
     def select(name : String, options_html : String, selected : Object? = nil, **attributes) : String
-      name_override = Views.has_attribute?(attributes, "name") ? nil : field_name(name)
-      id_override = Views.has_attribute?(attributes, "id") ? nil : field_id(name)
+      name_override = Views.has_attribute?(attributes, "name") ? nil : Views::ScopedFieldName.new(@scope, name)
+      id_override = Views.has_attribute?(attributes, "id") ? nil : Views::ScopedFieldId.new(@scope, name)
       Views.build_tag_with_overrides("select", attributes, {
         {"name", name_override},
         {"id", id_override},

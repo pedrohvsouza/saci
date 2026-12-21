@@ -65,9 +65,11 @@ module Saci
       getter tables : Hash(String, Hash(String, String))
       getter structured : Hash(String, Hash(String, JSON::Any))
       getter locales : Array(String)
+      getter plural_tables : Hash(String, Hash(String, Hash(String, String)))
 
       def initialize(@tables : Hash(String, Hash(String, String)), @structured : Hash(String, Hash(String, JSON::Any)))
         @locales = @tables.keys.sort
+        @plural_tables = build_plural_tables(@tables)
       end
 
       def self.empty : TranslationTable
@@ -80,6 +82,15 @@ module Saci
         end
       end
 
+      def lookup_plural(locale : String, key : String, form : String) : String?
+        if table = @plural_tables[locale]?
+          if forms = table[key]?
+            return forms[form]?
+          end
+        end
+        nil
+      end
+
       def lookup_structured(locale : String, key : String) : JSON::Any?
         if table = @structured[locale]?
           table[key]?
@@ -88,6 +99,25 @@ module Saci
 
       def has_locale?(locale : String) : Bool
         @tables.has_key?(locale)
+      end
+
+      private def build_plural_tables(tables : Hash(String, Hash(String, String))) : Hash(String, Hash(String, Hash(String, String)))
+        result = {} of String => Hash(String, Hash(String, String))
+        tables.each do |locale, entries|
+          plural = nil
+          entries.each do |key, value|
+            dot = key.rindex('.')
+            next unless dot
+            suffix = key[(dot + 1)..]
+            next unless I18n.standard_plural_form?(suffix)
+            base = key[0, dot]
+            plural ||= {} of String => Hash(String, String)
+            forms = plural[base]? || (plural[base] = {} of String => String)
+            forms[suffix] = value
+          end
+          result[locale] = plural if plural
+        end
+        result
       end
     end
 
@@ -266,11 +296,7 @@ module Saci
         raw = lookup_in_chain(table, loc, full_key)
       else
         form, found = plural_form(table, loc, full_key, count)
-        if found
-          raw = found
-        else
-          raw = lookup_in_chain(table, loc, "#{full_key}.#{form}")
-        end
+        raw = found || lookup_plural_in_chain(table, loc, full_key, form)
       end
       unless raw.nil?
         template = raw
@@ -302,7 +328,7 @@ module Saci
         lookup_in_chain(table, loc, full_key)
       else
         form, found = plural_form(table, loc, full_key, count)
-        found || lookup_in_chain(table, loc, "#{full_key}.#{form}")
+        found || lookup_plural_in_chain(table, loc, full_key, form)
       end
       return raw unless raw.nil?
       return default if default
@@ -451,6 +477,16 @@ module Saci
       defaults[name]? || defaults["default"]? || "%Y-%m-%d %H:%M:%S"
     end
 
+    # :nodoc:
+    def self.standard_plural_form?(form : String) : Bool
+      case form
+      when "zero", "one", "two", "few", "many", "other"
+        true
+      else
+        false
+      end
+    end
+
     # Picks a plural form for *count* in *locale*, preferring forms that
     # actually exist for *key*.
     private def self.plural_form(table : TranslationTable, locale : String, key : String, count : Int | Float) : {String, String?}
@@ -459,7 +495,7 @@ module Saci
       if rule = rules[locale]? || rules[base_language(locale)]?
         primary = rule.call(value)
         return {"other", nil} if primary == "other"
-        if raw = lookup_in_chain(table, locale, "#{key}.#{primary}")
+        if raw = lookup_plural_in_chain(table, locale, key, primary)
           return {primary, raw}
         end
         return {"other", nil}
@@ -477,7 +513,7 @@ module Saci
                 else
                   value == 1 ? "one" : nil
                 end
-      if primary && (raw = lookup_in_chain(table, locale, "#{key}.#{primary}"))
+      if primary && (raw = lookup_plural_in_chain(table, locale, key, primary))
         {primary, raw}
       else
         {"other", nil}
@@ -524,6 +560,42 @@ module Saci
       end
       if default != "en" && locale != "en"
         if raw = table.lookup("en", key)
+          return raw
+        end
+      end
+      nil
+    end
+
+    private def self.lookup_plural_in_chain(table : TranslationTable, locale : String, key : String, form : String) : String?
+      unless standard_plural_form?(form)
+        return lookup_in_chain(table, locale, "#{key}.#{form}")
+      end
+      if raw = table.lookup_plural(locale, key, form)
+        return raw
+      end
+      if @@fallbacks_enabled.get
+        configured = @@config_mutex.synchronize { @@fallback_chains[locale]?.try(&.dup) }
+        configured.try(&.each do |candidate|
+          next if candidate == locale
+          if raw = table.lookup_plural(candidate, key, form)
+            return raw
+          end
+        end)
+        base = base_language(locale)
+        if base != locale
+          if raw = table.lookup_plural(base, key, form)
+            return raw
+          end
+        end
+      end
+      default = default_locale
+      if default != locale
+        if raw = table.lookup_plural(default, key, form)
+          return raw
+        end
+      end
+      if default != "en" && locale != "en"
+        if raw = table.lookup_plural("en", key, form)
           return raw
         end
       end
@@ -584,35 +656,153 @@ module Saci
       end
     end
 
+    private struct InterpolationSizeWriter
+      def initialize(@pos : Pointer(Int32))
+      end
+
+      def write(slice : Bytes) : Nil
+        @pos.value &+= slice.size
+        nil
+      end
+
+      def write_byte(byte : UInt8) : Nil
+        @pos.value &+= 1
+        nil
+      end
+    end
+
+    private struct InterpolationSliceWriter
+      def initialize(@pointer : Pointer(UInt8), @pos : Pointer(Int32))
+      end
+
+      def write(slice : Bytes) : Nil
+        count = slice.size
+        return if count == 0
+        slice.copy_to(@pointer + @pos.value, count)
+        @pos.value &+= count
+        nil
+      end
+
+      def write_byte(byte : UInt8) : Nil
+        @pointer[@pos.value] = byte
+        @pos.value &+= 1
+        nil
+      end
+    end
+
     private def self.interpolate_values(template : String, values, count : Int | Float | Nil) : String
       return template unless template.includes?("%{")
-      bytes = template.to_slice
-      count_string = count.nil? ? nil : count.to_s
-      String.build(template.bytesize) do |io|
-        pos = 0
-        last = 0
-        while start = find_percent_brace(bytes, pos)
-          close = start + 2
-          while close < bytes.size && bytes[close] != 125_u8
-            close += 1
-          end
-          break if close >= bytes.size
-          if close == start + 2
-            pos = start + 2
-            next
-          end
-          io.write(bytes[last, start - last]) if start > last
-          value = interpolation_value(bytes, start + 2, close, values, count_string)
-          unless value
-            key = String.new(bytes[start + 2, close - start - 2])
-            raise MissingInterpolation.new("missing interpolation argument #{key.inspect} in #{template.inspect}")
-          end
-          io << value
-          last = close + 1
-          pos = close + 1
-        end
-        io.write(bytes[last, bytes.size - last]) if last < bytes.size
+      size = 0
+      write_interpolated(InterpolationSizeWriter.new(pointerof(size)), template, values, count)
+      return "" if size == 0
+      written = 0
+      String.new(size) do |pointer|
+        write_interpolated(InterpolationSliceWriter.new(pointer, pointerof(written)), template, values, count)
+        {written, 0}
       end
+    end
+
+    private def self.write_interpolated(w, template : String, values, count : Int | Float | Nil) : Nil
+      bytes = template.to_slice
+      pos = 0
+      last = 0
+      while start = find_percent_brace(bytes, pos)
+        close = start + 2
+        while close < bytes.size && bytes[close] != 125_u8
+          close += 1
+        end
+        break if close >= bytes.size
+        if close == start + 2
+          pos = start + 2
+          next
+        end
+        w.write(bytes[last, start - last]) if start > last
+        name_start = start + 2
+        length = close - name_start
+        matched = false
+        if length == 5 && bytes[name_start] == 99_u8 && bytes[name_start + 1] == 111_u8 &&
+           bytes[name_start + 2] == 117_u8 && bytes[name_start + 3] == 110_u8 && bytes[name_start + 4] == 116_u8
+          if count
+            write_interpolation_value(w, count)
+            matched = true
+          end
+        end
+        unless matched
+          values.each do |name, raw|
+            name_string = name.to_s
+            next unless name_string.bytesize == length
+            name_bytes = name_string.to_slice
+            offset = 0
+            while offset < length
+              break if bytes[name_start + offset] != name_bytes[offset]
+              offset += 1
+            end
+            if offset == length
+              write_interpolation_value(w, raw)
+              matched = true
+              break
+            end
+          end
+        end
+        unless matched
+          key = String.new(bytes[name_start, length])
+          raise MissingInterpolation.new("missing interpolation argument #{key.inspect} in #{template.inspect}")
+        end
+        last = close + 1
+        pos = close + 1
+      end
+      w.write(bytes[last, bytes.size - last]) if last < bytes.size
+      nil
+    end
+
+    private def self.write_interpolation_value(w, value) : Nil
+      case value
+      when String
+        w.write(value.to_slice) unless value.empty?
+      when Int
+        write_interpolation_int(w, value)
+      when Float
+        text = value.to_s
+        w.write(text.to_slice) unless text.empty?
+      when Bool
+        text = value ? "true" : "false"
+        w.write(text.to_slice)
+      when Nil
+        # empty
+      else
+        text = value.to_s
+        w.write(text.to_slice) unless text.empty?
+      end
+      nil
+    end
+
+    private def self.write_interpolation_int(w, value : Int) : Nil
+      signed = value.to_i128
+      if signed == 0
+        w.write_byte(48_u8)
+        return nil
+      end
+      if signed < 0
+        w.write_byte(45_u8)
+        magnitude = -(signed + 1)
+        write_interpolation_unsigned(w, magnitude.to_u128 + 1_u128)
+      else
+        write_interpolation_unsigned(w, signed.to_u128)
+      end
+      nil
+    end
+
+    private def self.write_interpolation_unsigned(w, value : UInt128) : Nil
+      digits = uninitialized StaticArray(UInt8, 40)
+      index = 40
+      while value > 0
+        index -= 1
+        digits[index] = (48_u128 + value % 10_u128).to_u8
+        value //= 10_u128
+      end
+      slice = digits.to_slice
+      w.write(slice[index, 40 - index])
+      nil
     end
 
     private def self.find_percent_brace(bytes : Bytes, from : Int32) : Int32?
@@ -621,30 +811,6 @@ module Saci
       while index < limit
         return index if bytes[index] == 37_u8 && bytes[index + 1] == 123_u8
         index += 1
-      end
-      nil
-    end
-
-    private def self.interpolation_value(bytes : Bytes, start : Int32, finish : Int32, values, count_string : String?) : String?
-      length = finish - start
-      if length == 5 && bytes[start] == 99_u8 && bytes[start + 1] == 111_u8 &&
-         bytes[start + 2] == 117_u8 && bytes[start + 3] == 110_u8 && bytes[start + 4] == 116_u8
-        return count_string if count_string
-      end
-      values.each do |name, raw|
-        name_string = name.to_s
-        next unless name_string.bytesize == length
-        name_bytes = name_string.to_slice
-        matched = true
-        offset = 0
-        while offset < length
-          if bytes[start + offset] != name_bytes[offset]
-            matched = false
-            break
-          end
-          offset += 1
-        end
-        return raw.to_s if matched
       end
       nil
     end

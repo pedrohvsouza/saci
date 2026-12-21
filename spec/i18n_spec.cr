@@ -76,6 +76,21 @@ describe Saci::I18n do
     end
   end
 
+  it "preserves empty interpolation markers and plural fallbacks" do
+    files = {
+      "en.yml" => EN_YML + "\n  empty_marker: \"keep %{} here\"\n  mixed:\n    other: \"%{count} of %{name}\"\n",
+      "es.yml" => ES_YML,
+    }
+    with_i18n(files) do
+      Saci::I18n.t("empty_marker").should eq("keep %{} here")
+      Saci::I18n.t("mixed", count: 3, name: "Ada").should eq("3 of Ada")
+      Saci::I18n.t("items", locale: "es", count: 0).should eq("0 items")
+      Saci::I18n.t("items", locale: "es", count: 1).should eq("1 item")
+      Saci::I18n.t("items", locale: "es", count: 4).should eq("4 items")
+      Saci::I18n.raw("items", locale: "es", count: 2).should eq("%{count} items")
+    end
+  end
+
   it "falls back to the default locale, then a missing string" do
     with_i18n({"en.yml" => EN_YML, "es.yml" => ES_YML}) do
       Saci::I18n.t("hello", locale: :es).should eq("Hola")

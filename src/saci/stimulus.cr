@@ -68,8 +68,9 @@ module Saci
         getter controllers : Array(ControllerEntry)
         getter modules_json : String
         getter names : String
+        getter tags_external : String
 
-        def initialize(@controllers, @modules_json, @names)
+        def initialize(@controllers, @modules_json, @names, @tags_external)
         end
       end
 
@@ -116,6 +117,13 @@ module Saci
       def render_data(*, groups : Enumerable(Symbol)) : {String, String}
         entry = fetch_render(groups)
         {entry.modules_json, entry.names}
+      end
+
+      # :nodoc:
+      def render_cached_tags(*, groups : Enumerable(Symbol), inline : Bool, nonce : String?) : String?
+        return nil if inline || (nonce && !nonce.empty?)
+        entry = fetch_render(groups)
+        entry.tags_external
       end
 
       private def fetch_render(groups : Enumerable(Symbol)?) : CachedRender
@@ -178,7 +186,7 @@ module Saci
             io << entry.identifier
           end
         end
-        CachedRender.new(@controllers.dup, escaped, names)
+        CachedRender.new(@controllers.dup, escaped, names, Stimulus.render_tags(escaped, names, false, nil))
       end
     end
 
@@ -216,9 +224,15 @@ module Saci
     # specifiers are passed as escaped JSON; the loader JSON parses
     # `data-*-value` attributes.
     def self.stimulus_tags(manifest : Manifest = default, *, groups : Enumerable(Symbol) = EMPTY_GROUPS, nonce : String? = nil, inline : Bool = false) : String
+      if tags = manifest.render_cached_tags(groups: groups, inline: inline, nonce: nonce)
+        return tags
+      end
       data = manifest.render_data(groups: groups)
-      modules_json = data[0]
-      names = data[1]
+      render_tags(data[0], data[1], inline, nonce)
+    end
+
+    # :nodoc:
+    def self.render_tags(modules_json : String, names : String, inline : Bool, nonce : String?) : String
       nonce_bytes = nonce && !nonce.empty? ? nonce.bytesize + 9 : 0
       capacity = 45 + names.bytesize + nonce_bytes
       capacity += if inline

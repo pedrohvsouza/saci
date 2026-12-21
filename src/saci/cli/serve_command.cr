@@ -110,6 +110,7 @@ module Saci
             Frontend.stop(frontend)
           end
         else
+          return 1 unless build_frontend_if_present
           puts "Serving #{name} (PORT=#{opts[:port]} HOST=#{opts[:host]}#{opts[:mt] ? " MT" : ""})"
           if Compile.cache?
             bin = Compile.cached_binary(entry, build_base[2..], name, key: "serve-#{name}")
@@ -121,6 +122,18 @@ module Saci
           end
           Process.exec(bin, env: env)
         end
+      end
+
+      # Plain `saci serve` builds `frontend/` once before starting the app
+      # (the `--watch` branch runs `npm run watch` instead). A missing
+      # package is a no-op; a failed build aborts the server with status 1.
+      def self.build_frontend_if_present(dir : String = Frontend::DIR, error : IO = STDERR) : Bool
+        return true unless Frontend.present?(dir)
+        Frontend.build!(dir)
+        true
+      rescue ex : Error
+        error.puts "error: #{ex.message}"
+        false
       end
     end
 
