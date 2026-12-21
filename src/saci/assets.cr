@@ -45,25 +45,31 @@ module Saci
     }
     PRECOMPRESS_MIN_SIZE = 1024
 
-    @@root : String = Dir.current
-    @@manifest_path : String? = nil
-    @@manifest : Hash(String, String)? = nil
-    @@manifest_mtime : Time? = nil
-    @@manifest_absent : Bool = false
-    @@manifest_revision : UInt64 = 0_u64
+    private class ManifestState
+      getter manifest : Hash(String, String)?
+      getter mtime : Time?
+      getter absent : Bool
+      getter revision : UInt64
+
+      def initialize(@manifest : Hash(String, String)? = nil, @mtime : Time? = nil, @absent : Bool = false, @revision : UInt64 = 0_u64)
+      end
+    end
+
+    @@root : Atomic(String) = Atomic(String).new(Dir.current)
+    @@manifest_path : Atomic(String?) = Atomic(String?).new(nil)
+    @@state = Atomic(ManifestState).new(ManifestState.new)
     @@mutex = Mutex.new
 
     # Project root used for manifest discovery. Defaults to the compile-time
     # working directory (the project root, matching `render_template`).
     def self.root : String
-      @@root
+      @@root.get(:acquire)
     end
 
     def self.root=(path : String) : Nil
       @@mutex.synchronize do
-        @@root = path
-        @@manifest = nil
-        @@manifest_mtime = nil
+        @@root.set(path, :release)
+        reset_manifest_locked
       end
     end
 
@@ -71,38 +77,39 @@ module Saci
     # cached manifest.
     def self.manifest_path=(path : String?) : Nil
       @@mutex.synchronize do
-        @@manifest_path = path
-        @@manifest = nil
-        @@manifest_mtime = nil
+        @@manifest_path.set(path, :release)
+        reset_manifest_locked
       end
     end
 
     def self.configure(root : String = Dir.current, manifest_path : String? = nil) : Nil
       @@mutex.synchronize do
-        @@root = root
-        @@manifest_path = manifest_path
-        @@manifest = nil
-        @@manifest_mtime = nil
+        @@root.set(root, :release)
+        @@manifest_path.set(manifest_path, :release)
+        reset_manifest_locked
       end
     end
 
     # Clears cached manifest data (configuration is kept).
     def self.reset! : Nil
-      @@mutex.synchronize do
-        @@manifest = nil
-        @@manifest_mtime = nil
-      end
+      @@mutex.synchronize { reset_manifest_locked }
+    end
+
+    private def self.reset_manifest_locked : Nil
+      current = @@state.get(:relaxed)
+      @@state.set(ManifestState.new(nil, nil, current.absent, current.revision), :release)
     end
 
     def self.manifest_path : String?
-      if configured = @@manifest_path
+      if configured = @@manifest_path.get(:acquire)
         return configured
       end
+      root = @@root.get(:acquire)
       MANIFEST_NAMES.each do |name|
-        candidate = File.join(@@root, "public", "assets", name)
+        candidate = File.join(root, "public", "assets", name)
         return candidate if File.file?(candidate)
       end
-      fallback = File.join(@@root, "manifest.json")
+      fallback = File.join(root, "manifest.json")
       File.file?(fallback) ? fallback : nil
     end
 
@@ -111,27 +118,39 @@ module Saci
     def self.manifest : Hash(String, String)
       path = manifest_path
       unless path && File.file?(path)
-        @@mutex.synchronize do
-          unless @@manifest_absent
-            @@manifest_absent = true
-            @@manifest_revision &+= 1
+        state = @@state.get(:acquire)
+        unless state.absent
+          @@mutex.synchronize do
+            current = @@state.get(:relaxed)
+            unless current.absent
+              @@state.set(ManifestState.new(current.manifest, current.mtime, true, current.revision &+ 1), :release)
+            end
           end
         end
         return {} of String => String
       end
       mtime = File.info(path).modification_time
+      state = @@state.get(:acquire)
+      if !state.absent && (cached = state.manifest) && state.mtime == mtime
+        return cached
+      end
       @@mutex.synchronize do
-        if @@manifest_absent
-          @@manifest_absent = false
-          @@manifest_revision &+= 1
+        current = @@state.get(:relaxed)
+        revision = current.revision
+        absent = current.absent
+        if absent
+          absent = false
+          revision &+= 1
         end
-        if cached = @@manifest
-          return cached if @@manifest_mtime == mtime
+        if (cached = current.manifest) && current.mtime == mtime
+          if absent != current.absent || revision != current.revision
+            @@state.set(ManifestState.new(cached, current.mtime, absent, revision), :release)
+          end
+          return cached
         end
         loaded = parse_manifest(path)
-        @@manifest = loaded
-        @@manifest_mtime = mtime
-        @@manifest_revision &+= 1
+        revision &+= 1
+        @@state.set(ManifestState.new(loaded, mtime, false, revision), :release)
         loaded
       end
     end
@@ -140,7 +159,7 @@ module Saci
     # caches keyed on resolved asset URLs can validate cheaply.
     def self.revision : UInt64
       manifest
-      @@mutex.synchronize { @@manifest_revision }
+      @@state.get(:acquire).revision
     end
 
     # Resolves a logical asset (`"app.css"`, `"images/logo.png"`) to its
@@ -216,11 +235,9 @@ module Saci
       # Make the freshly built manifest active immediately (a subsequent
       # `configure(root:)` may point discovery somewhere else).
       @@mutex.synchronize do
-        @@manifest = manifest
-        @@manifest_path = path
-        @@manifest_mtime = File.info(path).modification_time
-        @@manifest_absent = false
-        @@manifest_revision &+= 1
+        current = @@state.get(:relaxed)
+        @@manifest_path.set(path, :release)
+        @@state.set(ManifestState.new(manifest, File.info(path).modification_time, false, current.revision &+ 1), :release)
       end
       manifest
     end
@@ -299,7 +316,7 @@ module Saci
       end
       prune_empty_dirs(output)
       reset!
-      @@mutex.synchronize { @@manifest_path = nil }
+      @@mutex.synchronize { @@manifest_path.set(nil, :release) }
       removed
     end
 
