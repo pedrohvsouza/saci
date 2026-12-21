@@ -934,10 +934,8 @@ module Saci
     # First route matching the path regardless of HTTP method (used to read
     # `_method` overrides before final dispatch).
     def find_path(path : String) : {Route, Hash(String, String)}?
-      @routes.each do |route|
-        if m = route.regex.match(path)
-          return {route, extract_path_params(route, m)}
-        end
+      if match = search_trie(route_trie.any, path)
+        return {match.route, match_params(match, path)}
       end
       nil
     end
@@ -1011,25 +1009,167 @@ module Saci
       end
     end
 
-    # Routes grouped by HTTP method, each with the literal prefix its
-    # pattern starts with (a cheap `starts_with?` filter before the regex).
-    # Rebuilt whenever the route count changes (routes are only appended).
-    private record IndexedRoute, route : Route, prefix : String
+    # Segment trie per HTTP method plus one combined by declaration order.
+    # Literal segments are exact matches; unconstrained dynamic segments share
+    # a single branch; constrained/glob routes are checked by regex at the
+    # node reached by their safe prefix.
+    private enum TrieMode
+      Static
+      Direct
+      Regex
+    end
 
-    @route_index : Hash(String, Array(IndexedRoute))? = nil
-    @route_index_size = -1
+    private struct TrieEntry
+      getter route : Route
+      getter index : Int32
+      getter mode : TrieMode
 
-    private def route_index : Hash(String, Array(IndexedRoute))
-      if (index = @route_index) && @route_index_size == @routes.size
-        return index
+      def initialize(@route, @index, @mode)
       end
-      index = {} of String => Array(IndexedRoute)
-      @routes.each do |route|
-        (index[route.http_method] ||= [] of IndexedRoute) << IndexedRoute.new(route, Router.literal_prefix(route))
+    end
+
+    private class TrieNode
+      getter literals : Hash(Bytes, TrieNode)
+      property dynamic : TrieNode?
+      getter terminals : Array(TrieEntry)
+      getter fallbacks : Array(TrieEntry)
+      property min_index : Int32
+
+      def initialize
+        @literals = {} of Bytes => TrieNode
+        @dynamic = nil
+        @terminals = [] of TrieEntry
+        @fallbacks = [] of TrieEntry
+        @min_index = Int32::MAX
       end
-      @route_index = index
-      @route_index_size = @routes.size
-      index
+    end
+
+    private class RouteTrie
+      getter methods : Hash(String, TrieNode)
+      getter any : TrieNode
+      getter literal_store : Array(String)
+
+      def initialize(@methods, @any, @literal_store)
+      end
+    end
+
+    private struct TrieMatch
+      getter index : Int32
+      getter route : Route
+      getter mode : TrieMode
+      getter match : Regex::MatchData?
+
+      def initialize(@index, @route, @mode, @match)
+      end
+    end
+
+    @route_trie : RouteTrie? = nil
+    @route_trie_size = -1
+
+    private def route_trie : RouteTrie
+      if (trie = @route_trie) && @route_trie_size == @routes.size
+        return trie
+      end
+      methods = {} of String => TrieNode
+      any = TrieNode.new
+      literal_store = [] of String
+      @routes.each_with_index do |route, index|
+        pattern = route.pattern
+        unconstrained = true
+        if pattern.includes?(':') || pattern.includes?('*')
+          default_regex, _ = Router.compile(pattern)
+          unconstrained = default_regex.source == route.regex.source
+        end
+        insert_route(any, route, index, literal_store, unconstrained)
+        insert_route(methods[route.http_method] ||= TrieNode.new, route, index, literal_store, unconstrained)
+      end
+      trie = RouteTrie.new(methods, any, literal_store)
+      @route_trie = trie
+      @route_trie_size = @routes.size
+      trie
+    end
+
+    private def insert_route(root : TrieNode, route : Route, index : Int32, literal_store : Array(String), unconstrained : Bool) : Nil
+      node = root
+      node.min_index = index if index < node.min_index
+      segments = route.pattern.split("/")
+      start = segments.first? == "" ? 1 : 0
+      has_dynamic = false
+      direct = true
+      i = start
+      while i < segments.size
+        segment = segments[i]
+        kind = classify_segment(segment)
+        if kind == :glob || (kind == :dynamic && !unconstrained)
+          node.fallbacks << TrieEntry.new(route, index, TrieMode::Regex)
+          return
+        elsif kind == :dynamic
+          has_dynamic = true
+          direct = false unless pure_param?(segment)
+          child = node.dynamic
+          unless child
+            child = TrieNode.new
+            node.dynamic = child
+          end
+          node = child
+        else
+          bytes = segment.to_slice
+          child = node.literals[bytes]?
+          unless child
+            literal_store << segment
+            child = TrieNode.new
+            node.literals[bytes] = child
+          end
+          node = child
+        end
+        node.min_index = index if index < node.min_index
+        i += 1
+      end
+      mode = if !has_dynamic
+               TrieMode::Static
+             elsif direct
+               TrieMode::Direct
+             else
+               TrieMode::Regex
+             end
+      node.terminals << TrieEntry.new(route, index, mode)
+    end
+
+    private def pure_param?(segment : String) : Bool
+      return false if segment.bytesize < 2 || segment.to_unsafe[0] != 58_u8
+      first = segment.to_unsafe[1]
+      return false unless (65_u8 <= first <= 90_u8) || (97_u8 <= first <= 122_u8) || first == 95_u8
+      i = 2
+      size = segment.bytesize
+      while i < size
+        byte = segment.to_unsafe[i]
+        return false unless (65_u8 <= byte <= 90_u8) || (97_u8 <= byte <= 122_u8) ||
+                            (48_u8 <= byte <= 57_u8) || byte == 95_u8
+        i += 1
+      end
+      true
+    end
+
+    private def classify_segment(seg : String) : Symbol
+      dynamic = false
+      i = 0
+      size = seg.size
+      while i < size
+        c = seg[i]
+        if c == ':' && i + 1 < size && (seg[i + 1].ascii_letter? || seg[i + 1] == '_')
+          dynamic = true
+          j = i + 1
+          while j < size && (seg[j].alphanumeric? || seg[j] == '_')
+            j += 1
+          end
+          i = j
+        elsif c == '*'
+          return :glob
+        else
+          i += 1
+        end
+      end
+      dynamic ? :dynamic : :literal
     end
 
     # The literal text a route's pattern starts with, but only when its
@@ -1062,25 +1202,167 @@ module Saci
       left.compare(right, case_insensitive: true) == 0
     end
 
-    private def extract_path_params(route : Route, match : Regex::MatchData) : Hash(String, String)
-      path_params = route.defaults.dup
-      route.param_names.each do |name|
-        path_params[name] = URI.decode(match[name]? || "")
+    private def match_params(match : TrieMatch, path : String) : Hash(String, String)
+      case match.mode
+      when .direct?
+        extract_direct_params(match.route, path)
+      when .regex?
+        extract_path_params(match.route, match.match)
+      else
+        extract_path_params(match.route, nil)
+      end
+    end
+
+    private def extract_path_params(route : Route, match : Regex::MatchData?) : Hash(String, String)
+      names = route.param_names
+      defaults = route.defaults
+      if names.empty?
+        return EMPTY_PATH_PARAMS if defaults.empty?
+        return defaults.dup
+      end
+      path_params = Hash(String, String).new
+      defaults.each { |k, v| path_params[k] = v }
+      if m = match
+        names.each do |name|
+          path_params[name] = URI.decode(m[name]? || "")
+        end
+      end
+      path_params
+    end
+
+    private def extract_direct_params(route : Route, path : String) : Hash(String, String)
+      names = route.param_names
+      defaults = route.defaults
+      path_params = Hash(String, String).new
+      defaults.each { |k, v| path_params[k] = v }
+      pattern = route.pattern
+      pat_bytes = pattern.bytesize
+      path_bytes = path.bytesize
+      pat_unsafe = pattern.to_unsafe
+      path_unsafe = path.to_unsafe
+      pat_pos = pattern.starts_with?('/') ? 1 : 0
+      path_pos = path.starts_with?('/') ? 1 : 0
+      name_index = 0
+      while pat_pos <= pat_bytes
+        pe = pat_pos
+        while pe < pat_bytes && pat_unsafe[pe] != 47_u8
+          pe += 1
+        end
+        se = path_pos
+        while se < path_bytes && path_unsafe[se] != 47_u8
+          se += 1
+        end
+        if pat_pos + 1 < pe && pat_unsafe[pat_pos] == 58_u8
+          first = pat_unsafe[pat_pos + 1]
+          if (65_u8 <= first <= 90_u8) || (97_u8 <= first <= 122_u8) || first == 95_u8
+            if name = names[name_index]?
+              path_params[name] = URI.decode(path.byte_slice(path_pos, se - path_pos))
+            end
+            name_index += 1
+          end
+        end
+        break if pe >= pat_bytes
+        pat_pos = pe + 1
+        path_pos = se + 1
       end
       path_params
     end
 
     private def find_verb(verb : String, path : String) : {Route, Hash(String, String)}?
-      candidates = route_index[verb]?
-      return nil if candidates.nil?
-      candidates.each do |entry|
-        next unless path.starts_with?(entry.prefix)
-        route = entry.route
-        if m = route.regex.match(path)
-          return {route, extract_path_params(route, m)}
-        end
+      root = route_trie.methods[verb]?
+      return nil unless root
+      if match = search_trie(root, path)
+        return {match.route, match_params(match, path)}
       end
       nil
+    end
+
+    private def search_trie(root : TrieNode, path : String) : TrieMatch?
+      return nil unless path.starts_with?('/')
+      search_segment(root, path, 1, Int32::MAX)
+    end
+
+    private def search_segment(node : TrieNode, path : String, pos : Int32, limit : Int32) : TrieMatch?
+      return nil if node.min_index >= limit
+      best = check_fallbacks(node, path, limit)
+      best_limit = best ? best.index : limit
+
+      size = path.bytesize
+      i = pos
+      unsafe = path.to_unsafe
+      while i < size && unsafe[i] != 47_u8
+        i += 1
+      end
+      slash = i < size
+      seg = path.to_slice[pos, i - pos]
+
+      if slash
+        next_pos = i + 1
+        if child = node.literals[seg]?
+          if result = search_segment(child, path, next_pos, best_limit)
+            best = result
+            best_limit = result.index
+          end
+        end
+        if i > pos
+          if child = node.dynamic
+            if result = search_segment(child, path, next_pos, best_limit)
+              best = result
+              best_limit = result.index
+            end
+          end
+        end
+      else
+        if child = node.literals[seg]?
+          if result = search_terminal(child, path, best_limit)
+            best = result
+            best_limit = result.index
+          end
+        end
+        if i > pos
+          if child = node.dynamic
+            if result = search_terminal(child, path, best_limit)
+              best = result
+              best_limit = result.index
+            end
+          end
+        end
+      end
+      best
+    end
+
+    private def search_terminal(node : TrieNode, path : String, limit : Int32) : TrieMatch?
+      return nil if node.min_index >= limit
+      best = check_fallbacks(node, path, limit)
+      best_limit = best ? best.index : limit
+      node.terminals.each do |entry|
+        break if entry.index >= best_limit
+        if entry.mode.regex?
+          if match = entry.route.regex.match(path)
+            best = TrieMatch.new(entry.index, entry.route, TrieMode::Regex, match)
+            best_limit = entry.index
+            break
+          end
+        else
+          best = TrieMatch.new(entry.index, entry.route, entry.mode, nil)
+          best_limit = entry.index
+          break
+        end
+      end
+      best
+    end
+
+    private def check_fallbacks(node : TrieNode, path : String, limit : Int32) : TrieMatch?
+      best : TrieMatch? = nil
+      node.fallbacks.each do |entry|
+        break if entry.index >= limit
+        if match = entry.route.regex.match(path)
+          best = TrieMatch.new(entry.index, entry.route, TrieMode::Regex, match)
+          limit = entry.index
+          break
+        end
+      end
+      best
     end
 
     def named_route?(route_name : String | Symbol) : Bool
@@ -1296,7 +1578,10 @@ module Saci
       "#{script_name}#{path}"
     end
 
-    # Shared, never mutated: the request log reads it only when logging.
+    # Shared, never mutated: request logging reads it only when logging, and
+    # `Params.build` only iterates path params. Callers of `find`/`find_path`
+    # must treat the returned hash as read-only.
+    EMPTY_PATH_PARAMS   = {} of String => String
     EMPTY_LOGGED_PARAMS = {} of String => String
 
     private def throttle(context : HTTP::Server::Context) : Int32?
