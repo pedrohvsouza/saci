@@ -2,7 +2,8 @@
 # stubs only raise when an app actually uses the missing API, and the real
 # definitions loaded by the feature files replace them; keeping the guards
 # as macros/stub methods adds no runtime symbols to apps that do not use
-# the feature.
+# the feature. Each stub must keep the exact signature of the real
+# definition, or both overloads coexist and the stub wins.
 module Saci
   module Job
     def self.queue_adapter
@@ -107,7 +108,7 @@ module Saci
   end
 
   module OTP
-    def self.create_table(migration : Saci::Record::Migration)
+    def self.create_table(migration : Saci::Record::Migration, if_not_exists : Bool = true)
       {% raise "Saci::OTP.create_table requires the OTP feature: add `require \"saci/otp\"` to your app" %}
     end
 
@@ -148,11 +149,11 @@ module Saci
   end
 
   class Record::Base
-    macro has_one_attached(name, service = nil, mirror = nil)
+    macro has_one_attached(name, service = nil, mirror = nil, sanitize = false)
       {% raise "has_one_attached requires the storage feature: add `require \"saci/storage\"` to your app" %}
     end
 
-    macro has_many_attached(name, service = nil, mirror = nil)
+    macro has_many_attached(name, service = nil, mirror = nil, sanitize = false)
       {% raise "has_many_attached requires the storage feature: add `require \"saci/storage\"` to your app" %}
     end
 

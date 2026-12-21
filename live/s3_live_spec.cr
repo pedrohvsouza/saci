@@ -2,6 +2,7 @@ require "spec"
 require "http/client"
 require "file_utils"
 require "../src/saci"
+require "../src/saci/storage"
 
 # Live S3 harness. Needs an S3-compatible server that checks signatures
 # and an existing bucket; `live/s3.sh` starts one in Docker. Run:

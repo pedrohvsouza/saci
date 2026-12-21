@@ -3,6 +3,7 @@ require "file_utils"
 require "compress/zlib"
 require "digest/crc32"
 require "../src/saci"
+require "../src/saci/storage"
 require "./support/spec_tmp"
 
 SANITIZER_TMP = "#{SPEC_TMP}/saci-storage-sanitizer"
