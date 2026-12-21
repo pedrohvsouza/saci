@@ -34,26 +34,31 @@ module Saci
     class SqlCache
       MAX_ENTRIES = 256
 
-      @entries = {} of String => String
+      @entries = Atomic(Hash(String, String)).new({} of String => String)
       @mutex = Mutex.new
 
       def fetch(key : String) : String?
-        @mutex.synchronize { @entries[key]? }
+        @entries.get(:acquire)[key]?
       end
 
       def store(key : String, value : String) : Nil
         @mutex.synchronize do
-          return if @entries.has_key?(key) || @entries.size >= MAX_ENTRIES
-          @entries[key] = value
+          current = @entries.get(:relaxed)
+          return if current.has_key?(key) || current.size >= MAX_ENTRIES
+          updated = current.dup
+          updated[key] = value
+          @entries.set(updated, :release)
         end
       end
 
       def clear : Nil
-        @mutex.synchronize { @entries.clear }
+        @mutex.synchronize do
+          @entries.set({} of String => String, :release)
+        end
       end
 
       def size : Int32
-        @mutex.synchronize { @entries.size }
+        @entries.get(:acquire).size
       end
     end
 

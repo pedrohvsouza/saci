@@ -392,6 +392,85 @@ ensure
   sqlc_live_teardown(ad)
 end
 
+private def sqlc_run_fibers(count : Int32, &block : Int32 -> T) : Array(T | Exception) forall T
+  done = Channel(T | Exception).new(count)
+  count.times do |i|
+    spawn do
+      begin
+        done.send(block.call(i))
+      rescue ex
+        done.send(ex)
+      end
+    end
+  end
+  Array(T | Exception).new(count) { done.receive }
+end
+
+describe "Saci::Record::SqlCache concurrency" do
+  it "keeps every entry stored under the cap from many fibers" do
+    cache = Saci::Record::SqlCache.new
+    results = sqlc_run_fibers(16) do |i|
+      8.times do |j|
+        cache.store("key-#{i}-#{j}", "sql-#{i}-#{j}")
+      end
+      true
+    end
+    results.each { |r| r.should eq(true) }
+    cache.size.should eq(128)
+    16.times do |i|
+      8.times do |j|
+        cache.fetch("key-#{i}-#{j}").should eq("sql-#{i}-#{j}")
+      end
+    end
+  end
+
+  it "never exceeds the cap and loses no stored entry under contention" do
+    cache = Saci::Record::SqlCache.new
+    results = sqlc_run_fibers(16) do |i|
+      20.times do |j|
+        key = "shape-#{i}-#{j}"
+        value = "SELECT #{i}, #{j}"
+        cache.store(key, value)
+        if fetched = cache.fetch(key)
+          raise "bad value for #{key}" unless fetched == value
+        end
+      end
+      true
+    end
+    results.each { |r| r.should eq(true) }
+    cache.size.should eq(Saci::Record::SqlCache::MAX_ENTRIES)
+    cached = 0
+    16.times do |i|
+      20.times do |j|
+        key = "shape-#{i}-#{j}"
+        if value = cache.fetch(key)
+          value.should eq("SELECT #{i}, #{j}")
+          cached += 1
+        end
+      end
+    end
+    cached.should eq(Saci::Record::SqlCache::MAX_ENTRIES)
+  end
+
+  it "serves concurrent fetches while another fiber clears" do
+    cache = Saci::Record::SqlCache.new
+    cache.store("k", "v")
+    results = sqlc_run_fibers(8) do |i|
+      100.times do
+        if i.even?
+          cache.fetch("k")
+        else
+          cache.clear
+          cache.store("k", "v")
+        end
+      end
+      true
+    end
+    results.each { |r| r.should eq(true) }
+    cache.size.should be <= 1
+  end
+end
+
 describe "Saci::Record.apply_placeholders" do
   it "rewrites placeholders while preserving quoted literals and UTF-8" do
     sql = %(SELECT 'a''b?' || ?, 'olá?' AS "x", ? FROM "t" WHERE "q" = ?)
