@@ -519,6 +519,76 @@ describe Saci::Middleware::Static do
       response.headers["Content-Type"].should contain("application/json")
     end
   end
+
+  it "serves symlinks into extra_roots with range support" do
+    root = File.join(Dir.tempdir, "saci-static-extra-#{Random::Secure.hex(4)}")
+    tiles = File.join(Dir.tempdir, "saci-static-tiles-#{Random::Secure.hex(4)}")
+    outside = File.join(Dir.tempdir, "saci-static-outside-#{Random::Secure.hex(4)}")
+    begin
+      Dir.mkdir_p(File.join(root, "tiles"))
+      Dir.mkdir_p(tiles)
+      Dir.mkdir_p(outside)
+      body = "0123456789abcdefghijklmnopqrstuvwxyz"
+      File.write(File.join(tiles, "x.pmtiles"), body)
+      File.write(File.join(outside, "secret.txt"), "secret")
+      File.symlink(File.join(tiles, "x.pmtiles"), File.join(root, "tiles", "x.pmtiles"))
+      File.symlink(File.join(outside, "secret.txt"), File.join(root, "secret.txt"))
+
+      config = middleware_static_config(root)
+      config.public_file_server.extra_roots = [tiles]
+      Saci::TestSession.serve(middleware_router, config: config) do |app|
+        response = app.get("/tiles/x.pmtiles")
+        response.status_code.should eq(200)
+        response.headers["Accept-Ranges"].should eq("bytes")
+        response.body.should eq(body)
+
+        partial = app.get("/tiles/x.pmtiles", HTTP::Headers{"Range" => "bytes=10-19"})
+        partial.status_code.should eq(206)
+        partial.headers["Content-Range"].should eq("bytes 10-19/36")
+        partial.body.should eq(body[10, 10])
+
+        app.get("/secret.txt").status_code.should eq(404)
+      end
+
+      direct = Saci::Middleware::Static.new(root, extra_roots: [tiles])
+      io = IO::Memory.new
+      response = HTTP::Server::Response.new(io)
+      direct.call(HTTP::Server::Context.new(HTTP::Request.new("GET", "/tiles/x.pmtiles"), response))
+      response.close
+      io.to_s.should contain("200 OK")
+    ensure
+      FileUtils.rm_rf(root)
+      FileUtils.rm_rf(tiles)
+      FileUtils.rm_rf(outside)
+    end
+  end
+
+  it "logs the reason a symlink outside the allowed roots is refused in development" do
+    root = File.join(Dir.tempdir, "saci-static-refuse-#{Random::Secure.hex(4)}")
+    outside = File.join(Dir.tempdir, "saci-static-refuse-outside-#{Random::Secure.hex(4)}")
+    previous_logger = Saci.logger
+    backend = ::Log::MemoryBackend.new
+    begin
+      Dir.mkdir_p(root)
+      Dir.mkdir_p(outside)
+      File.write(File.join(outside, "secret.txt"), "secret")
+      File.symlink(File.join(outside, "secret.txt"), File.join(root, "secret.txt"))
+      Saci.logger = ::Log.new("saci", backend, ::Log::Severity::Debug)
+      with_env("APP_ENV", "development") do
+        Saci::TestSession.serve(middleware_router, config: middleware_static_config(root)) do |app|
+          app.get("/secret.txt").status_code.should eq(404)
+        end
+      end
+      backend.entries.any? do |entry|
+        entry.severity.debug? && entry.message.includes?("refusing") &&
+          entry.message.includes?("secret.txt") && entry.message.includes?("outside")
+      end.should be_true
+    ensure
+      Saci.logger = previous_logger
+      FileUtils.rm_rf(root)
+      FileUtils.rm_rf(outside)
+    end
+  end
 end
 
 describe Saci::Middleware::Compression do

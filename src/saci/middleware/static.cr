@@ -21,7 +21,8 @@ module Saci
     # * percent-encoded paths are decoded up to three times and rejected if a
     #   `..` segment, a backslash, a NUL byte or a dotfile appears;
     # * the resolved file is checked against the expanded public root, including
-    #   symlink resolution, so a symlink cannot escape it;
+    #   symlink resolution, so a symlink cannot escape it unless its target is
+    #   inside one of `Settings#extra_roots`;
     # * missing files fall through to the router (which renders its 404);
     #   traversal/dotfile attempts return `404` directly and never touch disk
     #   outside the root.
@@ -60,6 +61,10 @@ module Saci
         property digest_cache_control : String? = "public, max-age=31536000, immutable"
         property digest_pattern : Regex = DIGEST_FILENAME
         property index_files : Array(String) = ["index.html"]
+        # Directories outside `root` that symlink targets may resolve into
+        # (for example generated map tiles kept on another disk). Anything
+        # outside `root` and these directories is refused.
+        property extra_roots : Array(String) = [] of String
         # How long the root's existence and its top-level entries are
         # remembered. Requests whose first path segment is not one of those
         # entries (e.g. `/api/...`) skip the filesystem entirely instead of
@@ -118,11 +123,12 @@ module Saci
         @settings = nil
       end
 
-      def initialize(root : String, cache_control : String? = "public, max-age=3600")
+      def initialize(root : String, cache_control : String? = "public, max-age=3600", extra_roots : Array(String)? = nil)
         @config = nil
         @settings = Settings.new
         @settings.not_nil!.root = root
         @settings.not_nil!.cache_control = cache_control
+        @settings.not_nil!.extra_roots = extra_roots if extra_roots
       end
 
       def settings : Settings
@@ -240,7 +246,10 @@ module Saci
 
         info = File.info?(file)
         return false unless info && info.file?
-        return false unless within_root?(root, file)
+        unless within_root?(root, file)
+          log_refused(root, file) if Saci.development?
+          return false
+        end
 
         serve(context, root, file, info)
         true
@@ -493,9 +502,31 @@ module Saci
       private def within_root?(root : Path, file : Path) : Bool
         real_root = File.realpath(root.to_s)
         real_file = File.realpath(file.to_s)
-        real_file == real_root || real_file.starts_with?(real_root + "/")
+        return true if within_path?(real_root, real_file)
+        settings.extra_roots.any? do |extra|
+          real_extra = File.realpath(Path.new(extra).expand.to_s)
+          within_path?(real_extra, real_file)
+        end
       rescue File::Error
         false
+      end
+
+      private def within_path?(base : String, candidate : String) : Bool
+        return true if candidate == base
+        prefix = base.ends_with?('/') ? base : "#{base}/"
+        candidate.starts_with?(prefix)
+      end
+
+      private def log_refused(root : Path, file : Path) : Nil
+        target = begin
+          File.realpath(file.to_s)
+        rescue File::Error
+          file.to_s
+        end
+        roots = ([root.to_s] + settings.extra_roots).join(", ")
+        Saci.logger.debug do
+          "Static: refusing #{file}: resolved path #{target} is outside the public root and extra_roots (#{roots})"
+        end
       end
 
       private def decode_path(path : String) : String?
