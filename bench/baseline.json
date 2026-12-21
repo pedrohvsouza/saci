@@ -1,67 +1,90 @@
 {
   "bench/assets.cr": {
-    "dev js gzip": 2430.48,
-    "framework js gzip": 1886.58,
-    "framework js identity": 1636.66,
-    "small json gzip": 4777.94,
-    "static css gzip": 3425.98,
-    "static css identity": 3332.82,
-    "static js gzip": 3482.0,
-    "static js identity": 3343.84
+    "dev js gzip": 2431.46,
+    "framework js gzip": 1876.34,
+    "framework js identity": 1640.21,
+    "small json gzip": 4118.43,
+    "static css gzip": 3421.63,
+    "static css identity": 3328.1,
+    "static js gzip": 3420.05,
+    "static js identity": 3315.63
   },
   "bench/http.cr": {
-    "GET 2 path params": 4846.3,
-    "GET 404": 2143.2,
-    "GET session + signed cookie": 10917.6,
-    "GET static": 4115.6,
-    "POST form 10 fields + CSRF": 7886.6
+    "GET 2 path params": 4174.6,
+    "GET 404": 1814.0,
+    "GET session + signed cookie": 10041.7,
+    "GET static": 3436.2,
+    "POST form 10 fields + CSRF": 7211.3
+  },
+  "bench/json.cr": {
+    "audit.entry_to_json": 1919.8,
+    "audit.record": 2634.7,
+    "cable.broadcast_payload": 688.0,
+    "jwt.decode": 3776.0,
+    "jwt.encode": 1952.5,
+    "render.json.collection": 141943.0,
+    "render.json.model": 976.4,
+    "serializer.100": 253956.9,
+    "serializer.one": 4016.5,
+    "serializer.options": 5727.9,
+    "session.cookie.read": 2593.6,
+    "session.cookie.write": 1519.6
+  },
+  "bench/leftovers.cr": {
+    "queries_100_no_subscriber": 19233.6,
+    "queries_100_with_subscriber": 59194.0,
+    "request_secure_headers": 3173.6,
+    "request_structured_logging_tags": 3387.8,
+    "secrets_sign_verify": 895.9,
+    "send_file_200kb": 433.6,
+    "send_file_2kb": 497.5
   },
   "bench/misc.cr": {
-    "cable.broadcast100": 900.6,
+    "cable.broadcast100": 897.2,
     "cache.fetch.hit": 112.0,
     "cache.fetch.miss": 112.0,
     "cache.read.hit": 0.0,
     "cache.read.miss": 0.0,
     "cache.write": 0.0,
-    "fetch.get": 102786.3,
-    "job.async": 4011.9,
-    "job.inline": 3791.7,
-    "mail.build_render": 3456.8,
-    "mail.plain_build_render": 3232.3
+    "fetch.get": 102787.2,
+    "job.async": 4017.9,
+    "job.inline": 3792.1,
+    "mail.build_render": 3455.8,
+    "mail.plain_build_render": 3231.8
   },
   "bench/record.cr": {
-    "build_5_call_chain": 1951.5,
-    "find_by_id_x1000": 2176415.2,
-    "includes_has_many_100": 278684.3,
-    "update_one_attribute": 2219.2,
-    "where_order_limit_to_a": 5898.3
+    "build_5_call_chain": 1951.7,
+    "find_by_id_x1000": 1632435.2,
+    "includes_has_many_100": 277679.2,
+    "update_one_attribute": 1693.7,
+    "where_order_limit_to_a": 5374.1
   },
   "bench/router.cr": {
-    "2-param hit late": 207.6704,
+    "2-param hit late": 208.3552,
     "404 miss": 0.0,
     "HEAD fallback to GET": 0.0,
     "static hit early": 0.0,
     "static hit late": 0.0
   },
   "bench/sql.cr": {
-    "build count where": 799.9272,
-    "build exists? where": 800.076,
-    "build find(id)": 1040.0016,
-    "build find_by(email)": 1039.9384,
-    "build where.order.limit": 1455.7576,
-    "exec create": 4703.424,
-    "exec exists?": 2338.992,
-    "exec find(id)": 2361.688,
-    "exec find_by(email)": 2338.56,
-    "exec update one attribute": 3126.784,
-    "exec where.count": 876.408,
-    "exec where.order.limit.to_a": 10018.144
+    "build count where": 800.06,
+    "build exists? where": 799.8696,
+    "build find(id)": 1040.1432,
+    "build find_by(email)": 1039.7632,
+    "build where.order.limit": 1456.0256,
+    "exec create": 4185.696,
+    "exec exists?": 1792.68,
+    "exec find(id)": 1824.488,
+    "exec find_by(email)": 1790.184,
+    "exec update one attribute": 2576.384,
+    "exec where.count": 884.008,
+    "exec where.order.limit.to_a": 9458.208
   },
   "bench/views.cr": {
-    "form_builder_10_fields": 12208.4,
-    "i18n_view_100_lookups": 13969.3,
-    "layout_admin_groups": 4895.2,
-    "layout_default": 3390.0,
-    "list_partial_100_items": 154480.4
+    "form_builder_10_fields": 12211.8,
+    "i18n_view_100_lookups": 13899.8,
+    "layout_admin_groups": 4895.7,
+    "layout_default": 3392.2,
+    "list_partial_100_items": 154452.6
   }
 }
