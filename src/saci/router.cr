@@ -1053,7 +1053,7 @@ module Saci
 
     private def upcase_method(method : String) : String
       method.each_byte do |byte|
-        return method.upcase if 97_u8 <= byte <= 122_u8
+        return method.upcase if 97_u8 <= byte <= 122_u8 || byte >= 0x80
       end
       method
     end
