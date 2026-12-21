@@ -317,6 +317,31 @@ describe Saci::OTP do
       db.scalar("SELECT COUNT(*) FROM sqlite_master WHERE name = 'idx_saci_otp_codes_expires_at'").as(Int64).should eq(1)
       Saci::OTP.send_code("+5511800000000").sent?.should be_true
     end
+
+    it "runs the migration over a table created at runtime with or without the index" do
+      db = Saci::Record.connection.as(DB::Database)
+      Saci::OTP.ensure_schema!(db)
+      Saci::Record::Migrator.migrate(db, [CreateOtpCodesSpec] of Saci::Record::Migration.class)
+      db.scalar("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'saci_otp_codes'").as(Int64).should eq(1)
+      db.scalar("SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_saci_otp_codes_expires_at'").as(Int64).should eq(1)
+
+      db.exec("DROP INDEX idx_saci_otp_codes_expires_at")
+      db.exec("DELETE FROM schema_migrations WHERE name = 'CreateOtpCodesSpec'")
+      Saci::Record::Migrator.migrate(db, [CreateOtpCodesSpec] of Saci::Record::Migration.class)
+      db.scalar("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'saci_otp_codes'").as(Int64).should eq(1)
+      db.scalar("SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_saci_otp_codes_expires_at'").as(Int64).should eq(1)
+    end
+
+    it "builds the same columns from the migration and runtime DDL" do
+      db = Saci::Record.connection.as(DB::Database)
+      Saci::OTP.ensure_schema!(db)
+      runtime = Saci::Record.select_rows("PRAGMA table_info(saci_otp_codes)", db: db).map { |r| r.map(&.to_s) }
+      db.exec("DROP TABLE saci_otp_codes")
+      Saci::Record::Migrator.migrate(db, [CreateOtpCodesSpec] of Saci::Record::Migration.class)
+      migration = Saci::Record.select_rows("PRAGMA table_info(saci_otp_codes)", db: db).map { |r| r.map(&.to_s) }
+      runtime.should_not be_empty
+      migration.should eq(runtime)
+    end
   end
 
   describe "HTTP adapters" do
@@ -406,6 +431,47 @@ describe Saci::OTP do
         db.exec("DROP TABLE IF EXISTS saci_otp_codes")
         db.exec("DROP TABLE IF EXISTS saci_throttle_counters")
         Saci::Record.remove_connection("otp_spec_pg")
+      end
+    end
+
+    it "matches information_schema columns between migration and runtime DDL on PostgreSQL" do
+      db = Saci::Record.establish_connection("otp_schema_pg", ENV["PG_URL"])
+      previous_db = Saci::OTP.database
+      query = -> do
+        rows = [] of Tuple(String, String, Int32?, String, String?)
+        db.query(
+          "SELECT column_name, data_type, character_maximum_length, is_nullable, column_default " \
+          "FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1 " \
+          "ORDER BY ordinal_position",
+          Saci::OTP::TABLE
+        ) do |rs|
+          rs.each do
+            rows << {rs.read(String), rs.read(String), rs.read(Int32?), rs.read(String), rs.read(String?)}
+          end
+        end
+        rows
+      end
+      begin
+        Saci::OTP.database = db
+        db.exec("DROP TABLE IF EXISTS saci_otp_codes")
+        db.exec("DELETE FROM schema_migrations WHERE name = 'CreateOtpCodesSpec'") rescue nil
+        Saci::Record::Migrator.migrate(db, [CreateOtpCodesSpec] of Saci::Record::Migration.class)
+        from_migration = query.call
+        db.exec("DROP TABLE IF EXISTS saci_otp_codes")
+        Saci::OTP.ensure_schema!(db)
+        from_runtime = query.call
+        from_migration.should_not be_empty
+        from_runtime.should eq(from_migration)
+
+        # The generated migration is rerunnable over the runtime-created table.
+        db.exec("DELETE FROM schema_migrations WHERE name = 'CreateOtpCodesSpec'") rescue nil
+        Saci::Record::Migrator.migrate(db, [CreateOtpCodesSpec] of Saci::Record::Migration.class)
+        db.scalar("SELECT COUNT(*) FROM pg_indexes WHERE schemaname = current_schema() AND indexname = 'idx_saci_otp_codes_expires_at'").as(Int64).should eq(1)
+      ensure
+        Saci::OTP.database = previous_db
+        db.exec("DROP TABLE IF EXISTS saci_otp_codes") rescue nil
+        db.exec("DELETE FROM schema_migrations WHERE name = 'CreateOtpCodesSpec'") rescue nil
+        Saci::Record.remove_connection("otp_schema_pg")
       end
     end
   {% else %}
