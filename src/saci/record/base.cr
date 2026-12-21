@@ -141,14 +141,14 @@ module Saci
         Record.connection
       end
 
-      @@__saci_sql_cache = Saci::Record::SqlCache.new
+      @@__saci_sql_cache : Saci::Record::SqlCache? = nil
 
       def self.__saci_sql_cache : Saci::Record::SqlCache
-        @@__saci_sql_cache
+        @@__saci_sql_cache ||= Saci::Record::SqlCache.new
       end
 
       def self.clear_sql_cache : Nil
-        @@__saci_sql_cache.clear
+        @@__saci_sql_cache.try(&.clear)
       end
 
       # Runs the block in a transaction. `isolation:` (G21) accepts
@@ -374,15 +374,7 @@ module Saci
 
         # Auto-register every model for polymorphic resolution (full name +
         # short name). Batch fetcher runs one `WHERE pk IN (...)` query.
-        Saci::Record.register_polymorphic({{@type.name.stringify}}) do |ids|
-          if ids.empty?
-            [] of Saci::Record::Base
-          else
-            ad = Saci::Record.adapter_of({{@type}}.connection)
-            ph = Array(String).new(ids.size, "?").join(", ")
-            {{@type}}.where(Saci::Record.quote({{@type}}.primary_key_name, ad) + " IN (" + ph + ")", ids).to_a.map { |r| r.as(Saci::Record::Base) }
-          end
-        end
+        Saci::Record.register_polymorphic_model({{@type.name.stringify}}, self)
 
         # Single-table inheritance: a subclass of a model whose table has the
         # inheritance column (`type`) shares that table and is filtered by it.
@@ -403,8 +395,7 @@ module Saci
           Saci::Record.register_sti_class(
             {{@type.name.stringify}},
             ({{@type.ancestors.select { |a| a < ::Saci::Record::Base }.map(&.name.stringify)}} of String),
-            -> { {{@type}}.new.as(Saci::Record::Base) },
-            -> { {{@type}}.__saci_column_names })
+            self)
         {% end %}
       end
 
