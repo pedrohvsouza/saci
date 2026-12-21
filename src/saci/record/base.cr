@@ -540,12 +540,15 @@ module Saci
                       "Array(String)", "Array(Int32)", "Array(Int64)", "Array(Float64)", "Hash(String, String)",
                       "BigDecimal"].includes?(ptype) %}
         {% if custom %}
-          macro finished
-            \{% t = {{decl.type}}.resolve %}
-            \{% unless Saci::Record::TypeBase.all_subclasses.any? { |s| s.superclass.type_vars.size == 1 && t <= s.superclass.type_vars.first.resolve } %}
-              \{% raise "Saci::Record.column {{decl.var}} in #{@type}: #{t} is not a built-in column type and no Saci::Record::Type(#{t}) converter is defined. Built-in: Int16, Int32, Int64, Float32, Float64, String, Bool, Time, Date, Bytes, UUID, Decimal, JSON, Array(String), Array(Int32), Array(Int64), Array(Float64), Hash(String, String). For another type, subclass Saci::Record::Type(#{t}) and call Saci::Record.register_type." %}
-            \{% end %}
-          end
+          Saci::Record.ensure_column_type_registered({{ptype.id}})
+          {% if ptype != "Saci::Vector" && !ptype.starts_with?("Saci::Geo::") %}
+            macro finished
+              \{% t = {{decl.type}}.resolve %}
+              \{% unless Saci::Record::TypeBase.all_subclasses.any? { |s| s.superclass.type_vars.size == 1 && t <= s.superclass.type_vars.first.resolve } %}
+                \{% raise "Saci::Record.column {{decl.var}} in #{@type}: #{t} is not a built-in column type and no Saci::Record::Type(#{t}) converter is defined. Built-in: Int16, Int32, Int64, Float32, Float64, String, Bool, Time, Date, Bytes, UUID, Decimal, JSON, Array(String), Array(Int32), Array(Int64), Array(Float64), Hash(String, String). For another type, subclass Saci::Record::Type(#{t}) and call Saci::Record.register_type." %}
+              \{% end %}
+            end
+          {% end %}
         {% end %}
         @{{decl.var.id}} : {{ptype.id}}?
 
@@ -611,7 +614,11 @@ module Saci
 
         def {{decl.var.id}}_was : {{ptype.id}}?
           %was = __saci_attribute_was({{decl.var.stringify}})
-          {% if custom %}
+          {% if ptype == "Saci::Vector" %}
+            %was.is_a?(Saci::Record::VectorValue) ? %was.value : nil
+          {% elsif ptype.starts_with?("Saci::Geo::") %}
+            %was.is_a?(Saci::Geo::GeoValue) ? %was.value.as?({{ptype.id}}) : nil
+          {% elsif custom %}
             %was.is_a?(Saci::Record::TypedValue({{ptype.id}})) ? %was.value : nil
           {% else %}
             %was.is_a?({{ptype.id}}) ? %was : nil
@@ -620,7 +627,11 @@ module Saci
 
         def {{decl.var.id}}_previously_was : {{ptype.id}}?
           %was = __saci_attribute_previously_was({{decl.var.stringify}})
-          {% if custom %}
+          {% if ptype == "Saci::Vector" %}
+            %was.is_a?(Saci::Record::VectorValue) ? %was.value : nil
+          {% elsif ptype.starts_with?("Saci::Geo::") %}
+            %was.is_a?(Saci::Geo::GeoValue) ? %was.value.as?({{ptype.id}}) : nil
+          {% elsif custom %}
             %was.is_a?(Saci::Record::TypedValue({{ptype.id}})) ? %was.value : nil
           {% else %}
             %was.is_a?({{ptype.id}}) ? %was : nil

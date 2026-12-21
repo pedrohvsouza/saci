@@ -120,6 +120,26 @@ module Saci
     @@type_logicals = {} of Symbol => TypeBase
     @@types_mutex = Mutex.new
 
+    # Registers the converter of built-in custom column types (Vector, Geo)
+    # when a model declares or reads one. Other custom types are registered
+    # explicitly at boot.
+    def self.ensure_column_type_registered(klass : T.class) : Nil forall T
+      {% begin %}
+        {% tn = T.name(generic_args: false).stringify %}
+        {% if tn == "Saci::Vector" %}
+          register_vector_type!
+        {% elsif tn.starts_with?("Saci::Geo::") %}
+          ensure_geo_column_type({{tn}})
+        {% end %}
+      {% end %}
+    end
+
+    # Registers a built-in converter (Vector, Geo) that does not use the
+    # generic `Type(T)` hierarchy.
+    def self.register_builtin_type(name : String, type : TypeBase) : Nil
+      @@types_mutex.synchronize { @@types[name] = type }
+    end
+
     # Registers a converter for the Crystal type *klass*, making
     # `column name : Klass` available to every model. `migration_type:`
     # also makes the type usable in migrations (`t.column :price,
@@ -144,6 +164,7 @@ module Saci
 
     # The converter registered for *klass*; raises when none is.
     def self.type_for(klass : T.class) : Type(T) forall T
+      ensure_column_type_registered(klass)
       type = registered_type?(klass.name)
       unless type
         raise ArgumentError.new("No column type registered for #{klass}; call Saci::Record.register_type(#{klass}, ...) at boot")
@@ -180,9 +201,18 @@ module Saci
     end
 
     private def self.registered_wrap(v : T) : CustomValue? forall T
-      if type = registered_type?(T.name)
-        TypedValue(T).new(v, type.as(Type(T)))
-      end
+      {% begin %}
+        {% tn = T.name(generic_args: false).stringify %}
+        {% if tn == "Saci::Vector" %}
+          registered_type?(T.name) ? VectorValue.new(v) : nil
+        {% elsif tn.starts_with?("Saci::Geo::") %}
+          registered_type?(T.name) ? Saci::Geo::GeoValue.new(v) : nil
+        {% else %}
+          if type = registered_type?(T.name)
+            TypedValue(T).new(v, type.as(Type(T)))
+          end
+        {% end %}
+      {% end %}
     end
 
     BUILTIN_LOGICALS = {
