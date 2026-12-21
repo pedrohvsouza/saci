@@ -1103,24 +1103,28 @@ module Saci
       # stored as plain text in `support_unencrypted_data` mode). A save
       # re-encrypts them with the current keys even if their plaintext did not
       # change; otherwise untouched encrypted columns are skipped like any
-      # other clean column.
-      @__saci_reencrypt_columns : Array(String)? = nil
-
+      # other clean column. Storage lives only on models that declare
+      # `encrypts`, avoiding an extra pointer slot on every other record.
       def __saci_reencrypt_columns : Array(String)?
-        @__saci_reencrypt_columns
+        nil
+      end
+
+      def __saci_reencrypt_columns=(value : Array(String)?) : Array(String)?
+        value
       end
 
       # Decrypts encrypted columns of a freshly loaded row in place.
       def __saci_decrypt_loaded! : Nil
         return unless self.class.__saci_encrypts?
-        @__saci_reencrypt_columns = nil
+        reencrypt : Array(String)? = nil
         self.class.__saci_encrypted_columns.each do |(col, deterministic, _)|
           raw = __saci_get_attr(col)
           if raw.is_a?(String) && __saci_ciphertext_needs_rotation?(raw, deterministic)
-            (@__saci_reencrypt_columns ||= [] of String) << col
+            (reencrypt ||= [] of String) << col
           end
           __saci_set_attr(col, Saci::Record::Encryption.decode(raw))
         end
+        self.__saci_reencrypt_columns = reencrypt
       end
 
       private def __saci_ciphertext_needs_rotation?(raw : String, deterministic : Bool) : Bool
@@ -1452,7 +1456,7 @@ module Saci
         # Commit dirty state before after_* callbacks so they can read
         # `previous_changes` / `saved_changes` (ActiveModel semantics).
         __saci_dirty_commit!(pre_values, pre_changes, was_new)
-        @__saci_reencrypt_columns = nil
+        self.__saci_reencrypt_columns = nil if self.class.__saci_encrypts?
       end
 
       def update(attrs : NamedTuple) : Bool
@@ -1731,7 +1735,7 @@ module Saci
         end
         @new_record = false
         @destroyed = false
-        @__saci_reencrypt_columns = fresh.__saci_reencrypt_columns
+        self.__saci_reencrypt_columns = fresh.__saci_reencrypt_columns if self.class.__saci_encrypts?
         __saci_dirty_reset!
         @__saci_assoc_cache.try(&.clear)
         self
@@ -1895,7 +1899,7 @@ module Saci
         # Partial UPDATE: only dirty columns are sent to the database, plus
         # encrypted columns still sealed with a rotated previous key.
         changed = dirty_changes
-        reencrypt = @__saci_reencrypt_columns
+        reencrypt = __saci_reencrypt_columns
         update_cols = [] of String
         self.class.__saci_column_names.each do |(n, _)|
           next if n == pk || n == lock_col
@@ -3169,6 +3173,16 @@ module Saci
       # `Saci::Record::Encryption`. `update_all`, `insert_all` and raw SQL
       # bypass encryption.
       macro encrypts(*names, deterministic = false, downcase = false)
+        @__saci_reencrypt_columns : Array(String)?
+
+        def __saci_reencrypt_columns : Array(String)?
+          @__saci_reencrypt_columns
+        end
+
+        def __saci_reencrypt_columns=(value : Array(String)?) : Array(String)?
+          @__saci_reencrypt_columns = value
+        end
+
         def self.__saci_encrypts? : Bool
           true
         end

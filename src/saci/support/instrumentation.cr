@@ -5,6 +5,14 @@ module Saci
   module Notifications
     @@process_action_subscribers = Atomic(Int32).new(0)
     @@regex_subscribers = Atomic(Int32).new(0)
+    @@total_subscribers = Atomic(Int32).new(0)
+
+    # True when at least one subscriber is registered. Checked before
+    # building instrumentation payloads on hot paths so the no-observer
+    # case stays lock-free and allocation-free.
+    def self.any_subscribers? : Bool
+      @@total_subscribers.get > 0
+    end
 
     # True when a subscriber can receive `process_action.saci`. Checked before
     # building the request event payload so the common no-observer path does
@@ -14,6 +22,8 @@ module Saci
     end
 
     private def self.track_subscription(pattern : String | Regex, delta : Int32) : Nil
+      @@total_subscribers.add(delta)
+      @@total_subscribers.set(0) if @@total_subscribers.get < 0
       if pattern.is_a?(Regex)
         @@regex_subscribers.add(delta)
         @@regex_subscribers.set(0) if @@regex_subscribers.get < 0
@@ -43,6 +53,7 @@ module Saci
       previous_def
       @@process_action_subscribers.set(0)
       @@regex_subscribers.set(0)
+      @@total_subscribers.set(0)
     end
   end
 end
@@ -116,7 +127,11 @@ module Saci
                      wait : Time::Span? = nil, queue : String? = nil,
                      priority : Int32? = nil, wait_until : Time? = nil,
                      batch_id : String? = nil, unique_mode : Symbol? = nil,
-                     unique_key : String? = nil) : Nil
+                     unique_key : String? = nil) : Bool
+      unless Saci::Notifications.any_subscribers? && Saci::Notifications.subscribed?("enqueue.saci")
+        return previous_def(job_class, payload_json, wait, queue, priority, wait_until,
+          batch_id, unique_mode, unique_key)
+      end
       started = Time.instant
       payload = Saci::Notifications::Payload{
         "job"   => job_class.name,
@@ -134,6 +149,7 @@ module Saci
     # `job.cr` bind before reopens, so a `previous_def` override would miss
     # inline executions).
     Saci::Job.add_perform_observer ->(job_class : Base.class, payload_json : String, attempt : Int32) do
+      return nil unless Saci::Notifications.any_subscribers? && Saci::Notifications.subscribed?("perform.saci")
       Saci::Notifications.publish("perform.saci", Saci::Notifications::Payload{
         "job"     => job_class.name,
         "queue"   => job_class.queue_name,

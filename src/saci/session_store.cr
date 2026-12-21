@@ -202,7 +202,7 @@ module Saci
       end
 
       DEFAULT_MAX_ENTRIES = 100_000
-      PRUNE_START_SIZE    = 64
+      PRUNE_START_SIZE    =      64
 
       getter max_entries : Int32?
 

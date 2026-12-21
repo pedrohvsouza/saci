@@ -231,10 +231,11 @@ module Saci
 
     # Copy-on-write immutable snapshots: mutations replace the array under
     # `@@mutex`, while request-path readers grab the current reference
-    # without locking or duplicating.
-    @@rules : Array(Rule) = [] of Rule
-    @@safelists : Array(HTTP::Server::Context -> Bool) = [] of HTTP::Server::Context -> Bool
-    @@blocklists : Array(HTTP::Server::Context -> Bool) = [] of HTTP::Server::Context -> Bool
+    # without locking or duplicating. Kept nil until first registration so
+    # apps without throttle rules pay no boot allocation.
+    @@rules : Array(Rule)? = nil
+    @@safelists : Array(HTTP::Server::Context -> Bool)? = nil
+    @@blocklists : Array(HTTP::Server::Context -> Bool)? = nil
     @@mutex = Mutex.new
     @@store : Store? = nil
     @@store_mutex = Mutex.new
@@ -269,7 +270,10 @@ module Saci
     # response the rule counts, so clients can pace themselves.
     def self.throttle(name : String | Symbol, limit : Int32, period : Time::Span, headers : Bool = false, &discriminator : HTTP::Server::Context -> String?) : Nil
       rule = Rule.new(name.to_s, limit, period, discriminator, headers)
-      @@mutex.synchronize { @@rules = @@rules.dup << rule }
+      @@mutex.synchronize do
+        current = @@rules
+        @@rules = current ? (current.dup << rule) : [rule]
+      end
     end
 
     # Multi-window helper: registers one rule per window sharing the same
@@ -303,20 +307,26 @@ module Saci
     end
 
     def self.safelist(&rule : HTTP::Server::Context -> Bool) : Nil
-      @@mutex.synchronize { @@safelists = @@safelists.dup << rule }
+      @@mutex.synchronize do
+        current = @@safelists
+        @@safelists = current ? (current.dup << rule) : [rule]
+      end
     end
 
     def self.blocklist(&rule : HTTP::Server::Context -> Bool) : Nil
-      @@mutex.synchronize { @@blocklists = @@blocklists.dup << rule }
+      @@mutex.synchronize do
+        current = @@blocklists
+        @@blocklists = current ? (current.dup << rule) : [rule]
+      end
     end
 
     # Clears rules, lists and counters (spec isolation).
     def self.reset! : Nil
       store = @@store_mutex.synchronize { store_locked }
       @@mutex.synchronize do
-        @@rules = [] of Rule
-        @@safelists = [] of HTTP::Server::Context -> Bool
-        @@blocklists = [] of HTTP::Server::Context -> Bool
+        @@rules = nil
+        @@safelists = nil
+        @@blocklists = nil
       end
       store.clear
     end
@@ -343,13 +353,13 @@ module Saci
 
     def self.blocked?(context : HTTP::Server::Context) : Bool
       lists = @@blocklists
-      return false if lists.empty?
+      return false unless lists
       lists.any? { |rule| rule.call(context) }
     end
 
     def self.safelisted?(context : HTTP::Server::Context) : Bool
       lists = @@safelists
-      return false if lists.empty?
+      return false unless lists
       lists.any? { |rule| rule.call(context) }
     end
 
@@ -366,9 +376,9 @@ module Saci
     # `headers: true` that counted this request.
     def self.evaluate(context : HTTP::Server::Context) : {Int32?, Array(Quota)}
       rules = @@rules
-      return {nil, EMPTY_QUOTAS} if rules.empty?
+      return {nil, EMPTY_QUOTAS} unless rules
+      return {nil, EMPTY_QUOTAS} if safelisted?(context)
       quotas = [] of Quota
-      return {nil, quotas} if safelisted?(context)
       rules.each do |rule|
         key = rule.key_for.call(context)
         next if key.nil?

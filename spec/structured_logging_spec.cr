@@ -47,9 +47,9 @@ describe Saci::TextLogFormatter do
     formatter = Saci::TextLogFormatter.new(true)
     {
       "  \n/* a */ /* b */\tupdate t set x = 1" => "\e[1m\e[33m",
-      "delete from t"                          => "\e[1m\e[31m",
-      "BEGIN"                                  => "\e[1m\e[36m",
-      "/* unclosed SELECT 1"                   => "\e[1m\e[35m",
+      "delete from t"                           => "\e[1m\e[31m",
+      "BEGIN"                                   => "\e[1m\e[36m",
+      "/* unclosed SELECT 1"                    => "\e[1m\e[35m",
     }.each do |sql, code|
       line = formatted(formatter, log_entry(Saci::SQL_LOG_SOURCE, sql))
       line.should contain("#{code}#{sql}\e[0m")
