@@ -121,6 +121,34 @@ describe Saci::Credentials do
     end
   end
 
+  it "caches parsed credentials and invalidates on write or file change" do
+    with_cred_env do
+      key_path = File.join(CRED_TMP, "master.key")
+      file_path = File.join(CRED_TMP, "credentials.yml.enc")
+      File.write(key_path, Saci::Credentials.generate_key + "\n")
+      Saci::Credentials.key_path = key_path
+      begin
+        Saci::Credentials.write({"api_key" => YAML::Any.new("ONE")}, file_path)
+        first = Saci::Credentials.read(file_path)
+        first["api_key"].as_s.should eq("ONE")
+        first["api_key"] = YAML::Any.new("MUTATED")
+        Saci::Credentials.read(file_path)["api_key"].as_s.should eq("ONE")
+
+        Saci::Credentials.write({"api_key" => YAML::Any.new("TWO")}, file_path)
+        Saci::Credentials.dig("api_key", file_path).should eq("TWO")
+
+        manual = Saci::MessageEncryptor.encrypt_and_sign(
+          Saci::Credentials.master_key,
+          {"api_key" => YAML::Any.new("SIX")}.to_yaml.to_slice
+        )
+        File.write(file_path, manual)
+        Saci::Credentials.dig("api_key", file_path).should eq("SIX")
+      ensure
+        Saci::Credentials.key_path = "config/master.key"
+      end
+    end
+  end
+
   it "fails fast on missing or malformed master keys" do
     with_cred_env do
       Saci::Credentials.key_path = File.join(CRED_TMP, "absent.key")

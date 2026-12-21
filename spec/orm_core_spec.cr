@@ -66,6 +66,37 @@ class CoreProductKind < Saci::Record::Base
   validates :name, uniqueness: true
 end
 
+class CorePartialProduct < Saci::Record::Base
+  table "core_products"
+  column id : Int64, primary: true
+  column name : String
+  column stock : Int32, default: 0
+  column status : Int32, default: 0
+  timestamps
+
+  before_save { self.stock = 9 if name == "auto-stock" }
+end
+
+class CorePartialPlain < Saci::Record::Base
+  table "core_products"
+  column id : Int64, primary: true
+  column name : String
+  column stock : Int32, default: 0
+end
+
+private def orm_core_capture_sqls(&)
+  sqls = [] of String
+  sub = Saci::Notifications.subscribe("sql.saci") do |event|
+    sqls << event["sql"].to_s
+  end
+  begin
+    yield
+  ensure
+    Saci::Notifications.unsubscribe(sub)
+  end
+  sqls
+end
+
 ORM_CORE_DB_PATH = "#{SPEC_TMP}/saci_orm_core_test.db"
 
 def core_db : DB::Database
@@ -210,6 +241,48 @@ describe "Saci::Record ORM core gaps" do
       # A string-array column compares the whole array (no IN expansion).
       CoreProduct.where(tags: ["one", "two"]).count.should eq(1_i64)
       CoreProduct.where(tags: ["one"]).count.should eq(0_i64)
+    end
+  end
+
+  describe "partial updates" do
+    it "writes only changed columns plus touched updated_at and keys SQL by subset" do
+      p = CoreProduct.create!(name: "Partial-A", price: BigDecimal.new("3.50"), meta: %({"keep":true}))
+      p.name = "Partial-B"
+      sqls = orm_core_capture_sqls { p.save.should be_true }
+      update_sql = sqls.find { |s| s.starts_with?("UPDATE ") }.not_nil!
+      update_sql.should contain(%("name" = ?))
+      update_sql.should contain(%("updated_at" = ?))
+      update_sql.should_not contain(%("meta"))
+      update_sql.should_not contain(%("price"))
+      p.reload.name.should eq("Partial-B")
+      p.reload.meta.should eq(%({"keep":true}))
+
+      p.stock = 5
+      sqls2 = orm_core_capture_sqls { p.save.should be_true }
+      update_sql2 = sqls2.find { |s| s.starts_with?("UPDATE ") }.not_nil!
+      update_sql2.should contain(%("stock" = ?))
+      update_sql2.should_not contain(%("name" = ?))
+      p.reload.stock.should eq(5)
+    end
+
+    it "includes before_save mutations in the partial update" do
+      p = CorePartialProduct.create!(name: "normal")
+      p.name = "auto-stock"
+      sqls = orm_core_capture_sqls { p.save.should be_true }
+      update_sql = sqls.find { |s| s.starts_with?("UPDATE ") }.not_nil!
+      update_sql.should contain(%("name" = ?))
+      update_sql.should contain(%("stock" = ?))
+      update_sql.should contain(%("updated_at" = ?))
+      p.reload.stock.should eq(9)
+      p.reload.name.should eq("auto-stock")
+    end
+
+    it "skips SQL when a model without timestamps has no changes" do
+      created = CoreProduct.create!(name: "Plain-NoChange")
+      p = CorePartialPlain.find(created.id.not_nil!)
+      sqls = orm_core_capture_sqls { p.save.should be_true }
+      sqls.should be_empty
+      p.reload.name.should eq("Plain-NoChange")
     end
   end
 

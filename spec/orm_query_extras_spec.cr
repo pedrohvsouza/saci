@@ -16,6 +16,19 @@ def bulk_count(res : Int64 | Array(Hash(String, Saci::Record::Value))) : Int64
   res.as(Int64)
 end
 
+private def qrx_capture_sqls(&)
+  sqls = [] of String
+  sub = Saci::Notifications.subscribe("sql.saci") do |event|
+    sqls << event["sql"].to_s
+  end
+  begin
+    yield
+  ensure
+    Saci::Notifications.unsubscribe(sub)
+  end
+  sqls
+end
+
 class QxGroup < Saci::Record::Base
   column id : Int64, primary: true
   column label : String
@@ -94,6 +107,20 @@ describe "Saci::Record query/bulk extras" do
     it "returns 0 for an empty batch without touching the database" do
       bulk_count(QxItem.insert_all([] of Hash(String, Saci::Record::Value))).should eq(0_i64)
       QxItem.insert_all([] of Hash(String, Saci::Record::Value), returning: :id).as(Array(Hash(String, Saci::Record::Value))).should be_empty
+    end
+
+    it "rejects unknown bulk keys and supports heterogeneous rows" do
+      expect_raises(Saci::Record::UnknownAttributeError, /unknown attribute 'nope'/) do
+        QxItem.insert_all([{name: "bad", sku: "bad", nope: 1}])
+      end
+      QxItem.count.should eq(0_i64)
+
+      bulk_count(QxItem.insert_all([
+        {name: "hetero-a", sku: "ha"},
+        {name: "hetero-b", sku: "hb", category: "mixed", qty: 4},
+      ])).should eq(2_i64)
+      QxItem.find_by(sku: "ha").not_nil!.category.should be_nil
+      QxItem.find_by(sku: "hb").not_nil!.qty.should eq(4)
     end
 
     it "skips conflicts with insert_all and raises with insert_all!" do
@@ -368,6 +395,83 @@ describe "Saci::Record query/bulk extras" do
       QxItem.where(sku: "o1").many?.should be_false
       QxItem.where(sku: "nope").none?.should be_true
       QxItem.where(sku: "nope").any?.should be_false
+    end
+
+    it "probes existence and cardinality with lightweight SQL" do
+      one = false
+      one_sqls = qrx_capture_sqls { one = QxItem.where(sku: "o1").one? }
+      one.should be_true
+      one_sqls.size.should eq(1)
+      one_sqls.first.should start_with(%(SELECT 1 FROM))
+      one_sqls.first.should contain("LIMIT 2")
+
+      many = false
+      many_sqls = qrx_capture_sqls { many = QxItem.where(qty: [1, 2]).many? }
+      many.should be_true
+      many_sqls.size.should eq(1)
+      many_sqls.first.should start_with(%(SELECT 1 FROM))
+      many_sqls.first.should contain("LIMIT 2")
+
+      exists = false
+      exists_sqls = qrx_capture_sqls { exists = QxItem.where(sku: "o1").exists? }
+      exists.should be_true
+      exists_sqls.size.should eq(1)
+      exists_sqls.first.should start_with(%(SELECT 1 FROM))
+      exists_sqls.first.should contain("LIMIT 1")
+
+      preloaded = false
+      preload_sqls = qrx_capture_sqls { preloaded = QxItem.includes(:qx_group).where(sku: "o1").exists? }
+      preloaded.should be_true
+      preload_sqls.size.should eq(1)
+
+      QxItem.where(sku: "nope").exists?.should be_false
+      QxItem.where(sku: "nope").one?.should be_false
+      QxItem.where(sku: "nope").many?.should be_false
+      QxItem.where(sku: "o1").none.exists?.should be_false
+    end
+
+    it "keeps DISTINCT, GROUP/HAVING and OFFSET semantics for probes" do
+      QxItem.where(sku: ["o1", "o2"]).update_all(category: "red")
+      QxItem.where(sku: ["o3", "o4"]).update_all(category: "blue")
+
+      red = QxItem.where(sku: ["o1", "o2"]).select(:category).distinct
+      red.one?.should be_true
+      red.many?.should be_false
+
+      grouped = QxItem.regroup(:category)
+      grouped.having("COUNT(*) > ?", 1).exists?.should be_true
+      grouped.having("COUNT(*) > ?", 10).exists?.should be_false
+      grouped.exists?.should be_true
+
+      QxItem.order(:id).offset(3).exists?.should be_true
+      QxItem.order(:id).offset(4).exists?.should be_false
+    end
+
+    it "loads last(n) and nth_from_end with bounded SQL" do
+      last2 = [] of String
+      last2_sqls = qrx_capture_sqls { last2 = QxItem.order(:id).last(2).map(&.sku.not_nil!) }
+      last2.should eq(["o3", "o4"])
+      last2_sqls.any? { |s| s.includes?("LIMIT 2 OFFSET 2") }.should be_true
+      last2_sqls.each do |s|
+        next if s.includes?("COUNT(")
+        s.should contain("LIMIT")
+      end
+
+      ordered = QxItem.order(:id)
+      ordered.last(0).should be_empty
+      ordered.last(10).map(&.sku.not_nil!).should eq(["o1", "o2", "o3", "o4"])
+
+      second_last = nil
+      nth_sqls = qrx_capture_sqls { second_last = ordered.nth_from_end(1) }
+      second_last.not_nil!.sku.should eq("o3")
+      nth_sqls.any? { |s| s.includes?("LIMIT 1 OFFSET 2") }.should be_true
+      ordered.nth_from_end(10).should be_nil
+
+      unordered_nth = nil
+      unordered_sqls = qrx_capture_sqls { unordered_nth = QxItem.all.nth_from_end(1) }
+      unordered_nth.not_nil!.sku.should eq("o3")
+      unordered_sqls.any? { |s| s.includes?("LIMIT 1 OFFSET 1") }.should be_true
+      QxItem.last(2).map(&.sku.not_nil!).should eq(["o3", "o4"])
     end
 
     it "ids returns primary keys without loading models" do

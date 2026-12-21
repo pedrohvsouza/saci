@@ -53,10 +53,11 @@ module Saci
         return(ret_cols.empty? ? 0_i64 : [] of Hash(String, Value)) if rows.empty?
 
         normalized = __saci_bulk_normalize_rows(rows)
-        cols_meta = __saci_column_names.map(&.[0])
+        col_types = {} of String => String
+        __saci_column_names.each { |(name, type)| col_types[name] = type }
         normalized.each do |row|
           row.each_key do |key|
-            unless cols_meta.includes?(key)
+            unless col_types.has_key?(key)
               raise UnknownAttributeError.new("unknown attribute '#{key}' for #{self.name}")
             end
           end
@@ -66,11 +67,13 @@ module Saci
         conn = connection
         ad = Record.adapter_of(conn)
         pk = __saci_primary_key
-        if ad != :postgres && __saci_column_type(pk) == "UUID"
+        if ad != :postgres && col_types[pk]? == "UUID"
           normalized.each { |row| row[pk] = UUID.v4 if row[pk]?.nil? }
         end
-        normalized.map! do |row|
-          row.to_h { |key, value| {key, __saci_coerce_column(key, value, keep_invalid: true).as(Value)} }
+        normalized.each do |row|
+          row.transform_values! do |value, key|
+            __saci_coerce_typed(col_types[key]?, value, keep_invalid: true).as(Value)
+          end
         end
 
         if __saci_timestamps?
@@ -82,8 +85,13 @@ module Saci
         end
 
         columns = [] of String
+        seen_columns = {} of String => Nil
         normalized.each do |row|
-          row.each_key { |k| columns << k unless columns.includes?(k) }
+          row.each_key do |k|
+            next if seen_columns.has_key?(k)
+            seen_columns[k] = nil
+            columns << k
+          end
         end
         return(ret_cols.empty? ? 0_i64 : [] of Hash(String, Value)) if columns.empty?
 

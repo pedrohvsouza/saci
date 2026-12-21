@@ -107,11 +107,7 @@ module Saci
       def load(payload : String?) : SessionPayload?
         return nil unless payload
         json = if Session.encrypt
-                 begin
-                   String.new(MessageEncryptor.decrypt_and_verify(Secrets.encrypted_key("session"), payload))
-                 rescue
-                   nil
-                 end
+                 Saci::Cookies.decrypt_with_rotation(payload, "session").try(&.[0])
                else
                  Secrets.verify_signed(payload)
                end
@@ -205,8 +201,29 @@ module Saci
         end
       end
 
+      DEFAULT_MAX_ENTRIES = 100_000
+      PRUNE_START_SIZE    = 64
+
+      getter max_entries : Int32?
+
       @entries = {} of String => Entry
       @mutex = Mutex.new
+      @next_prune_size = PRUNE_START_SIZE
+
+      def initialize(expire_after : Time::Span? = nil, secure : Bool = false,
+                     httponly : Bool = true, same_site : Symbol? = :lax,
+                     path : String = "/", domain : String? = nil,
+                     max_entries : Int32? = DEFAULT_MAX_ENTRIES)
+        if cap = max_entries
+          raise ArgumentError.new("MemoryStore max_entries must be positive (got #{cap})") if cap < 1
+        end
+        @max_entries = max_entries
+        super(expire_after, secure, httponly, same_site, path, domain)
+      end
+
+      def size : Int32
+        @mutex.synchronize { @entries.size }
+      end
 
       def load(payload : String?) : SessionPayload?
         id = decode_id(payload)
@@ -229,8 +246,24 @@ module Saci
 
       def commit(id : String, data : Hash(String, JSON::Any)) : String
         json = data.to_json
-        expires = @expire_after.try { |span| Time.utc + span }
-        @mutex.synchronize { @entries[id] = Entry.new(json, expires) }
+        now = Time.utc
+        expires = @expire_after.try { |span| now + span }
+        @mutex.synchronize do
+          if @entries.size >= @next_prune_size
+            prune_expired_locked(now)
+            current = @entries.size
+            @next_prune_size = current < PRUNE_START_SIZE ? PRUNE_START_SIZE : current * 2
+          end
+          @entries[id] = Entry.new(json, expires)
+          if cap = @max_entries
+            if @entries.size > cap
+              prune_expired_locked(now)
+              while @entries.size > cap
+                @entries.shift?
+              end
+            end
+          end
+        end
         encode_id(id)
       end
 
@@ -245,11 +278,13 @@ module Saci
 
       def gc : Int32
         now = Time.utc
-        @mutex.synchronize do
-          before = @entries.size
-          @entries.reject! { |_, entry| entry.expired?(now) }
-          before - @entries.size
-        end
+        @mutex.synchronize { prune_expired_locked(now) }
+      end
+
+      private def prune_expired_locked(now : Time) : Int32
+        before = @entries.size
+        @entries.reject! { |_, entry| entry.expired?(now) }
+        before - @entries.size
       end
     end
 

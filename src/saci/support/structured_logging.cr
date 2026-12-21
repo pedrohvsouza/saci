@@ -228,9 +228,13 @@ module Saci
           str << " (" << duration << "ms)"
         end
       end
-      paint(io, label, "#{BOLD}#{CYAN}")
-      io << "  "
-      paint(io, entry.message, "#{BOLD}#{sql_color(entry.message)}")
+      if @color
+        paint(io, label, "#{BOLD}#{CYAN}")
+        io << "  "
+        paint(io, entry.message, "#{BOLD}#{sql_color(entry.message)}")
+      else
+        io << label << "  " << entry.message
+      end
     end
 
     private def paint(io : IO, text : String, code : String) : Nil
@@ -253,7 +257,34 @@ module Saci
     # Rails' palette: reads blue, inserts green, updates yellow, deletes
     # and rollbacks red, transactions cyan, everything else purple.
     private def sql_color(sql : String) : String
-      verb = sql.sub(/\A\s*(?:\/\*.*?\*\/\s*)*/m, "").split(/\s/, 2).first?.try(&.upcase) || ""
+      bytes = sql.to_slice
+      size = bytes.size
+      i = 0
+      loop do
+        while i < size && sql_space_byte?(bytes[i])
+          i += 1
+        end
+        if i + 1 < size && bytes[i] == 47_u8 && bytes[i + 1] == 42_u8 # "/*"
+          j = i + 2
+          closed = false
+          while j + 1 < size
+            if bytes[j] == 42_u8 && bytes[j + 1] == 47_u8 # "*/"
+              i = j + 2
+              closed = true
+              break
+            end
+            j += 1
+          end
+          break unless closed
+          next
+        end
+        break
+      end
+      start = i
+      while i < size && !sql_space_byte?(bytes[i])
+        i += 1
+      end
+      verb = i > start ? String.new(bytes[start, i - start]).upcase : ""
       case verb
       when "SELECT", "WITH"                          then BLUE
       when "INSERT"                                  then GREEN
@@ -262,6 +293,10 @@ module Saci
       when "BEGIN", "COMMIT", "SAVEPOINT", "RELEASE" then CYAN
       else                                                PURPLE
       end
+    end
+
+    private def sql_space_byte?(byte : UInt8) : Bool
+      byte == 32_u8 || byte == 9_u8 || byte == 10_u8 || byte == 13_u8 || byte == 12_u8 || byte == 11_u8
     end
   end
 

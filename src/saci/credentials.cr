@@ -15,6 +15,9 @@ module Saci
     @@file_path : String = "config/credentials.yml.enc"
     @@key_path : String = "config/master.key"
     @@mutex = Mutex.new
+    alias CacheEntry = NamedTuple(path: String, size: Int64, mtime: Time, key: Bytes, data: Hash(String, YAML::Any))
+    @@cache : CacheEntry? = nil
+    @@cache_mutex = Mutex.new
 
     def self.file_path : String
       @@mutex.synchronize { @@file_path }
@@ -53,12 +56,30 @@ module Saci
 
     def self.read(path : String = file_path) : Hash(String, YAML::Any)
       return {} of String => YAML::Any unless File.exists?(path)
-      plain = String.new(MessageEncryptor.decrypt_and_verify(master_key, File.read(path).strip))
-      (YAML.parse(plain).as_h? || {} of YAML::Any => YAML::Any).transform_keys(&.to_s)
+      info = File.info(path)
+      key = master_key
+      mtime = info.modification_time
+      size = info.size
+      cached = @@cache_mutex.synchronize { @@cache }
+      if cached && cached[:path] == path && cached[:size] == size &&
+         cached[:mtime] == mtime && cached[:key] == key
+        return cached[:data].dup
+      end
+      plain = String.new(MessageEncryptor.decrypt_and_verify(key, File.read(path).strip))
+      data = (YAML.parse(plain).as_h? || {} of YAML::Any => YAML::Any).transform_keys(&.to_s)
+      @@cache_mutex.synchronize do
+        @@cache = {path: path, size: size, mtime: mtime, key: key, data: data}
+      end
+      data.dup
     end
 
     def self.write(data : Hash(String, YAML::Any), path : String = file_path) : Nil
-      File.write(path, MessageEncryptor.encrypt_and_sign(master_key, data.to_yaml.to_slice))
+      payload = MessageEncryptor.encrypt_and_sign(master_key, data.to_yaml.to_slice)
+      File.write(path, payload)
+      @@cache_mutex.synchronize do
+        @@cache = nil if @@cache.try { |entry| entry[:path] == path }
+      end
+      nil
     end
 
     # Stores *value* under a (dotted) key, creating intermediate mappings

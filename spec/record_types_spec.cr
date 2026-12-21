@@ -326,6 +326,38 @@ describe "model column types" do
     TypesSample.find(s.id).as_json["price"].should eq(JSON::Any.new(10_i64))
   end
 
+  it "serves registered types and built-in coercion without blocking fibers" do
+    Saci::Record.types_registered?.should be_true
+    Saci::Record.registered_type?("String").should be_nil
+    TypesSample.__saci_coerce_typed("Int64", 7_i64).should eq(7_i64)
+    TypesSample.__saci_coerce_typed("UUID", "garbage", keep_invalid: true).should eq("garbage")
+    TypesSample.__saci_coerce_typed("UUID", "6F9619FF-8B86-D011-B42D-00CF4FC964FF").should eq(UUID.new("6f9619ff-8b86-d011-b42d-00cf4fc964ff"))
+    coerced = TypesSample.__saci_coerce_typed("TypesMoney", 42)
+    coerced.should be_a(Saci::Record::TypedValue(TypesMoney))
+    coerced.as(Saci::Record::TypedValue(TypesMoney)).value.should eq(TypesMoney.new(42))
+
+    done = Channel(Exception?).new(8)
+    8.times do
+      spawn do
+        begin
+          200.times do
+            Saci::Record.registered_type?(TypesMoney.name).should_not be_nil
+            Saci::Record.registered_migration_type?(:money_cents).should_not be_nil
+            TypesSample.__saci_coerce_typed("TypesMoney", 5).not_nil!.as(Saci::Record::CustomValue).to_db(:sqlite).should eq(5_i64)
+          end
+          done.send(nil)
+        rescue ex
+          done.send(ex)
+        end
+      end
+    end
+    8.times do
+      if ex = done.receive
+        raise ex
+      end
+    end
+  end
+
   it "casts form strings into the declared types" do
     s = TypesSample.new
     s.__saci_set_attr("rank", "12")
