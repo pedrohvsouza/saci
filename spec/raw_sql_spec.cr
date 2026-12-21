@@ -102,9 +102,10 @@ describe "Saci::Record raw SQL helpers" do
       Saci::Record.select_all("SELECT 1 AS a")
       Saci::Record.select_value("SELECT 2")
       Saci::Record.select_rows("SELECT 3", as: {Int64})
+      Saci::Record.exec_script(Saci::Record.connection, "SELECT 4")
       RawSqlSchool.find_by_sql("SELECT * FROM raw_sql_schools")
     end
-    seen.should eq(["SELECT 1 AS a", "SELECT 2", "SELECT 3", "SELECT * FROM raw_sql_schools"])
+    seen.should eq(["SELECT 1 AS a", "SELECT 2", "SELECT 3", "SELECT 4", "SELECT * FROM raw_sql_schools"])
   end
 
   it "find_by_sql loads typed models and keeps extra columns" do
@@ -173,6 +174,25 @@ describe "Saci::Record raw SQL helpers" do
         end
       ensure
         Saci::Record.remove_connection("raw_sql_pg")
+      end
+    end
+
+    it "decodes PostgreSQL numeric aggregates as BigDecimal and converts with as: Float64" do
+      db = Saci::Record.establish_connection("raw_sql_num_pg", ENV["PG_URL"])
+      begin
+        Saci::Record.exec_compat(db, "DROP TABLE IF EXISTS raw_sql_money")
+        Saci::Record.exec_compat(db, "CREATE TABLE raw_sql_money (x NUMERIC(14,2) NOT NULL)")
+        Saci::Record.exec_compat(db, "INSERT INTO raw_sql_money (x) VALUES (1000.56), (234.00)")
+        Saci::Record.select_value("SELECT SUM(x) FROM raw_sql_money", db: db).should eq(BigDecimal.new("1234.56"))
+        Saci::Record.select_value("SELECT SUM(x) FROM raw_sql_money", as: Float64, db: db).should eq(1234.56)
+        Saci::Record.select_rows("SELECT SUM(x) FROM raw_sql_money", db: db).should eq([
+          [BigDecimal.new("1234.56")] of Saci::Record::Value,
+        ])
+        Saci::Record.select_rows("SELECT SUM(x) FROM raw_sql_money", as: {Float64}, db: db).should eq([{1234.56}])
+        Saci::Record.select_rows("SELECT SUM(x) AS total FROM raw_sql_money", as: {total: Float64}, db: db).should eq([{total: 1234.56}])
+      ensure
+        Saci::Record.exec_compat(db, "DROP TABLE IF EXISTS raw_sql_money") rescue nil
+        Saci::Record.remove_connection("raw_sql_num_pg")
       end
     end
   {% end %}

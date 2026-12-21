@@ -14,6 +14,7 @@ module Saci
         "float"    => "Float64",
         "boolean"  => "Bool",
         "datetime" => "Time",
+        "uuid"     => "UUID",
       }
 
       # `--pretend` (dry run) and `--force` are global: accepted anywhere in
@@ -363,21 +364,24 @@ module Saci
       def self.model(args : Array(String), routes_hint : Bool = true) : Nil
         raw_name = args.shift? || raise Error.new("Usage: saci generate model Name [field:type ...]")
         class_name = Util.class_name(Util.file_name(raw_name))
-        fields = parse_fields(args)
+        all_fields = parse_fields(args)
+        uuid_pk = all_fields.any? { |(name, type)| name == "id" && type == "uuid" }
+        id_type = uuid_pk ? :uuid : :integer
+        fields = uuid_pk ? all_fields.reject { |(name, _)| name == "id" } : all_fields
         ensure_app_layout!
 
-        write_file("src/models/#{Util.file_name(class_name)}.cr", model_source(class_name, fields))
+        write_file("src/models/#{Util.file_name(class_name)}.cr", model_source(class_name, fields, id: id_type))
 
         unless skip?(:spec) || skip?(:test)
           spec_path = "spec/models/#{Util.file_name(class_name)}_spec.cr"
           Dir.mkdir_p("spec/models")
-          write_file(spec_path, model_spec_source(class_name, fields))
+          write_file(spec_path, model_spec_source(class_name, fields, id: id_type))
         end
 
         table = Record::Inflector.pluralize(Record::Inflector.underscore(class_name))
         migration_name = "Create#{Record::Inflector.pluralize(class_name)}"
         unless skip?(:migration)
-          create_migration_file(migration_name, create_table_source(migration_name, table, fields))
+          create_migration_file(migration_name, create_table_source(migration_name, table, fields, id: id_type))
         end
         if routes_hint
           puts "Add routes to your router, e.g.:"
@@ -385,18 +389,19 @@ module Saci
         end
       end
 
-      def self.model_source(class_name : String, fields : Array(Field)) : String
+      def self.model_source(class_name : String, fields : Array(Field), *, id : Symbol = :integer) : String
         cols = fields.map { |(name, type)| "  column #{name} : #{CRYSTAL_TYPES[type]}" }.join("\n")
+        pk = id == :uuid ? "UUID" : "Int64"
         <<-CRYSTAL
         class #{class_name} < ApplicationRecord
-          column id : Int64, primary: true
+          column id : #{pk}, primary: true
         #{cols}
           timestamps
         end
         CRYSTAL
       end
 
-      def self.model_spec_source(class_name : String, fields : Array(Field)) : String
+      def self.model_spec_source(class_name : String, fields : Array(Field), *, id : Symbol = :integer) : String
         <<-CRYSTAL
         require "../spec_helper"
 
@@ -406,7 +411,7 @@ module Saci
           end
 
           it "creates and finds records" do
-            record = #{class_name}.create!(#{sample_args(fields)})
+            record = #{class_name}.create!(#{sample_args(fields, id: id)})
             record.persisted?.should be_true
             #{class_name}.find(record.id.not_nil!).id.should eq(record.id)
           end
@@ -420,18 +425,22 @@ module Saci
         CRYSTAL
       end
 
-      private def self.sample_args(fields : Array(Field)) : String
-        fields.first(2).map do |(name, type)|
+      private def self.sample_args(fields : Array(Field), *, id : Symbol = :integer) : String
+        parts = [] of String
+        parts << "id: UUID.random" if id == :uuid
+        fields.first(2).each do |(name, type)|
           value = case type
                   when "string", "text"    then "\"example #{name}\""
                   when "integer", "bigint" then "1"
                   when "float"             then "1.5"
                   when "boolean"           then "true"
                   when "datetime"          then "Time.utc"
+                  when "uuid"              then "UUID.random"
                   else                          "nil"
                   end
-          "#{name}: #{value}"
-        end.join(", ")
+          parts << "#{name}: #{value}"
+        end
+        parts.join(", ")
       end
 
       def self.controller(args : Array(String), routes : Bool = true) : Nil
@@ -621,12 +630,13 @@ module Saci
         CRYSTAL
       end
 
-      def self.create_table_source(class_name : String, table : String, fields : Array(Field)) : String
+      def self.create_table_source(class_name : String, table : String, fields : Array(Field), *, id : Symbol = :integer) : String
         cols = (fields.map { |(name, type)| "      t.#{type} :#{name}" } + ["      t.timestamps"]).join("\n")
+        id_opt = id == :uuid ? ", id: :uuid" : ""
         <<-CRYSTAL
         class #{class_name} < Saci::Record::Migration
           def change
-            create_table :#{table} do |t|
+            create_table :#{table}#{id_opt} do |t|
         #{cols}
             end
           end
@@ -1126,6 +1136,8 @@ module Saci
           "@record.#{name} = params[\"#{name}\"]? == \"true\" if params.has_key?(\"#{name}\")"
         when "datetime"
           "if v = params[\"#{name}\"]?\n  @record.#{name} = (Time.parse_iso8601(v) rescue @record.#{name})\nend"
+        when "uuid"
+          "if v = params[\"#{name}\"]?\n  @record.#{name} = UUID.parse?(v) || @record.#{name}\nend"
         else
           "@record.#{name} = params[\"#{name}\"]? if params.has_key?(\"#{name}\")"
         end
@@ -1563,6 +1575,8 @@ module Saci
           "#{record}.#{name} = params[\"#{name}\"]? == \"true\" if params.has_key?(\"#{name}\")"
         when "datetime"
           "if v = params[\"#{name}\"]?\n      #{record}.#{name} = (Time.parse_iso8601(v) rescue #{record}.#{name})\n    end"
+        when "uuid"
+          "if v = params[\"#{name}\"]?\n      #{record}.#{name} = UUID.parse?(v) || #{record}.#{name}\n    end"
         else
           "#{record}.#{name} = params[\"#{name}\"]? if params.has_key?(\"#{name}\")"
         end
@@ -1682,6 +1696,14 @@ module Saci
                         "Run `saci generate model #{class_name} ...` first.")
       end
 
+      # Primary key type the generated model declares (`:uuid` when it has
+      # `column id : UUID, primary: true`, else `:integer`).
+      def self.model_id_type(class_name : String) : Symbol
+        path = "src/models/#{Util.file_name(class_name)}.cr"
+        return :integer unless File.exists?(path)
+        File.read(path).matches?(/^\s*column\s+id\s*:\s*UUID\b/) ? :uuid : :integer
+      end
+
       # Reads `column name : Type` lines from an existing model file.
       def self.fields_for_model(class_name : String) : Array(Field)
         path = "src/models/#{Util.file_name(class_name)}.cr"
@@ -1697,6 +1719,7 @@ module Saci
                  when "Float32", "Float64" then "float"
                  when "Bool"               then "boolean"
                  when "Time"               then "datetime"
+                 when "UUID"               then "uuid"
                  else                           "string"
                  end
           fields << {name, type}

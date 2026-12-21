@@ -971,6 +971,16 @@ module Saci
         action = ARGV[0]? || "up"
         rest = (ARGV[1..]? || [] of String)
         migrate_all = rest.includes?("--all") || ARGV.includes?("--all")
+        ignore = [] of String
+        rest.each_with_index do |arg, idx|
+          if arg.starts_with?("--ignore=")
+            ignore.concat(arg.lchop("--ignore=").split(',').map(&.strip).reject(&.empty?))
+          elsif arg == "--ignore"
+            value = rest[idx + 1]? || abort "--ignore needs a schema or table name"
+            ignore.concat(value.split(',').map(&.strip).reject(&.empty?))
+          end
+        end
+        Saci::Record.schema_check_ignore = ignore unless ignore.empty?
         database = rest.find(&.starts_with?("--database=")).try(&.lchop("--database="))
         steps = (rest.reject(&.starts_with?("--")).first? || "1").to_i
         targets = if database

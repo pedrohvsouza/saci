@@ -125,6 +125,7 @@ describe "table partitioning" do
       Saci::Record.table_exists?("pt_sqlite", db).should be_false
       expect_raises(ArgumentError, /needs PostgreSQL/) { PtSqlitePartition.new(db).up }
       expect_raises(ArgumentError, /needs PostgreSQL/) { Saci::Record.create_time_partitions(:pt_sqlite, db: db) }
+      expect_raises(ArgumentError, /needs PostgreSQL/) { Saci::Record.prune_time_partitions(:pt_sqlite, older_than: 1.month, db: db) }
       expect_raises(ArgumentError, /needs PostgreSQL/) { Saci::Record.detach_partition(:a, :b, db: db) }
       expect_raises(ArgumentError, /TimescaleDB needs PostgreSQL/) { Saci::Record.create_hypertable(:a, :t, db: db) }
       Saci::Record.partitioned?("anything", db).should be_false
@@ -251,6 +252,43 @@ describe "table partitioning" do
         Saci::Record.table_exists?("pt_events_web", db).should be_false
       ensure
         drop.call
+      end
+    end
+
+    it "prunes old time partitions with dry-run and detach modes on PostgreSQL" do
+      db = Saci::Record.establish_connection("pt_ret_pg", ENV["PG_URL"])
+      cleanup = -> do
+        Saci::Record.exec_compat(db, "DROP TABLE IF EXISTS pt_ret_readings CASCADE")
+        %w[pt_ret_readings_2025_01 pt_ret_readings_2025_02 pt_ret_readings_2025_03
+          pt_ret_readings_2025_04 pt_ret_readings_2025_05 pt_ret_readings_2025_06].each do |t|
+          Saci::Record.exec_compat(db, "DROP TABLE IF EXISTS #{t} CASCADE")
+        end
+        nil
+      end
+      cleanup.call
+      begin
+        Saci::Record.exec_compat(db, "CREATE TABLE pt_ret_readings (measured_at TIMESTAMPTZ NOT NULL) PARTITION BY RANGE (measured_at)")
+        created = Saci::Record.create_time_partitions(:pt_ret_readings, every: :month, ahead: 5, from: Time.utc(2025, 1, 15), db: db)
+        created.should eq(%w[pt_ret_readings_2025_01 pt_ret_readings_2025_02 pt_ret_readings_2025_03 pt_ret_readings_2025_04 pt_ret_readings_2025_05 pt_ret_readings_2025_06])
+
+        planned = Saci::Record.prune_time_partitions(:pt_ret_readings, older_than: 3.months, now: Time.utc(2025, 5, 1), dry_run: true, db: db)
+        planned.should eq(["pt_ret_readings_2025_01"])
+        Saci::Record.table_exists?("pt_ret_readings_2025_01", db).should be_true
+
+        dropped = Saci::Record.prune_time_partitions(:pt_ret_readings, older_than: 3.months, now: Time.utc(2025, 5, 1), db: db)
+        dropped.should eq(["pt_ret_readings_2025_01"])
+        Saci::Record.table_exists?("pt_ret_readings_2025_01", db).should be_false
+
+        detached = Saci::Record.prune_time_partitions(:pt_ret_readings, before: Time.utc(2025, 4, 1), detach: true, db: db)
+        detached.should eq(%w[pt_ret_readings_2025_02 pt_ret_readings_2025_03])
+        Saci::Record.partitions("pt_ret_readings", db).map(&.name).should eq(%w[pt_ret_readings_2025_04 pt_ret_readings_2025_05 pt_ret_readings_2025_06])
+        Saci::Record.table_exists?("pt_ret_readings_2025_02", db).should be_true
+        Saci::Record.table_exists?("pt_ret_readings_2025_03", db).should be_true
+
+        Saci::Record.drop_time_partitions(:pt_ret_readings, 1.month, now: Time.utc(2025, 6, 1), db: db).should eq(["pt_ret_readings_2025_04"])
+      ensure
+        cleanup.call
+        Saci::Record.remove_connection("pt_ret_pg")
       end
     end
 

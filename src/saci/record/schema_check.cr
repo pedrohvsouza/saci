@@ -56,6 +56,58 @@ module Saci
     # bookkeeping and the durable job queue).
     SCHEMA_CHECK_SKIP_TABLES = ["schema_migrations", "saci_jobs", "saci_dead_jobs"]
 
+    @@schema_check_ignore = [] of String
+
+    # Schemas or tables ignored by `check_schema!` / `check_schema_notes`
+    # (`db:schema:check --ignore=...` sets the same list). Entries may name
+    # a schema (`"raw"` ignores every `raw.*` table), a schema-qualified
+    # table (`"raw.imports"`), a table name (`"legacy_events"`), or a
+    # schema wildcard (`"raw.*"`).
+    def self.schema_check_ignore : Array(String)
+      @@schema_check_ignore
+    end
+
+    def self.schema_check_ignore=(patterns : Enumerable) : Nil
+      @@schema_check_ignore = patterns.map(&.to_s)
+    end
+
+    def self.schema_check_ignore=(patterns : String) : Nil
+      @@schema_check_ignore = patterns.split(',').map(&.strip).reject(&.empty?)
+    end
+
+    # Alias for `schema_check_ignore`.
+    def self.check_schema_ignore : Array(String)
+      schema_check_ignore
+    end
+
+    def self.check_schema_ignore=(patterns : Enumerable) : Nil
+      self.schema_check_ignore = patterns
+    end
+
+    def self.check_schema_ignore=(patterns : String) : Nil
+      self.schema_check_ignore = patterns
+    end
+
+    # True when `table` (possibly `"schema.table"`) matches one of
+    # `patterns` (see `schema_check_ignore`).
+    def self.schema_check_ignored?(table : String, patterns : Enumerable(String)) : Bool
+      schema, base = split_qualified(table)
+      patterns.each do |raw|
+        pattern = raw.strip
+        pattern = pattern[1...-1] if pattern.size >= 2 && (pattern.starts_with?('"') && pattern.ends_with?('"') || pattern.starts_with?('`') && pattern.ends_with?('`'))
+        next if pattern.empty?
+        return true if pattern == table || pattern == base
+        if schema
+          return true if pattern == schema || pattern == "#{schema}.*"
+        end
+        if pattern.ends_with?(".*")
+          prefix = pattern[0...-2]
+          return true if prefix == schema || prefix == base
+        end
+      end
+      false
+    end
+
     # Framework-owned tables (DB-backed jobs, cache, cable, mailbox...) are
     # created by the feature that uses them, never by an app migration.
     FRAMEWORK_TABLE_PREFIX = "saci_"
@@ -99,11 +151,15 @@ module Saci
     # Saci::Record.check_schema!.each { |w| STDERR.puts "warning: #{w}" }
     # Saci::Record.check_schema!(Saci::Record.database("platform"))
     # ```
-    def self.check_schema!(db : DB::Database | DB::Connection = connection, models : Array(Base.class) = models, database_name : String? = nil) : Array(String)
+    # Tables listed in `schema_check_ignore` (or the `ignore:` argument,
+    # which overrides the setting for this call) are skipped entirely.
+    def self.check_schema!(db : DB::Database | DB::Connection = connection, models : Array(Base.class) = models, database_name : String? = nil, *, ignore : Enumerable(String)? = nil) : Array(String)
       database_name ||= database_name_of(db) || "primary"
+      patterns = (ignore ? ignore.map(&.to_s) : @@schema_check_ignore)
       models = models.select { |m| m.__saci_database_name == database_name }
       warnings = [] of String
       snapshot = Schema.introspect(db)
+      snapshot = snapshot.reject { |t| schema_check_ignored?(t.name, patterns) }
       db_tables = snapshot.to_h { |t| {t.name, t.columns.map(&.name) + (t.timestamps ? ["created_at", "updated_at"] : [] of String)} }
       generated = snapshot.to_h { |t| {t.name, t.columns.select(&.generated_as).map(&.name)} }
       by_table = models_by_table(db, models)
@@ -115,6 +171,7 @@ module Saci
         end
       end
       by_table.each do |t, m|
+        next if schema_check_ignored?(t, patterns)
         db_cols = db_tables[t]?
         if db_cols.nil? && Introspection.data_source_exists?(db, t)
           db_cols = Introspection.relation_column_names(db, t)
@@ -139,12 +196,14 @@ module Saci
     # column of a model's table whose database type Saci does not model
     # (PostGIS `geometry`, `vector`, `citext`, enums, domains, …). Such
     # columns are kept verbatim (`sql_type`) by schema dumps.
-    def self.check_schema_notes(db : DB::Database | DB::Connection = connection, models : Array(Base.class) = models, database_name : String? = nil) : Array(String)
+    def self.check_schema_notes(db : DB::Database | DB::Connection = connection, models : Array(Base.class) = models, database_name : String? = nil, *, ignore : Enumerable(String)? = nil) : Array(String)
       database_name ||= database_name_of(db) || "primary"
+      patterns = (ignore ? ignore.map(&.to_s) : @@schema_check_ignore)
       models = models.select { |m| m.__saci_database_name == database_name }
       by_table = models_by_table(db, models)
       notes = [] of String
       Schema.introspect(db).each do |t|
+        next if schema_check_ignored?(t.name, patterns)
         next unless m = by_table[t.name]?
         t.columns.each do |c|
           next unless c.logical_type == :custom

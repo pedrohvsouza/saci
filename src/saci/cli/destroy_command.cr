@@ -114,8 +114,9 @@ module Saci
         class_name = Util.class_name(Util.file_name(raw))
         file = Util.file_name(class_name)
         fields = Generate.fields_for_model(class_name)
-        remove("src/models/#{file}.cr", Generate.model_source(class_name, fields))
-        remove("spec/models/#{file}_spec.cr", Generate.model_spec_source(class_name, fields))
+        id_type = Generate.model_id_type(class_name)
+        remove("src/models/#{file}.cr", Generate.model_source(class_name, fields, id: id_type))
+        remove("spec/models/#{file}_spec.cr", Generate.model_spec_source(class_name, fields, id: id_type))
         destroy_migrations("Create#{Record::Inflector.pluralize(class_name)}", "create_#{Record::Inflector.pluralize(Util.file_name(class_name))}")
       end
 
@@ -157,8 +158,9 @@ module Saci
         plural = Record::Inflector.pluralize(class_name)
         table = Record::Inflector.pluralize(Util.file_name(class_name))
         fields = Generate.fields_for_model(class_name)
-        remove("src/models/#{file}.cr", Generate.model_source(class_name, fields))
-        remove("spec/models/#{file}_spec.cr", Generate.model_spec_source(class_name, fields))
+        id_type = Generate.model_id_type(class_name)
+        remove("src/models/#{file}.cr", Generate.model_source(class_name, fields, id: id_type))
+        remove("spec/models/#{file}_spec.cr", Generate.model_spec_source(class_name, fields, id: id_type))
         actions = actions_from("src/controllers/#{Util.file_name(plural)}_controller.cr") || ["index", "show", "create", "update", "destroy"]
         remove("src/controllers/#{Util.file_name(plural)}_controller.cr", Generate.controller_source("#{plural}Controller", actions))
         remove("spec/requests/#{Util.file_name(plural)}_controller_spec.cr",
@@ -194,8 +196,9 @@ module Saci
         table = Record::Inflector.pluralize(Util.file_name(class_name))
         file = Util.file_name(class_name)
         fields = Generate.fields_for_model(class_name)
-        remove("src/models/#{file}.cr", Generate.model_source(class_name, fields))
-        remove("spec/models/#{file}_spec.cr", Generate.model_spec_source(class_name, fields))
+        id_type = Generate.model_id_type(class_name)
+        remove("src/models/#{file}.cr", Generate.model_source(class_name, fields, id: id_type))
+        remove("spec/models/#{file}_spec.cr", Generate.model_spec_source(class_name, fields, id: id_type))
         remove("src/controllers/#{Util.file_name(plural)}_controller.cr",
           Generate.resource_controller_source(class_name, plural, table, fields))
         remove("spec/requests/#{Util.file_name(plural)}_controller_spec.cr",

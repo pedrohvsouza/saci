@@ -165,6 +165,21 @@ module Saci
       end
     end
 
+    def self.exec_script(db : DB::Database | DB::Connection, sql : String) : Nil
+      started = Time.instant
+      begin
+        previous_def
+        if Saci::Notifications.subscribed?("sql.saci")
+          Saci::Notifications.publish_owned("sql.saci", sql_payload(db, sql, [] of Value), (Time.instant - started).total_milliseconds)
+        end
+      rescue ex
+        if Saci::Notifications.subscribed?("sql.saci")
+          Saci::Notifications.publish_owned("sql.saci", sql_payload(db, sql, [] of Value), (Time.instant - started).total_milliseconds)
+        end
+        raise ex
+      end
+    end
+
     def self.query_compat(db : DB::Database | DB::Connection, sql : String, args : Array(Value) = [] of Value, &block : DB::ResultSet ->) : Nil
       started = Time.instant
       begin

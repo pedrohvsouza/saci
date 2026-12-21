@@ -278,13 +278,14 @@ module Saci
       exec(db, ad, "DELETE FROM #{q(TABLE, ad)} WHERE #{q("expires_at", ad)} <= ?", [now.to_unix_ms] of Record::Value).rows_affected
     end
 
-    # Creates the codes table. Rerunnable.
+    # Creates the codes table. Rerunnable; matches the columns of
+    # `create_table` (VARCHAR(64) keys and digest).
     def self.ensure_schema!(db : DB::Database | DB::Connection = target_db) : Nil
       ad = Record.adapter_of(db)
       big = Record.db_type(:bigint, ad)
       exec(db, ad, <<-SQL)
         CREATE TABLE IF NOT EXISTS #{q(TABLE, ad)} (
-          #{q("recipient_key", ad)} VARCHAR(64) PRIMARY KEY,
+          #{q("recipient_key", ad)} VARCHAR(64) NOT NULL PRIMARY KEY,
           #{q("purpose", ad)} VARCHAR(255) NOT NULL,
           #{q("code_digest", ad)} VARCHAR(64) NOT NULL,
           #{q("attempts", ad)} #{big} NOT NULL DEFAULT 0,
@@ -304,7 +305,8 @@ module Saci
       @@schema_mutex.synchronize { ready = schema_ready_list; ready << db unless ready.any?(&.same?(db)) }
     end
 
-    # Migration helper:
+    # Migration helper (rerunnable by default; pass `if_not_exists: false`
+    # for a strict create):
     #
     # ```
     # class CreateSaciOtpCodes < Saci::Record::Migration
@@ -313,16 +315,16 @@ module Saci
     #   end
     # end
     # ```
-    def self.create_table(migration : Record::Migration) : Nil
-      migration.create_table(TABLE, id: false) do |t|
-        t.column :recipient_key, :string, null: false, primary_key: true
+    def self.create_table(migration : Record::Migration, if_not_exists : Bool = true) : Nil
+      migration.create_table(TABLE, id: false, if_not_exists: if_not_exists) do |t|
+        t.column :recipient_key, :string, null: false, primary_key: true, sql_type: "VARCHAR(64)"
         t.string :purpose, null: false
-        t.string :code_digest, null: false
+        t.column :code_digest, :string, null: false, sql_type: "VARCHAR(64)"
         t.bigint :attempts, null: false, default: 0_i64
         t.bigint :sent_at, null: false
         t.bigint :expires_at, null: false
       end
-      migration.add_index(TABLE, "expires_at", name: "idx_#{TABLE}_expires_at")
+      migration.add_index(TABLE, "expires_at", name: "idx_#{TABLE}_expires_at", if_not_exists: if_not_exists)
     end
 
     def self.target_db : DB::Database | DB::Connection

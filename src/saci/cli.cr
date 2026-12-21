@@ -230,7 +230,7 @@ module Saci
       when "db:schema:load"
         "Usage: saci db:schema:load [--database=NAME] [-- crystal flags]\n\nLoads db/schema.cr (runs it with crystal run), recreating tables + indexes. Repeatable on a fresh database. With --database=NAME, loads db/<name>_schema.cr into that named DB."
       when "db:schema:check"
-        "Usage: saci db:schema:check [--all]\n\nWarns when the database and the models disagree (missing tables/columns on either side). Exits 1 when drift is found, 0 when clean. With --all, checks primary + all named DBs."
+        "Usage: saci db:schema:check [--all] [--ignore=SCHEMA_OR_TABLE]...\n\nWarns when the database and the models disagree (missing tables/columns on either side). Exits 1 when drift is found, 0 when clean. With --all, checks primary + all named DBs. --ignore skips schemas or tables meant to have no models (repeatable or comma-separated)."
       when "secret"
         "Usage: saci secret\n\nPrints a random secret for SECRET_KEY_BASE."
       when "routes"
