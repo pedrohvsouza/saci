@@ -211,9 +211,12 @@ module Saci
     def commit! : Nil
       return unless @dirty
       data = load_data
-      id = @id ||= self.class.generate_id
       store = self.class.store
-      payload = store.commit(id, data)
+      id = @id
+      if id.nil? && !store.is_a?(SessionStore::CookieStore)
+        id = @id = self.class.generate_id
+      end
+      payload = store.commit(id || "", data)
       if payload.bytesize > MAX_BYTES
         raise CookieOverflow.new("Session cookie exceeds #{MAX_BYTES} bytes — store less in session")
       end
