@@ -403,6 +403,13 @@ module Saci
   # Disable with `Saci.log_sql_single_line = false` or `SACI_LOG_SQL_SINGLE_LINE=0`.
   @@log_sql_single_line = Atomic(Bool).new(!%w(0 false off no).includes?(ENV["SACI_LOG_SQL_SINGLE_LINE"]?.try(&.downcase)))
 
+  # Whether SQL logs inline bound parameter values instead of `?`/`$1`
+  # placeholders. Defaults to `true` in development and `false` elsewhere;
+  # override with `Saci.log_query_binds = true/false` (nil restores the
+  # default) or `SACI_LOG_QUERY_BINDS=1`/`0`.
+  # -1 = auto (ENV / development?), 0 = false, 1 = true.
+  @@log_query_binds = Atomic(Int8).new(-1_i8)
+
   def self.log_queries : Bool
     @@log_queries_mutex.synchronize { @@log_queries }
   end
@@ -417,6 +424,21 @@ module Saci
 
   def self.log_sql_single_line=(value : Bool) : Nil
     @@log_sql_single_line.set(value)
+  end
+
+  def self.log_query_binds? : Bool
+    override = @@log_query_binds.get
+    return override == 1_i8 if override >= 0_i8
+    case ENV["SACI_LOG_QUERY_BINDS"]?.try(&.downcase)
+    when "1", "true", "on", "yes"  then true
+    when "0", "false", "off", "no" then false
+    else
+      development?
+    end
+  end
+
+  def self.log_query_binds=(value : Bool?) : Nil
+    @@log_query_binds.set(value.nil? ? -1_i8 : (value ? 1_i8 : 0_i8))
   end
 
   # Collapses newlines, tabs and runs of spaces outside SQL string literals
@@ -613,7 +635,7 @@ end
 # Query and slow-query logging listen to `sql.saci` (published by the ORM
 # instrumentation) so the ORM never has to know about logging.
 Saci::Notifications.subscribe("sql.saci") do |event|
-  if sql = event["sql"]?.try(&.to_s)
+  if sql = (event["logged_sql"]? || event["sql"]?).try(&.to_s)
     Saci.log_query(sql, event.duration, event["adapter"]?.try(&.to_s))
     Saci.log_slow_query(sql, event.duration.milliseconds)
   end
