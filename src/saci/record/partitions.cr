@@ -245,6 +245,22 @@ module Saci
         Record.create_time_partitions(table, every: period, ahead: ahead, from: from, time_zone: time_zone, db: @db)
       end
 
+      # Drops (or with `detach: true` detaches) time partitions older than
+      # `older_than` / `before` (see `Record.prune_time_partitions`).
+      # Irreversible inside `change`: dropped data cannot be restored.
+      def prune_time_partitions(table : String | Symbol, older_than : Time::Span | Time::MonthSpan | Nil = nil, *, before : Time? = nil,
+                                now : Time = Time.utc, from : Time? = nil, dry_run : Bool = false, detach : Bool = false) : Array(String)
+        if @inverting
+          raise IrreversibleMigration.new("Cannot auto-invert prune_time_partitions #{table}; define up/down instead of change.")
+        end
+        Record.prune_time_partitions(table, older_than, before: before, now: now, from: from, dry_run: dry_run, detach: detach, db: @db)
+      end
+
+      def drop_time_partitions(table : String | Symbol, older_than : Time::Span | Time::MonthSpan | Nil = nil, *, before : Time? = nil,
+                               now : Time = Time.utc, from : Time? = nil, dry_run : Bool = false, detach : Bool = false) : Array(String)
+        prune_time_partitions(table, older_than, before: before, now: now, from: from, dry_run: dry_run, detach: detach)
+      end
+
       # Turns a table into a TimescaleDB hypertable partitioned by
       # `time_column` (needs the `timescaledb` extension; raises otherwise).
       def create_hypertable(table : String | Symbol, time_column : String | Symbol, *, chunk_time_interval : Time::Span? = nil, if_not_exists : Bool = false, migrate_data : Bool = false) : Nil
@@ -460,6 +476,87 @@ module Saci
         start = finish
       end
       created
+    end
+
+    # Removes time partitions of `table` whose range ends at or before
+    # `older_than` ago (`Time::Span` like `90.days` or `Time::MonthSpan`
+    # like `3.months`) or the `before:` instant: drops the table by default,
+    # or detaches it into a standalone table with `detach: true`. With
+    # `dry_run: true` nothing is altered and the names that would be
+    # removed are returned. Partitions without a timestamp upper bound
+    # (`DEFAULT`, list, hash) are left alone. PostgreSQL only.
+    #
+    # ```
+    # Saci::Record.prune_time_partitions(:readings, older_than: 90.days)
+    # Saci::Record.prune_time_partitions(:readings, before: Time.utc(2026, 1, 1), dry_run: true)
+    # Saci::Record.prune_time_partitions(:readings, older_than: 6.months, detach: true)
+    # ```
+    def self.prune_time_partitions(table : String | Symbol, older_than : Time::Span | Time::MonthSpan | Nil = nil, *, before : Time? = nil,
+                                   now : Time = Time.utc, from : Time? = nil, dry_run : Bool = false, detach : Bool = false,
+                                   db : DB::Database | DB::Connection = connection) : Array(String)
+      ad = adapter_of(db)
+      ensure_partitioning!(ad, "prune_time_partitions #{table}")
+      if older_than.nil? && before.nil?
+        raise ArgumentError.new("prune_time_partitions #{table}: give older_than: (e.g. 90.days) or before:")
+      end
+      if !older_than.nil? && !before.nil?
+        raise ArgumentError.new("prune_time_partitions #{table}: give either older_than: or before:, not both")
+      end
+      unless partitioned?(table, db)
+        raise ArgumentError.new("prune_time_partitions: #{table} is not a partitioned table (create it with partition_by: {range: :column})")
+      end
+      cutoff = before || ((from || now) - older_than.not_nil!)
+      victims = partitions(table, db).select do |p|
+        if upper = partition_upper_bound(p.bound)
+          upper <= cutoff
+        else
+          false
+        end
+      end
+      names = victims.map(&.name)
+      return names if dry_run
+      victims.reverse_each do |p|
+        if detach
+          exec_compat(db, Migration.detach_partition_sql(ad, table, p.name))
+        else
+          exec_compat(db, Migration.drop_table_sql(ad, p.name, if_exists: true))
+        end
+      end
+      names
+    end
+
+    # Alias for `prune_time_partitions`.
+    def self.drop_time_partitions(table : String | Symbol, older_than : Time::Span | Time::MonthSpan | Nil = nil, *, before : Time? = nil,
+                                  now : Time = Time.utc, from : Time? = nil, dry_run : Bool = false, detach : Bool = false,
+                                  db : DB::Database | DB::Connection = connection) : Array(String)
+      prune_time_partitions(table, older_than, before: before, now: now, from: from, dry_run: dry_run, detach: detach, db: db)
+    end
+
+    # Upper bound of a time range partition's `FOR VALUES ...` bound, or
+    # nil for DEFAULT / list / hash / MAXVALUE bounds.
+    private def self.partition_upper_bound(bound : String) : Time?
+      m = bound.match(/\bTO \('([^']+)'\)\s*\z/) || return nil
+      value = m[1].strip
+      normalized = if tz = value.match(/\A(.*)([+-]\d{2})\z/)
+                     "#{tz[1]}#{tz[2]}:00"
+                   else
+                     value
+                   end
+      try_partition_time(normalized) || try_partition_time(value)
+    end
+
+    private def self.try_partition_time(value : String) : Time?
+      Time.parse(value, "%F %T%:z", Time::Location::UTC).to_utc
+    rescue Time::Format::Error
+      begin
+        Time.parse(value, "%F %T.%N%:z", Time::Location::UTC).to_utc
+      rescue Time::Format::Error
+        begin
+          Time.parse(value, "%F %T", Time::Location::UTC).to_utc
+        rescue Time::Format::Error
+          nil
+        end
+      end
     end
 
     private def self.next_partition_period(start : Time, period : Symbol, location : Time::Location) : Time
