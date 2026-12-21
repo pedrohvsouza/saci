@@ -56,21 +56,6 @@ end
 # simple and predictable.
 module Saci
   class Router
-    private def __saci_current_set? : Bool
-      Saci::Current.request_set? || Saci::Current.request_id_set? ||
-        Saci::Current.locale_set? || Saci::Current.time_zone_set? ||
-        Saci::Current.user_set? || Saci::Current.job_set?
-    end
-
-    private def __saci_reset_current : Nil
-      Saci::Current.reset_request
-      Saci::Current.reset_request_id
-      Saci::Current.reset_locale
-      Saci::Current.reset_time_zone
-      Saci::Current.reset_user
-      Saci::Current.reset_job
-    end
-
     # Wraps controller dispatch with:
     # * `process_action.saci` notifications (controller class + action),
     # * request-scoped `Current` attributes,
@@ -95,7 +80,7 @@ module Saci
         started = Time.instant
       end
 
-      __saci_reset_current if __saci_current_set?
+      Saci::Current.reset
       Saci::Current.request = ctx
       Saci::Current.request_id = request_id if request_id
       Saci::Current.locale = Saci::I18n.locale
@@ -119,7 +104,7 @@ module Saci
         if p = payload
           Saci::Notifications.publish("process_action.saci", p, (Time.instant - started.not_nil!).total_milliseconds)
         end
-        __saci_reset_current
+        Saci::Current.reset
       end
     end
   end
