@@ -141,7 +141,7 @@ module Saci
 
     def self.serialize(value : String, mode : Symbol) : String
       case normalize_serializer(mode)
-      when :json, :hybrid then value.to_json
+      when :json, :hybrid then json_string(value)
       else                     raise "unreachable cookie serializer"
       end
     end
@@ -157,7 +157,30 @@ module Saci
       end
     end
 
+    private def self.json_string(value : String) : String
+      value.each_byte do |byte|
+        return value.to_json if byte == '"'.ord || byte == '\\'.ord || byte < 0x20
+      end
+      String.build(value.bytesize + 2) do |io|
+        io << '"' << value << '"'
+      end
+    end
+
     private def self.parse_json_string(raw : String) : String?
+      size = raw.bytesize
+      if size >= 2 && raw.byte_at(0) == '"'.ord.to_u8 && raw.byte_at(size - 1) == '"'.ord.to_u8
+        index = 1
+        simple = true
+        while index < size - 1
+          byte = raw.byte_at(index)
+          if byte == '"'.ord.to_u8 || byte == '\\'.ord.to_u8 || byte < 0x20 || byte >= 0x80
+            simple = false
+            break
+          end
+          index += 1
+        end
+        return raw.byte_slice(1, size - 2) if simple
+      end
       JSON.parse(raw).as_s?
     rescue
       nil
@@ -185,7 +208,37 @@ module Saci
     # arbitrary previous secret using the same wire format as `Secrets.sign`.
     def self.sign_with_secret(payload : String, secret : String, purpose : String = DEFAULT_PURPOSE) : String
       encoded = Base64.urlsafe_encode(scoped_payload(payload, purpose), false)
-      "#{encoded}--#{OpenSSL::HMAC.hexdigest(:sha256, secret, encoded)}"
+      digest = OpenSSL::HMAC.digest(:sha256, secret, encoded)
+      String.build(encoded.bytesize + 66) do |io|
+        io << encoded << "--"
+        append_hex(io, digest)
+      end
+    end
+
+    private def self.append_hex(io : IO, digest : Bytes) : Nil
+      hex = "0123456789abcdef"
+      digest.each do |byte|
+        io.write_byte(hex.to_unsafe[byte >> 4])
+        io.write_byte(hex.to_unsafe[byte & 0x0f])
+      end
+    end
+
+    private def self.constant_time_hex_match?(digest : Bytes, signature : Bytes) : Bool
+      return false unless signature.size == digest.size * 2
+      diff = 0_u8
+      index = 0
+      digest.each do |byte|
+        high = byte >> 4
+        low = byte & 0x0f
+        diff |= hex_nibble(high) ^ signature[index]
+        diff |= hex_nibble(low) ^ signature[index + 1]
+        index += 2
+      end
+      ::Crypto::Subtle.constant_time_byte_eq(diff, 0) == 1
+    end
+
+    private def self.hex_nibble(value : UInt8) : UInt8
+      value < 10 ? (48_u8 + value) : (87_u8 + value)
     end
 
     # Verifies with the current secret, then rotations. Returns the payload
@@ -210,14 +263,14 @@ module Saci
     def self.verify_signed_with_secret(raw : String, secret : String, purpose : String = DEFAULT_PURPOSE) : String?
       # Signature is fixed-width SHA256 hex; split from the right so "--"
       # inside the payload encoding cannot confuse parsing.
-      return nil if raw.bytesize < 67
-      signature = raw[-64..]
-      return nil unless raw[-66...-64] == "--"
-      encoded = raw[0...-66]
-      return nil if encoded.empty?
-      expected = OpenSSL::HMAC.hexdigest(:sha256, secret, encoded)
-      return nil unless ::Crypto::Subtle.constant_time_compare(expected, signature)
-      unscoped_payload(String.new(Base64.decode(encoded)), purpose)
+      size = raw.bytesize
+      return nil if size < 67
+      bytes = raw.to_slice
+      return nil unless bytes[size - 66] == '-'.ord.to_u8 && bytes[size - 65] == '-'.ord.to_u8
+      encoded = bytes[0, size - 66]
+      digest = OpenSSL::HMAC.digest(:sha256, secret, encoded)
+      return nil unless constant_time_hex_match?(digest, bytes[size - 64, 64])
+      unscoped_payload(Base64.decode_string(encoded), purpose)
     rescue
       nil
     end
