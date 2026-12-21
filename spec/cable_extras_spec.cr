@@ -123,6 +123,25 @@ class CableDbProbeChannel < Saci::Cable::Channel
   end
 end
 
+class CableDbRawChannel < Saci::Cable::Channel
+  def subscribed
+    stream_from "db:raw"
+  end
+end
+
+class CableDbRecordingConnection < Saci::Cable::Connection
+  @frames = [] of String
+  @frames_mutex = Mutex.new
+
+  def send_raw(text : String) : Nil
+    @frames_mutex.synchronize { @frames << text }
+  end
+
+  def frames : Array(String)
+    @frames_mutex.synchronize { @frames.dup }
+  end
+end
+
 class CableExtrasHelperHarness
   include Saci::Cable::TestHelpers
 end
@@ -488,6 +507,48 @@ describe "Saci::Cable DB adapter (G93/G164) and PostgreSQL entry (G282)" do
       connection.close
     ensure
       server.close
+    end
+  end
+
+  it "delivers raw remote envelopes, skips own echoes and keeps foreign rows" do
+    server_a = Saci::Cable::DbServer.new(cable_extras_db, adapter: :sqlite, start_polling: false, cleanup_interval: 0)
+    server_b = Saci::Cable::DbServer.new(cable_extras_db, adapter: :sqlite, start_polling: false, cleanup_interval: 0)
+    begin
+      ident_a = Saci::Cable.identifier_for("CableDbRawChannel")
+      conn_a = CableDbRecordingConnection.new(HTTP::WebSocket.new(IO::Memory.new), Saci::Params.new, server_a)
+      server_a.register(conn_a)
+      server_a.subscribe(CableDbRawChannel, conn_a, ident_a, {} of String => JSON::Any).should_not be_nil
+
+      ident_b = Saci::Cable.identifier_for("CableDbRawChannel")
+      conn_b = CableDbRecordingConnection.new(HTTP::WebSocket.new(IO::Memory.new), Saci::Params.new, server_b)
+      server_b.register(conn_b)
+      server_b.subscribe(CableDbRawChannel, conn_b, ident_b, {} of String => JSON::Any).should_not be_nil
+
+      server_a.broadcast("db:raw", {n: 1})
+      server_b.poll.should eq(1)
+      conn_b.frames.last.should eq(Saci::Cable.broadcast_frame(ident_b, %({"n":1})))
+      conn_a.frames.last.should eq(Saci::Cable.broadcast_frame(ident_a, %({"n":1})))
+
+      # server_a has a local subscriber, so the row is inspected and skipped
+      # as its own echo rather than just bypassed by the stream check.
+      echo_frames = conn_a.frames.size
+      server_a.poll.should eq(0)
+      conn_a.frames.size.should eq(echo_frames)
+
+      # A bare row written by an external tool is still delivered as-is.
+      server_b.adapter.insert("db:raw", %({"external":true}), Time.utc)
+      server_b.poll.should eq(1)
+      conn_b.frames.last.should eq(Saci::Cable.broadcast_frame(ident_b, %({"external":true})))
+
+      # Rows for streams with no local subscriber are ignored.
+      server_b.adapter.insert("db:unused", %({"ignored":true}), Time.utc)
+      server_b.poll.should eq(0)
+
+      conn_a.close
+      conn_b.close
+    ensure
+      server_a.close
+      server_b.close
     end
   end
 

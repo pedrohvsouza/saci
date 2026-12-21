@@ -34,7 +34,23 @@ module Saci
       getter table : String
       getter adapter : Symbol
 
+      @insert_sql_template : String
+      @fetch_sql_template : String
+      @insert_sql : String
+      @fetch_sql : String
+      @insert_returning_sql : String
+      @max_id_sql : String
+      @cleanup_sql : String
+
       def initialize(@db : DB::Database, @adapter : Symbol = :sqlite, @table : String = MESSAGE_TABLE)
+        @insert_sql_template = "INSERT INTO #{quote(@table)} (#{quote("stream")}, #{quote("payload")}, #{quote("created_at")}) VALUES (?, ?, ?)"
+        @fetch_sql_template = "SELECT #{quote("id")}, #{quote("stream")}, #{quote("payload")} FROM #{quote(@table)} " \
+                              "WHERE #{quote("id")} > ? ORDER BY #{quote("id")} ASC LIMIT ?"
+        @insert_sql = adapt(@insert_sql_template)
+        @fetch_sql = adapt(@fetch_sql_template)
+        @insert_returning_sql = "#{@insert_sql} RETURNING #{quote("id")}"
+        @max_id_sql = "SELECT COALESCE(MAX(#{quote("id")}), 0) FROM #{quote(@table)}"
+        @cleanup_sql = adapt("DELETE FROM #{quote(@table)} WHERE #{quote("created_at")} < ?")
       end
 
       # Best-effort adapter detection: delegates to `Saci::Record` when the
@@ -67,12 +83,11 @@ module Saci
       end
 
       def insert_sql : String
-        "INSERT INTO #{quote(@table)} (#{quote("stream")}, #{quote("payload")}, #{quote("created_at")}) VALUES (?, ?, ?)"
+        @insert_sql_template
       end
 
       def fetch_sql : String
-        "SELECT #{quote("id")}, #{quote("stream")}, #{quote("payload")} FROM #{quote(@table)} " \
-        "WHERE #{quote("id")} > ? ORDER BY #{quote("id")} ASC LIMIT ?"
+        @fetch_sql_template
       end
 
       # Creates the table (and a best-effort `created_at` index; MySQL's
@@ -90,13 +105,13 @@ module Saci
       def insert(stream : String, payload : String, created_at : Time = Time.utc) : Int64
         ms = created_at.to_unix_ms
         if @adapter == :postgres
-          value = @db.scalar(adapt(insert_sql) + " RETURNING #{quote("id")}", stream, payload, ms)
+          value = @db.scalar(@insert_returning_sql, stream, payload, ms)
           case value
           when Int then value.to_i64
           else          0_i64
           end
         else
-          @db.exec(adapt(insert_sql), stream, payload, ms).last_insert_id
+          @db.exec(@insert_sql, stream, payload, ms).last_insert_id
         end
       end
 
@@ -111,7 +126,7 @@ module Saci
 
       def fetch_after(id : Int64, limit : Int32 = 500) : Array(Message)
         rows = [] of Message
-        @db.query(adapt(fetch_sql), id, limit) do |rs|
+        @db.query(@fetch_sql, id, limit) do |rs|
           rs.each do
             rows << Message.new(rs.read(Int64), rs.read(String), rs.read(String))
           end
@@ -120,7 +135,7 @@ module Saci
       end
 
       def max_id : Int64
-        value = @db.scalar("SELECT COALESCE(MAX(#{quote("id")}), 0) FROM #{quote(@table)}")
+        value = @db.scalar(@max_id_sql)
         case value
         when Int then value.to_i64
         else          0_i64
@@ -128,7 +143,7 @@ module Saci
       end
 
       def cleanup_before(cutoff_ms : Int64) : Int64
-        @db.exec(adapt("DELETE FROM #{quote(@table)} WHERE #{quote("created_at")} < ?"), cutoff_ms).rows_affected
+        @db.exec(@cleanup_sql, cutoff_ms).rows_affected
       end
 
       # `?` -> `$1, $2, ...` for PostgreSQL; other adapters use `?`.
@@ -285,11 +300,27 @@ module Saci
         record_broadcast(stream, payload, message_json)
         deliver_local(stream, payload, message_json)
         begin
-          envelope = {"__saci_cable" => true, "sender" => @id, "message" => payload}
-          @adapter.insert(stream, envelope.to_json)
+          @adapter.insert(stream, envelope_json(payload, message_json))
           @wake_channel.try(&.signal)
         rescue ex
           Cable.report_error(ex, "db broadcast")
+        end
+      end
+
+      # Byte-identical to
+      # `{"__saci_cable" => true, "sender" => @id, "message" => payload}.to_json`,
+      # reusing the already-encoded message when available.
+      private def envelope_json(payload, message_json : String?) : String
+        if json = message_json
+          String.build(json.bytesize + @id.bytesize + 64) do |io|
+            io << %({"__saci_cable":true,"sender":)
+            @id.to_json(io)
+            io << %(,"message":)
+            io << json
+            io << '}'
+          end
+        else
+          {"__saci_cable" => true, "sender" => @id, "message" => payload}.to_json
         end
       end
 
@@ -303,19 +334,9 @@ module Saci
           rows = @adapter.fetch_after(@last_seen, @batch_size)
           rows.each do |row|
             @last_seen = row.id if row.id > @last_seen
+            next unless has_stream?(row.stream)
             begin
-              parsed = JSON.parse(row.payload)
-              if envelope = parsed.as_h?
-                if envelope["__saci_cable"]?.try(&.as_bool?)
-                  next if envelope["sender"]?.try(&.as_s?) == @id
-                  deliver_local(row.stream, envelope["message"]?)
-                  delivered += 1
-                  next
-                end
-              end
-              # Row written by another tool: treat the payload as the message.
-              deliver_local(row.stream, parsed)
-              delivered += 1
+              delivered += 1 if deliver_polled_row(row)
             rescue
               # Corrupt/foreign row: skip it; it must not kill the poller.
             end
@@ -324,6 +345,59 @@ module Saci
           cleanup! if @cleanup_interval > 0 && (@poll_count % @cleanup_interval == 0)
         end
         delivered
+      end
+
+      # Delivers one polled row without materialising a JSON::Any tree.
+      # Returns true when the row was delivered, false for an own echo.
+      private def deliver_polled_row(row : DbAdapter::Message) : Bool
+        marker = false
+        sender : String? = nil
+        message_json : String? = nil
+
+        pull = JSON::PullParser.new(row.payload)
+        if pull.kind.begin_object?
+          pull.read_object do |key|
+            case key
+            when "__saci_cable"
+              if pull.kind.bool?
+                marker = pull.read_bool
+              else
+                pull.skip
+              end
+            when "sender"
+              if pull.kind.string?
+                sender = pull.read_string
+              else
+                pull.skip
+              end
+            when "message"
+              if marker && sender == @id
+                pull.skip
+              else
+                message_json = pull.read_raw
+              end
+            else
+              pull.skip
+            end
+          end
+          return false unless pull.kind.eof?
+        else
+          pull.skip
+          return false unless pull.kind.eof?
+        end
+
+        if marker
+          return false if sender == @id
+          if json = message_json
+            deliver_local_encoded(row.stream, json)
+          else
+            deliver_local(row.stream, nil) # no "message" key: null, as before
+          end
+        else
+          # Row written by another tool: treat the payload as the message.
+          deliver_local_encoded(row.stream, row.payload)
+        end
+        true
       end
 
       # Deletes rows older than the retention window. Returns rows removed.
