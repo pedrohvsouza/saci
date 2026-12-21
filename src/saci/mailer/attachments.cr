@@ -108,6 +108,7 @@ module Saci
       end
 
       private def escape_quoted(value : String) : String
+        return value unless value.includes?('\r') || value.includes?('\n') || value.includes?('\\') || value.includes?('"')
         value.gsub(/[\r\n]/, " ").gsub('\\', "\\\\").gsub('"', "\\\"")
       end
 
@@ -321,7 +322,7 @@ module Saci
 
     # Re-check the collection against current limits (limits may change after
     # an attachment was created).
-    def self.validate_attachments!(attachments : Array(Attachment)) : Nil
+    def self.validate_attachments!(attachments : Enumerable(Attachment)) : Nil
       total = 0_i64
       max = max_attachment_size
       attachments.each do |attachment|

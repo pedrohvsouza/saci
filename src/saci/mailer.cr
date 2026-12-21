@@ -174,8 +174,8 @@ module Saci
     # `=?UTF-8?B?...?=` words folded at 75 chars. `decode_subject`
     # reverses the encoding (B and Q words).
     def self.encode_subject(subject : String) : String
-      clean = subject.gsub(/\r\n|\r|\n/, " ")
-      return fold_ascii_subject(clean) if clean.each_char.all?(&.ascii?)
+      clean = subject.includes?('\r') || subject.includes?('\n') ? subject.gsub(/\r\n|\r|\n/, " ") : subject
+      return fold_ascii_subject(clean) if clean.ascii_only?
       words = [] of String
       current = IO::Memory.new
       current_bytes = 0
@@ -313,7 +313,7 @@ module Saci
         @params = params.dup
         raise ArgumentError.new("from address is required") if @from.strip.empty?
         raise ArgumentError.new("to address is required") if @to.empty?
-        Mailer.validate_attachments!(@attachments.to_a)
+        Mailer.validate_attachments!(@attachments)
       end
 
       def inline_attachments : Array(Attachment)
@@ -441,6 +441,7 @@ module Saci
 
       # Strips CR/LF so custom headers can never inject extra MIME lines.
       private def sanitize_header(value : String) : String
+        return value unless value.includes?('\r') || value.includes?('\n')
         value.gsub(/\r\n|\r|\n/, " ")
       end
 
@@ -463,14 +464,20 @@ module Saci
           end
           io << "Subject: " << Mailer.encode_subject(subject) << "\r\n"
           io << "Date: " << Time.utc.to_s("%a, %d %b %Y %H:%M:%S +0000") << "\r\n"
-          msg_id_key = @headers.keys.find { |k| k.downcase == "message-id" }
+          msg_id_key : String? = nil
+          @headers.each_key do |k|
+            if k.compare("message-id", true) == 0
+              msg_id_key = k
+              break
+            end
+          end
           if msg_id_key
             io << "Message-ID: " << sanitize_header(@headers[msg_id_key]) << "\r\n"
           else
             io << "Message-ID: <" << Random::Secure.hex(16) << "@saci>\r\n"
           end
           @headers.each do |k, v|
-            next if k.downcase == "message-id"
+            next if k.compare("message-id", true) == 0
             io << sanitize_header(k) << ": " << sanitize_header(v) << "\r\n"
           end
           io << "MIME-Version: 1.0\r\n"
