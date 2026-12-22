@@ -984,12 +984,17 @@ module Saci
     end
 
     # Streams `render json:` straight into the response instead of building a
-    # complete JSON String first.
+    # complete JSON String first. Wrapped outputs (compression, exception
+    # pages) expect a single write and buffer better with the serialized body.
     private def respond_json(json, content_type : String, status : Int32) : Nil
       response.status_code = status
       response.content_type = content_type
-      JSON.build(ResponseJsonWriter.new(response)) do |builder|
-        json.to_json(builder)
+      if response.output.is_a?(HTTP::Server::Response::Output)
+        JSON.build(ResponseJsonWriter.new(response)) do |builder|
+          json.to_json(builder)
+        end
+      else
+        response.print(json.to_json)
       end
       @performed = true
     end
