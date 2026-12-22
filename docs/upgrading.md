@@ -466,11 +466,11 @@ by Saci's HTTP server. Generated apps use 5s keep-alive and 30s request
 timeouts:
 
 - an idle keep-alive connection is closed after `keep_alive_timeout`;
-- reading a request line, headers or body must finish within
-  `request_timeout`, so slow clients are disconnected (closed, or `408` from a
-  proxy).
+- a request in progress (request line, headers or body) that sends no data
+  for `request_timeout` is disconnected. The timer restarts whenever data
+  arrives, so large uploads over slow links still finish.
 
 The timeouts only cover reading requests: long response writes, SSE/streaming,
 `send_file` and upgraded WebSocket connections are unaffected. Set either
 value to `nil` (or `off` in `config/server.yml`) to restore the previous
-no-timeout behavior in apps that stream very slow request bodies.
+no-timeout behavior.

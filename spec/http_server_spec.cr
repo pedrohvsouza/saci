@@ -128,6 +128,33 @@ describe Saci::HTTPServer do
     end
   end
 
+  it "lets a slow upload finish while data keeps arriving" do
+    config = Saci::Configuration.new
+    config.request_timeout = 200.milliseconds
+    router = Saci::Router.new.draw do |r|
+      r.post "/echo", HttpServerBigController, :echo
+    end
+    Saci::TestSession.serve(router, config: config) do |app|
+      socket = TCPSocket.new(app.host, app.port)
+      begin
+        body = "data=" + "z" * 50
+        socket.print("POST /echo HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n" \
+                     "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: #{body.bytesize}\r\n\r\n")
+        body.each_char.each_slice(11) do |chunk|
+          socket.print(chunk.join)
+          socket.flush
+          sleep 100.milliseconds
+        end
+        socket.read_timeout = 2.seconds
+        response = socket.gets_to_end
+        response.should contain("200 OK")
+        response.should end_with("50")
+      ensure
+        socket.close rescue nil
+      end
+    end
+  end
+
   it "keeps WebSocket connections alive past both timeouts" do
     config = Saci::Configuration.new
     config.request_timeout = 150.milliseconds

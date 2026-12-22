@@ -22,7 +22,8 @@ module Saci
   # is applied before the first read, so a request never allocates the big
   # buffers. `nil` keeps the stdlib default.
   #
-  # `request_timeout` bounds reading each request (line, headers and body) and
+  # `request_timeout` is the longest a request in progress (line, headers or
+  # body) may go without sending data, so slow large uploads still finish, and
   # `keep_alive_timeout` bounds an idle keep-alive connection waiting for the
   # next request. Both are off when `nil`. They only apply to request reads,
   # never to response writes or upgraded connections (WebSocket, SSE,
@@ -94,18 +95,18 @@ module Saci
   class TimeoutIO < IO
     @idle : Bool
     @disabled : Bool
-    @deadline : Time::Instant?
 
+    # The socket's own read timeout restarts on every read, so switching it
+    # only when the connection goes idle or busy costs nothing per read.
     def initialize(@io : IO, @request_timeout : Time::Span?, @keep_alive_timeout : Time::Span?)
       @idle = false
       @disabled = false
-      @deadline = deadline_after(@request_timeout)
+      set_socket_read_timeout(@request_timeout)
     end
 
     def disable_timeouts : Nil
       @disabled = true
       @idle = false
-      @deadline = nil
       set_socket_read_timeout(nil)
     end
 
@@ -115,6 +116,11 @@ module Saci
 
     def read_byte : UInt8?
       timed_read { @io.read_byte }
+    end
+
+    # Keeps the stdlib's peek-based request parsing fast path.
+    def peek : Bytes?
+      timed_read { @io.peek }
     end
 
     def write(slice : Bytes) : Nil
@@ -189,12 +195,10 @@ module Saci
     end
 
     private def timed_read(& : -> T) : T forall T
-      return yield if @disabled
-      set_socket_read_timeout(remaining_for(@deadline))
       result = yield
       if @idle && progressed?(result)
         @idle = false
-        @deadline = deadline_after(@request_timeout)
+        set_socket_read_timeout(@request_timeout)
       end
       result
     end
@@ -207,21 +211,14 @@ module Saci
       !value.nil?
     end
 
-    private def remaining_for(deadline : Time::Instant?) : Time::Span?
-      return nil unless deadline
-      remaining = deadline - Time.instant
-      raise IO::TimeoutError.new("Read timed out") if remaining <= Time::Span.zero
-      remaining
-    end
-
-    private def deadline_after(span : Time::Span?) : Time::Instant?
-      span.try { |value| Time.instant + value }
+    private def progressed?(value : Bytes?) : Bool
+      !value.nil? && !value.empty?
     end
 
     private def enter_idle : Nil
-      return if @disabled
+      return if @disabled || @idle
       @idle = true
-      @deadline = deadline_after(@keep_alive_timeout)
+      set_socket_read_timeout(@keep_alive_timeout)
     end
 
     private def set_socket_read_timeout(value : Time::Span?) : Nil
