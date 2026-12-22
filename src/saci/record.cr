@@ -217,6 +217,21 @@ module Saci
     @@database_adapters = Atomic(Hash(String, Adapter)).new({} of String => Adapter)
     @@database_urls_mutex = Mutex.new
 
+    # Each pooled connection to `:memory:` opens its own empty database, so
+    # in-memory URLs get a single-connection pool unless one is given.
+    private def self.sqlite_memory_url(url : String) : String?
+      rest = if url.starts_with?("sqlite3::memory:")
+               url.byte_slice("sqlite3::memory:".bytesize)
+             elsif url.starts_with?("sqlite3://:memory:")
+               url.byte_slice("sqlite3://:memory:".bytesize)
+             else
+               return nil
+             end
+      return "sqlite3::memory:#{rest}" if rest.includes?("max_pool_size=")
+      separator = rest.includes?('?') ? '&' : '?'
+      "sqlite3::memory:#{rest}#{separator}max_pool_size=1"
+    end
+
     # Detects the adapter from a connection URL scheme. Raises on unknown
     # schemes (fail fast on typos like `postgress://`). Accepts the SQLite
     # `sqlite3::memory:` shorthand as well as URI forms.
@@ -557,12 +572,7 @@ module Saci
       if search_path && adapter != :postgres
         raise ArgumentError.new("search_path: is only supported on PostgreSQL (adapter: #{adapter})")
       end
-      open_url = if url.starts_with?("sqlite3://:memory:")
-                   "sqlite3::memory:" + url.byte_slice("sqlite3://:memory:".bytesize)
-                 else
-                   url
-                 end
-      db = DB.open(open_url)
+      db = DB.open(sqlite_memory_url(url) || url)
       apply_sqlite_tuning(db, url) if adapter == :sqlite
       apply_search_path(db, search_path) if search_path
       cancel_pending_app_connection if name == "primary"

@@ -76,6 +76,28 @@ describe "Saci::Record.connect_app" do
     end
   end
 
+  it "shares one in-memory SQLite database across fibers" do
+    with_app_connection_sandbox do
+      db = Saci::Record.connect("sqlite3::memory:")
+      begin
+        db.exec("CREATE TABLE memory_probe (x INTEGER)")
+        db.exec("INSERT INTO memory_probe VALUES (1)")
+        counts = Channel(Int64).new
+        3.times do
+          spawn do
+            db.transaction do |tx|
+              sleep 20.milliseconds
+              counts.send(tx.connection.scalar("SELECT count(*) FROM memory_probe").as(Int64))
+            end
+          end
+        end
+        3.times { counts.receive.should eq(1) }
+      ensure
+        db.close
+      end
+    end
+  end
+
   it "connects through the registered connector, with the environment" do
     with_app_connection_sandbox do
       default = "#{APP_CONN_DIR}/db/app_development.db"
