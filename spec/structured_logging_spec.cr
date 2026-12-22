@@ -24,16 +24,94 @@ private def formatted(formatter : Log::Formatter, entry : Log::Entry) : String
   String.build { |io| formatter.format(entry, io) }
 end
 
+class LoggedWidget < Saci::Record::Base
+  table "lg_widgets"
+end
+
 describe Saci::TextLogFormatter do
   it "prints local time, severity, source and message without colors" do
     line = formatted(Saci::TextLogFormatter.new, log_entry("saci", "Completed 200"))
     line.should eq("2026/11/14 03:15:02.494236 INFO  saci: Completed 200")
   end
 
-  it "renders queries with their duration" do
+  it "renders queries with their model label and duration" do
     data = Log::Metadata.build({duration_ms: 1.5, adapter: "sqlite"})
     line = formatted(Saci::TextLogFormatter.new, log_entry(Saci::SQL_LOG_SOURCE, %(SELECT * FROM "posts"), data))
-    line.should eq(%(2026/11/14 03:15:02.494236 INFO  SQL (1.5ms)  SELECT * FROM "posts"))
+    line.should eq(%(2026/11/14 03:15:02.494236 INFO  Post Load (1.5ms)  SELECT * FROM "posts"))
+  end
+
+  it "labels SELECT, INSERT, UPDATE and DELETE with model and operation" do
+    data = Log::Metadata.build({duration_ms: 0.3})
+    {
+      %(SELECT * FROM "user_accesses" WHERE id = 1)         => "UserAccess Load",
+      %(INSERT INTO "user_accesses" (name) VALUES ('Ada'))  => "UserAccess Create",
+      %(UPDATE "user_accesses" SET name = 'Ada' WHERE id=1) => "UserAccess Update",
+      %(DELETE FROM "user_accesses" WHERE id = 1)           => "UserAccess Destroy",
+    }.each do |sql, label|
+      line = formatted(Saci::TextLogFormatter.new, log_entry(Saci::SQL_LOG_SOURCE, sql, data))
+      line.should eq("2026/11/14 03:15:02.494236 INFO  #{label} (0.3ms)  #{sql}")
+    end
+  end
+
+  it "labels schema-qualified, quoted and backticked tables" do
+    data = Log::Metadata.build({duration_ms: 0.3})
+    {
+      %(SELECT * FROM curated.sectors)                => "Sector Load",
+      %(SELECT * FROM "curated"."sectors" WHERE id=1) => "Sector Load",
+      "SELECT * FROM `curated`.`sectors`"             => "Sector Load",
+      %(/* app */ SELECT * FROM "user_accesses")      => "UserAccess Load",
+    }.each do |sql, label|
+      line = formatted(Saci::TextLogFormatter.new, log_entry(Saci::SQL_LOG_SOURCE, sql, data))
+      line.should start_with("2026/11/14 03:15:02.494236 INFO  #{label} (0.3ms)  ")
+    end
+  end
+
+  it "labels CTE queries from their main SELECT table" do
+    data = Log::Metadata.build({duration_ms: 0.3})
+    sql = %(WITH recent AS (SELECT * FROM "other_records" WHERE id > 1) SELECT * FROM curated.sectors WHERE id = 1)
+    line = formatted(Saci::TextLogFormatter.new, log_entry(Saci::SQL_LOG_SOURCE, sql, data))
+    line.should start_with("2026/11/14 03:15:02.494236 INFO  Sector Load (0.3ms)  ")
+
+    cte = %(WITH recent AS (SELECT * FROM "user_accesses") SELECT * FROM recent)
+    line = formatted(Saci::TextLogFormatter.new, log_entry(Saci::SQL_LOG_SOURCE, cte, data))
+    line.should start_with("2026/11/14 03:15:02.494236 INFO  UserAccess Load (0.3ms)  ")
+  end
+
+  it "uses registered model class names when available" do
+    data = Log::Metadata.build({duration_ms: 0.2})
+    line = formatted(Saci::TextLogFormatter.new, log_entry(Saci::SQL_LOG_SOURCE, %(SELECT * FROM lg_widgets), data))
+    line.should eq("2026/11/14 03:15:02.494236 INFO  LoggedWidget Load (0.2ms)  SELECT * FROM lg_widgets")
+  end
+
+  it "labels transaction statements" do
+    data = Log::Metadata.build({duration_ms: 0.1})
+    {"BEGIN", "COMMIT", "ROLLBACK", "SAVEPOINT sp1", "RELEASE SAVEPOINT sp1"}.each do |sql|
+      line = formatted(Saci::TextLogFormatter.new, log_entry(Saci::SQL_LOG_SOURCE, sql, data))
+      line.should eq("2026/11/14 03:15:02.494236 INFO  TRANSACTION (0.1ms)  #{sql}")
+    end
+  end
+
+  it "keeps SQL fallback for table-less, DDL and unparseable statements" do
+    data = Log::Metadata.build({duration_ms: 0.1})
+    {
+      "SELECT 1",
+      "PRAGMA foreign_keys = ON",
+      "CREATE TABLE widgets (id INTEGER)",
+      "ALTER TABLE widgets ADD COLUMN name TEXT",
+      "DROP TABLE widgets",
+      "/* unclosed SELECT * FROM widgets",
+      "UPDATE",
+      "SELECT * FROM (SELECT 1) AS sub",
+    }.each do |sql|
+      line = formatted(Saci::TextLogFormatter.new, log_entry(Saci::SQL_LOG_SOURCE, sql, data))
+      line.should eq("2026/11/14 03:15:02.494236 INFO  SQL (0.1ms)  #{sql}")
+    end
+  end
+
+  it "honors an explicit metadata name override" do
+    data = Log::Metadata.build({duration_ms: 0.4, name: "Custom Query"})
+    line = formatted(Saci::TextLogFormatter.new, log_entry(Saci::SQL_LOG_SOURCE, %(SELECT * FROM "posts"), data))
+    line.should eq(%(2026/11/14 03:15:02.494236 INFO  Custom Query (0.4ms)  SELECT * FROM "posts"))
   end
 
   it "colors queries by kind when color is on" do
@@ -58,7 +136,7 @@ describe Saci::TextLogFormatter do
     line = formatted(Saci::TextLogFormatter.new, log_entry(Saci::SQL_LOG_SOURCE, multiline, data))
     line.should_not contain("\n")
     line.should eq(
-      "2026/11/14 03:15:02.494236 INFO  SQL (0.3ms)  SELECT s.code, s.mesh_version, s.situation, s.area_km2::double precision AS area_km2, " \
+      "2026/11/14 03:15:02.494236 INFO  Sector Load (0.3ms)  SELECT s.code, s.mesh_version, s.situation, s.area_km2::double precision AS area_km2, " \
       "s.municipality_code, m.name AS municipality_name, m.uf " \
       "FROM curated.sectors s LEFT JOIN curated.municipalities m ON m.code = s.municipality_code " \
       "WHERE s.code = '355620605000001' AND m.name = 'Valinhos   SP' ORDER BY s.mesh_version DESC LIMIT 1"
@@ -327,3 +405,4 @@ describe "Saci::Record.interpolate_sql_binds" do
     end
   end
 end
+
