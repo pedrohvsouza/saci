@@ -468,15 +468,18 @@ module Saci
     end
 
     private def self.check_linker : Check
+      if mold = Process.find_executable("mold")
+        return Check.new("linker", true, "mold at #{mold} (fast linking)")
+      end
       if lld = Process.find_executable("ld.lld")
         return Check.new("linker", true, "ld.lld at #{lld} (fast linking)")
       end
       if ld = Process.find_executable("ld")
         return Check.new("linker", false,
-          "ld.lld not found; falling back to GNU ld at #{ld} (install lld, e.g. `apt-get install lld`, for faster rebuilds)",
+          "mold/ld.lld not found; falling back to GNU ld at #{ld} (install mold or lld, e.g. `apt-get install mold`, for faster rebuilds)",
           required: false)
       end
-      Check.new("linker", false, "no C linker found (`ld.lld` or `ld`); Crystal builds need one", required: false)
+      Check.new("linker", false, "no C linker found (`mold`, `ld.lld`, or `ld`); Crystal builds need one", required: false)
     rescue ex : Exception
       Check.new("linker", false, "could not probe linkers: #{ex.message}", required: false)
     end

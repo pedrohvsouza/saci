@@ -432,6 +432,45 @@ describe "deployment/config scaffold" do
         Saci::Deploy.run_doctor(IO::Memory.new, root: dir, db_url: db_url, check_tools: false, strict: true).should eq(1)
       end
     end
+
+    it "detects mold before ld.lld and warns on GNU ld fallback" do
+      with_deploy_app("linkerdoctor") do |dir|
+        db_url = Saci::ConfigFile.database_url("development", path: File.join(dir, "config", "database.yml"))
+        bin_dir = File.join(dir, "fake-bin")
+        Dir.mkdir_p(bin_dir)
+        saved_path = ENV["PATH"]?
+        begin
+          ENV["PATH"] = bin_dir
+          File.write(File.join(bin_dir, "ld"), "#!/bin/sh\n")
+          File.chmod(File.join(bin_dir, "ld"), 0o755)
+          ld_check = Saci::Deploy.doctor_checks(root: dir, db_url: db_url, check_tools: true, feature_scan: false)
+            .find { |check| check.name == "linker" }.not_nil!
+          ld_check.ok?.should be_false
+          ld_check.label.should eq("WARN")
+          ld_check.detail.should contain("GNU ld")
+
+          File.write(File.join(bin_dir, "ld.lld"), "#!/bin/sh\n")
+          File.chmod(File.join(bin_dir, "ld.lld"), 0o755)
+          lld_check = Saci::Deploy.doctor_checks(root: dir, db_url: db_url, check_tools: true, feature_scan: false)
+            .find { |check| check.name == "linker" }.not_nil!
+          lld_check.ok?.should be_true
+          lld_check.detail.should contain("ld.lld")
+
+          File.write(File.join(bin_dir, "mold"), "#!/bin/sh\n")
+          File.chmod(File.join(bin_dir, "mold"), 0o755)
+          mold_check = Saci::Deploy.doctor_checks(root: dir, db_url: db_url, check_tools: true, feature_scan: false)
+            .find { |check| check.name == "linker" }.not_nil!
+          mold_check.ok?.should be_true
+          mold_check.detail.should contain("mold")
+        ensure
+          if saved_path
+            ENV["PATH"] = saved_path
+          else
+            ENV.delete("PATH")
+          end
+        end
+      end
+    end
   end
 
   describe "Kamal 2 and Thruster (G165/G166)" do
