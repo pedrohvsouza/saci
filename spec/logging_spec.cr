@@ -143,6 +143,22 @@ describe "logging" do
     end
   end
 
+  it "delegates config.log_tags to Saci.log_tags" do
+    previous = Saci.log_tags
+    begin
+      config = Saci::Configuration.new
+      config.log_tags = ["worker", :method]
+      Saci.log_tags.should eq(["worker", :method])
+      config.log_tags.should eq(["worker", :method])
+      Saci.log_tags = ["request_id"] of String | Symbol
+      config.log_tags.should eq(["request_id"])
+      config.log_tags = ["custom"]
+      Saci.log_tags.should eq(["custom"])
+    ensure
+      Saci.log_tags = previous
+    end
+  end
+
   it "supports nested tagged contexts" do
     Saci.current_tags.should be_empty
     Saci.tagged("a", "b") do

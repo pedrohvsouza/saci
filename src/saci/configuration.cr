@@ -84,10 +84,6 @@ module Saci
     @exceptions_app : Exceptions::App? = nil
     property default_error_pages : Bool = true
 
-    # Extra request-log tags for apps that use `Saci.tagged`; automatic request
-    # tagging is intentionally not installed by this middleware.
-    property log_tags : Array(String) = [] of String
-
     # The full middleware stack (built-ins first, then app middleware).
     getter middleware : Middleware::Stack
 
@@ -116,6 +112,20 @@ module Saci
 
     def log_level=(value : Symbol) : Symbol
       Saci.log_level = value
+      value
+    end
+
+    def log_tags : Array(String | Symbol)
+      Saci.log_tags
+    end
+
+    def log_tags=(value : Array(String | Symbol)) : Array(String | Symbol)
+      Saci.log_tags = value
+      value
+    end
+
+    def log_tags=(value : Array(String)) : Array(String)
+      Saci.log_tags = value.map(&.as(String | Symbol))
       value
     end
 
