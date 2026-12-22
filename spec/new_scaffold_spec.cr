@@ -355,6 +355,35 @@ describe "saci new scaffold" do
     end
   end
 
+  it "writes current CORS examples, docs paths and no internal references" do
+    with_new_app("newtext") do |dir|
+      cors = read_file(dir, "config", "initializers", "cors.cr")
+      cors.should contain("config.cors do |cors|")
+      cors.should contain("cors.allowed_origins")
+      cors.should_not contain("does not ship a CORS middleware")
+
+      readme = read_file(dir, "README.md")
+      readme.should_not contain("docs/geo.md")
+      readme.should_not contain("--rm -p 3000:3000")
+      readme.should contain("docker run -p 3000:3000 --restart unless-stopped")
+      Saci::CLI::New.readme("blog", geo: true).should contain("docs/guides/geo.md")
+
+      staging = read_file(dir, "config", "environments", "staging.cr")
+      staging.should_not contain("def self.staging?")
+      staging.should_not contain("only enforces this for production")
+
+      checked = %w[
+        config/database.yml config/cache.yml config/queue.yml config/cable.yml
+        config/recurring.yml config/storage.yml config/server.yml config/server.cr
+        config/ci.cr config/deploy.yml README.md script/doctor.cr
+        config/environments/staging.cr config/initializers/cors.cr
+      ]
+      checked.each do |relative|
+        File.read(File.join(dir, relative)).should_not match(/\bG\d{2,3}\b/), relative
+      end
+    end
+  end
+
   it "spells out the CSP and the trusted proxies in active initializers" do
     with_new_app("newcsp") do |dir|
       csp = read_file(dir, "config", "initializers", "content_security_policy.cr")

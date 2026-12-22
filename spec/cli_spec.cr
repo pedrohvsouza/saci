@@ -1621,11 +1621,13 @@ describe "saci new staging environment" do
     staging.should contain("Staging vs production")
   end
 
-  it "defines Saci.staging? and refuses to boot in staging without a secret" do
+  it "uses the framework Saci.staging? and documents secret enforcement" do
     staging = Saci::CLI::New.env_staging
-    staging.should contain("def self.staging?")
-    staging.should contain("MissingSecretInProduction")
-    staging.should contain("Refusing to boot in staging")
+    staging.should_not contain("def self.staging?")
+    staging.should_not contain("MissingSecretInProduction")
+    staging.should contain("Saci.staging?")
+    staging.should contain("Saci::Secrets.secret_key_base")
+    staging.should contain("staging just like production")
     staging.should contain("SECRET_KEY_BASE")
   end
 
@@ -1699,6 +1701,7 @@ describe "saci new staging environment" do
         File.write("staging_secret_probe.cr", <<-CRYSTAL)
           require "#{rel}"
           require "./config/environments/staging"
+          Saci::Secrets.secret_key_base
           puts "booted (unexpected)"
           CRYSTAL
         err = IO::Memory.new
