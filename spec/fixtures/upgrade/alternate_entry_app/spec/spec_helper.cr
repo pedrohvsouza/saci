@@ -1,0 +1,7 @@
+require "spec"
+ENV["APP_ENV"] = "test"
+require "saci"
+require "saci/storage"
+require "../src/models/application_record"
+require "../src/models/**"
+require "../src/jobs/**"

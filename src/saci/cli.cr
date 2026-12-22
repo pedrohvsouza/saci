@@ -17,6 +17,7 @@ require "./cli/db_task_command"
 require "./cli/info_command"
 require "./cli/ci_command"
 require "./cli/app_update_command"
+require "./cli/upgrade_command"
 require "./cli/watch"
 require "./cli/frontend"
 
@@ -154,6 +155,8 @@ module Saci
         AppUpdate.run(args)
       when "doctor"
         Doctor.run(args, error: error)
+      when "upgrade"
+        Upgrade.run(args)
       when "about"
         Info.about(args)
       when "stats"
@@ -305,6 +308,8 @@ module Saci
         AppUpdate.help
       when "doctor"
         "Usage: saci doctor [--strict] [--json]\n\nRuns environment, toolchain and project diagnostics without compiling:\n  SECRET_KEY_BASE / config/master.key + credentials (warning in dev, error in prod)\n  DATABASE_URL / config/database.yml validity and SQLite path writability\n  writable storage/, log/ and tmp/\n  Crystal and fast linker (ld.lld vs GNU ld)\n  shard.yml / shard.lock and the pinned Saci version\n  opt-in 0.14 features used in src/ without their require \"saci/...\" line\n\nExits 0 when everything passes (warnings are advisory); --strict exits 1 on\nwarnings too; --json prints a machine-readable report."
+      when "upgrade"
+        Upgrade.help
       when "db", "db:prepare", "db:setup", "db:reset", "db:version", "db:migrate:status",
            "db:fixtures:load", "db:seed:replant", "db:schema:cache:dump",
            "db:test:prepare", "db:create", "db:drop"
@@ -379,6 +384,7 @@ module Saci
           app:update                copy missing scaffold files (--force to overwrite)
           doctor [--strict] [--json]
                                     environment/toolchain/shard/feature diagnostics
+          upgrade [--dry-run]       add 0.14 feature requires and report manual 0.14 changes
           routes [--boot] [--expanded] [--grep PATTERN]
           views:check [PATH]         lint ECR templates (block helpers, nested tags, partials, layouts)
           about|stats|notes|middleware|initializers|dbconsole
