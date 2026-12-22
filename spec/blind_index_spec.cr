@@ -22,6 +22,31 @@ class AddBidxPassport < Saci::Record::Migration
   end
 end
 
+class CreateBidxUniqueProfiles < Saci::Record::Migration
+  def change
+    create_table :bidx_unique_profiles do |t|
+      t.string :name
+      t.string :tenant_id
+      t.string :national_id_bidx
+      t.string :email_bidx
+      t.string :handle_bidx
+    end
+  end
+end
+
+class BidxUniqueProfile < Saci::Record::Base
+  table "bidx_unique_profiles"
+  column id : Int64, primary: true
+  column name : String
+  column tenant_id : String
+
+  blind_index :national_id, key: :national_id_index,
+    normalize: ->(value : String) { value.gsub(/\D/, "") },
+    unique: true
+  blind_index :email, key: :phone_index, unique: true, scope: :tenant_id
+  blind_index :handle, key: :phone_index, unique: true, allow_nil: false
+end
+
 class BidxCitizen < Saci::Record::Base
   table "bidx_citizens"
   column id : Int64, primary: true
@@ -121,6 +146,69 @@ private def bidx_scenario : Nil
   end
 end
 
+private def bidx_unique_scenario : Nil
+  bidx_keys do
+    # `allow_nil: false` checks nil and values that normalize to empty.
+    BidxUniqueProfile.create!(name: "Nil1", national_id: "100", email: "n1@example.com", handle: nil)
+    dup_nil = BidxUniqueProfile.new(name: "Nil2", national_id: "101", email: "n2@example.com", handle: nil)
+    dup_nil.valid?.should be_false
+    dup_nil.errors[:handle].should eq(["has already been taken"])
+    empty_nil = BidxUniqueProfile.new(name: "Nil3", national_id: "102", email: "n3@example.com", handle: "")
+    empty_nil.valid?.should be_false
+    empty_nil.errors[:handle].should eq(["has already been taken"])
+
+    # Default (allow_nil omitted) ignores nil and empty normalized values.
+    ana = BidxUniqueProfile.create!(name: "Ana", national_id: "123.456.789-09", email: "ana@example.com", tenant_id: "t1", handle: "ana-h")
+    BidxUniqueProfile.create!(name: "Blank1", national_id: nil, email: "b1@example.com", tenant_id: "t1", handle: "b1")
+    BidxUniqueProfile.create!(name: "Blank2", national_id: "", email: "b2@example.com", tenant_id: "t1", handle: "b2")
+
+    # Duplicate on the blind-indexed attribute, matching through normalize.
+    dup = BidxUniqueProfile.new(name: "Dup", national_id: "12345678909", email: "dup@example.com", tenant_id: "t1", handle: "dup")
+    dup.valid?.should be_false
+    dup.errors[:national_id].should eq(["has already been taken"])
+    expect_raises(Saci::Record::RecordInvalid) do
+      BidxUniqueProfile.create!(name: "Dup2", national_id: "123 456 789 09", email: "dup2@example.com", tenant_id: "t1", handle: "dup2")
+    end
+
+    # Updating a record ignores itself, but still catches another record.
+    loaded = BidxUniqueProfile.find(ana.id.not_nil!)
+    loaded.national_id = "123.456.789-09"
+    loaded.valid?.should be_true
+    loaded.save!
+    bia = BidxUniqueProfile.create!(name: "Bia", national_id: "987.654.321-00", email: "bia@example.com", tenant_id: "t1", handle: "bia-h")
+    loaded.national_id = "98765432100"
+    loaded.save.should be_false
+    loaded.errors[:national_id].should eq(["has already been taken"])
+    loaded.national_id = "12345678909"
+    loaded.save!
+
+    # Key rotation: a row stored under v1 still blocks a new v2 duplicate.
+    Saci::Crypto.register_hmac_key(:national_id_index, "national-secret-v2", version: 2)
+    rotated = BidxUniqueProfile.new(name: "Rotated", national_id: "12345678909", email: "rot@example.com", tenant_id: "t1", handle: "rot")
+    rotated.valid?.should be_false
+    rotated.errors[:national_id].should eq(["has already been taken"])
+    fresh = BidxUniqueProfile.create!(name: "Fresh", national_id: "555.000", email: "fresh@example.com", tenant_id: "t1", handle: "fresh")
+    BidxUniqueProfile.find_by(national_id: "555000").try(&.id).should eq(fresh.id)
+    dup_fresh = BidxUniqueProfile.new(name: "Fresh2", national_id: "555000", email: "fresh2@example.com", tenant_id: "t1", handle: "fresh2")
+    dup_fresh.valid?.should be_false
+    dup_fresh.errors[:national_id].should eq(["has already been taken"])
+
+    # scope: only rows with the same scope value collide.
+    BidxUniqueProfile.create!(name: "C", national_id: "301", email: "shared@example.com", tenant_id: "t1", handle: "c")
+    dup_scope = BidxUniqueProfile.new(name: "D", national_id: "302", email: "shared@example.com", tenant_id: "t1", handle: "d")
+    dup_scope.valid?.should be_false
+    dup_scope.errors[:email].should eq(["has already been taken"])
+    other_tenant = BidxUniqueProfile.new(name: "E", national_id: "303", email: "shared@example.com", tenant_id: "t2", handle: "e")
+    other_tenant.valid?.should be_true
+    BidxUniqueProfile.create!(name: "N", national_id: "304", email: "solo@example.com", tenant_id: nil, handle: "n")
+    dup_nils = BidxUniqueProfile.new(name: "N2", national_id: "305", email: "solo@example.com", tenant_id: nil, handle: "n2")
+    dup_nils.valid?.should be_false
+    dup_nils.errors[:email].should eq(["has already been taken"])
+    other_nils = BidxUniqueProfile.new(name: "N3", national_id: "306", email: "solo@example.com", tenant_id: "t1", handle: "n3")
+    other_nils.valid?.should be_true
+  end
+end
+
 describe Saci::Crypto do
   it "computes HMAC-SHA256 hex digests with registered keys" do
     Saci::Crypto.reset_hmac_keys!
@@ -203,6 +291,22 @@ describe "Saci::Record blind_index" do
     end
   end
 
+  it "validates uniqueness through the index (SQLite)" do
+    Dir.mkdir_p(BIDX_TMP)
+    path = File.join(BIDX_TMP, "bidx_unique_#{Random::Secure.hex(4)}.db")
+    previous = (Saci::Record.connection.as?(DB::Database) rescue nil)
+    db = DB.open("sqlite3://#{path}")
+    Saci::Record.assign_primary(db)
+    begin
+      Saci::Record::Migrator.migrate(db, [CreateBidxUniqueProfiles] of Saci::Record::Migration.class)
+      bidx_unique_scenario
+    ensure
+      db.close rescue nil
+      Saci::Record.assign_primary(previous) if previous
+      FileUtils.rm_rf(path)
+    end
+  end
+
   {% if env("PG_URL") %}
     it "stores only the index and queries through it (PostgreSQL)" do
       db = Saci::Record.establish_connection("bidx_spec_pg", ENV["PG_URL"])
@@ -218,6 +322,22 @@ describe "Saci::Record blind_index" do
       ensure
         reset.call
         Saci::Record.remove_connection("bidx_spec_pg")
+      end
+    end
+
+    it "validates uniqueness through the index (PostgreSQL)" do
+      db = Saci::Record.establish_connection("bidx_unique_pg", ENV["PG_URL"])
+      reset = -> do
+        db.exec("DROP TABLE IF EXISTS bidx_unique_profiles")
+        db.exec("DELETE FROM schema_migrations WHERE name = 'CreateBidxUniqueProfiles'") rescue nil
+      end
+      begin
+        reset.call
+        Saci::Record::Migrator.migrate(db, [CreateBidxUniqueProfiles] of Saci::Record::Migration.class)
+        Saci::Record.connected_to("bidx_unique_pg") { bidx_unique_scenario }
+      ensure
+        reset.call
+        Saci::Record.remove_connection("bidx_unique_pg")
       end
     end
   {% else %}
