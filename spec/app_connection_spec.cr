@@ -61,6 +61,21 @@ describe "Saci::Record.connect_app" do
     end
   end
 
+  it "connects to in-memory SQLite URLs" do
+    with_app_connection_sandbox do
+      ["sqlite3::memory:", "sqlite3://:memory:"].each do |url|
+        Saci::Record.adapter_for_url(url).should eq(:sqlite)
+        db = Saci::Record.connect(url)
+        begin
+          db.scalar("SELECT 1").should eq(1)
+          Saci::Record.connection.scalar("SELECT 2").should eq(2)
+        ensure
+          db.close
+        end
+      end
+    end
+  end
+
   it "connects through the registered connector, with the environment" do
     with_app_connection_sandbox do
       default = "#{APP_CONN_DIR}/db/app_development.db"
