@@ -1,5 +1,6 @@
 require "set"
 require "./util"
+require "./upgrade_raw_sql"
 
 module Saci
   module CLI
@@ -33,9 +34,9 @@ module Saci
       STRUCT_SUBCLASS_RE    = /\bclass\s+\w+\s*<\s*(?:Saci::)?(?:Importmap::Pin|Stimulus::ControllerEntry|PermanentJar|SignedJar|EncryptedJar)\b/
       HYBRID_COOKIE_RE      = /:hybrid\b|"hybrid"/
       ROUTER_FIND_MUTATE_RE = /\bfind(?:_path)?\s*\([^)]*\)\s*(?:\.not_nil!)?\s*\[1\]\s*(?:\[[^\]]*\]\s*=|\.(?:merge!|delete|clear|update)(?!\w))/
-      RAW_SQL_CALL_RE       = /\b(?:select_value|select_rows|select_values|select_all|find_by_sql)\b/
-      RAW_SQL_ASSIGN_RE     = /^\s*(@@?[a-z_][a-z0-9_]*|[a-z_][a-z0-9_]*)\s*(?::\s*String\b)?\s*=\s*/
-      RAW_SQL_STRING_OP_RE  = /\.as(?:_s|!?\(String\)|\?\(String\))|:\s*String\b|\bas:\s*\{?[^}\n]*\bString\b|\bto_s\b|\.(?:strip|lstrip|rstrip|split|match|matches\?|includes\?|starts_with\?|ends_with\?|empty\?|upcase|downcase|gsub|sub|chars|bytesize|size|to_i|to_i64|to_f|to_f64)\b|\bis_a\?\s*\(\s*String\s*\)|(?:==|!=)\s*"/
+      STRONG_ETAG_RE        = /\bstrong:\s*true\b|\bstrong_etag\b/
+      ETAG_FORMAT_RE        = /etag.*(?:\{16\}|(?<!W\/)\\?"[0-9a-f]{16}\\?")/i
+      ETAG_DIGEST_RE        = /\betag_digest\b(?!.*\bstrong:)/
 
       BUILTIN_CUSTOM_TYPES = %w[
         Saci::Vector Vector
@@ -69,9 +70,13 @@ module Saci
         edits = planned_edits(files, used)
         custom_columns = collect_custom_columns(files)
         issues = [] of Issue
+        notes = [] of String
         files.each do |path|
           issues.concat(manual_issues(path, File.read(path).lines, custom_columns))
         end
+        issues.concat(raw_sql_issues(files, notes))
+        issues.concat(strong_etag_issues(files, notes))
+        schema_check_note(notes)
         deduped = [] of Issue
         seen = Set(Tuple(String, Int32, String)).new
         issues.each do |issue|
@@ -96,6 +101,7 @@ module Saci
         issues.each do |issue|
           io.puts "#{issue.path}:#{issue.line}: #{issue.message} (#{GUIDE_URL}##{issue.anchor})"
         end
+        notes.each { |note| io.puts "note: #{note}" }
 
         if edits.empty? && issues.empty?
           io.puts "upgrade: no changes needed"
@@ -124,8 +130,10 @@ module Saci
         Also reports code that needs a manual change as `file:line` with a
         fix hint and a link to the matching section of docs/upgrading.md:
         custom column type overrides and custom-column accessors, raw SQL
-        numeric string handling, removed CurrentAttributes registration
-        APIs, and other textual breaking-change call sites.
+        numeric columns read as String, code that expects 16-digit strong
+        ETags, removed CurrentAttributes registration APIs, and other
+        textual breaking-change call sites. Lines starting with `note:` are
+        informational and do not count as manual items.
 
         --dry-run  print planned edits as a unified diff without writing
 
@@ -316,7 +324,6 @@ module Saci
             issues << Issue.new(path, line_no, message, "custom-column-types")
           end
         end
-        issues.concat(raw_sql_issues(path, lines))
         issues
       end
 
@@ -374,51 +381,65 @@ module Saci
         keys
       end
 
-      private def self.raw_sql_issues(path : String, lines : Array(String)) : Array(Issue)
+      private def self.raw_sql_issues(files : Array(String), notes : Array(String)) : Array(Issue)
         issues = [] of Issue
-        raw_vars = Set(String).new
-        lines.each_with_index do |line, index|
-          next if comment_line?(line)
-          line_no = index + 1
-          if line.matches?(/\bPG::Numeric\b/)
-            issues << raw_sql_issue(path, line_no)
+        unknown = [] of String
+        sources = files.select(&.ends_with?(".cr")).to_h { |path| {path, File.read(path)} }
+        numeric_columns = UpgradeRawSql.numeric_columns(sources.values + Dir.glob("db/**/*.sql").map { |path| File.read(path) })
+        sources.each do |path, source|
+          source.each_line.with_index(1) do |line, line_no|
+            issues << raw_sql_issue(path, line_no) if !comment_line?(line) && line.matches?(/\bPG::Numeric\b/)
           end
-          has_raw_call = line.matches?(RAW_SQL_CALL_RE)
-          if has_raw_call
-            if line.matches?(RAW_SQL_STRING_OP_RE)
-              issues << raw_sql_issue(path, line_no)
-            end
-            if match = line.match(RAW_SQL_ASSIGN_RE)
-              var = match[1]
-              raw_vars << var
-              if line.matches?(/(?<![A-Za-z0-9_])#{Regex.escape(var)}\s*:\s*String\b/)
-                issues << raw_sql_issue(path, line_no)
-              end
-            end
-          else
-            matched_var = raw_vars.find { |var| line.matches?(/(?<![A-Za-z0-9_])#{Regex.escape(var)}(?![A-Za-z0-9_])/) }
-            if matched_var
-              if line.matches?(RAW_SQL_STRING_OP_RE)
-                issues << raw_sql_issue(path, line_no)
-              end
-              if match = line.match(RAW_SQL_ASSIGN_RE)
-                raw_vars << match[1]
-              end
-            elsif line.matches?(/\.as(?:_s|!?\(String\)|\?\(String\))/) && recent_raw_call?(lines, index)
-              issues << raw_sql_issue(path, line_no)
+          UpgradeRawSql.findings(source, numeric_columns).each do |finding|
+            if finding.certain
+              issues << raw_sql_issue(path, finding.line)
+            else
+              unknown << "#{path}:#{finding.line}"
             end
           end
+        end
+        unless unknown.empty?
+          notes << "raw SQL results read as text whose column types could not be determined; only exact decimals changed (String to BigDecimal): #{unknown.join(", ")} (#{GUIDE_URL}#raw-sql-numeric-values)"
         end
         issues
       end
 
-      private def self.recent_raw_call?(lines : Array(String), index : Int32) : Bool
-        start = Math.max(index - 5, 0)
-        (start...index).any? { |i| !comment_line?(lines[i]) && lines[i].matches?(RAW_SQL_CALL_RE) }
-      end
-
       private def self.raw_sql_issue(path : String, line_no : Int32) : Issue
         Issue.new(path, line_no, "raw SQL numeric results now decode as BigDecimal; do not treat them as String (use `as: Float64`, BigDecimal, or cast in SQL)", "raw-sql-numeric-values")
+      end
+
+      private def self.strong_etag_issues(files : Array(String), notes : Array(String)) : Array(Issue)
+        issues = [] of Issue
+        sources = files.to_h { |path| {path, File.read(path).lines} }
+        strong = sources.select { |_, lines| lines.any? { |line| !comment_line?(line) && line.matches?(STRONG_ETAG_RE) } }
+        return issues if strong.empty?
+
+        sources.each do |path, lines|
+          lines.each_with_index(1) do |line, line_no|
+            next if comment_line?(line)
+            if line.matches?(ETAG_FORMAT_RE) && !line.matches?(/W\\?\//)
+              issues << Issue.new(path, line_no, "strong ETags are SHA-256 now: 64 hex digits instead of 16", "strong-etags")
+            elsif strong.has_key?(path) && line.matches?(ETAG_DIGEST_RE)
+              issues << Issue.new(path, line_no, "etag_digest only matches weak ETags now; use strong_etag_digest for strong ones", "strong-etags")
+            end
+          end
+        end
+        notes << "strong ETags are SHA-256 now; clients holding one from 0.13 revalidate once (#{GUIDE_URL}#strong-etags)"
+        issues
+      end
+
+      # Runners generated before 0.14 have no `--ignore` option.
+      private def self.schema_check_note(notes : Array(String)) : Nil
+        runner = File.join("db", "migrate.cr")
+        return unless File.file?(runner)
+        content = File.read(runner)
+        return if !content.includes?("check_schema!") || content.includes?("schema_check_ignore")
+        schemas = Set(String).new
+        Dir.glob("db/**/*.{cr,sql}").each do |path|
+          File.read(path).scan(/\bCREATE(?:\s+|_)SCHEMA(?:\s+IF\s+NOT\s+EXISTS)?\s*\(?\s*[:"]?([a-z_][a-z0-9_]*)/i) { |match| schemas << match[1] }
+        end
+        return if schemas.empty?
+        notes << "schema drift checks can skip schemas without models: set `Saci::Record.schema_check_ignore = #{schemas.to_a.sort!.inspect}` in #{runner}, keeping only the ones your models do not use (#{GUIDE_URL}#schema-drift-warnings)"
       end
     end
   end

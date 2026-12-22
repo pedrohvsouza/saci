@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **`saci upgrade`** reads the SQL behind each raw query and reports only
+  exact decimals that the code treats as text, instead of every string
+  operation near a raw query. It also reports code and specs that expect
+  16-digit strong ETags, and suggests `schema_check_ignore` for schemas
+  without models.
+- **Schema drift.** `check_schema!` reports a PostgreSQL schema without
+  any model in one warning instead of one per table; `summarize: false`
+  lists every table.
+
 ## 0.14.0 — 2026-12-22
 
 The biggest release so far: a faster, leaner framework (fewer

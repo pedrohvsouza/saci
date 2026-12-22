@@ -220,6 +220,11 @@ cast in SQL (`CAST(SUM(amount) AS TEXT)` / `SUM(amount)::text`) when the
 exact decimal text is required. `Saci::Record.select_value(sql, as: String)`
 still delegates to the driver and does not convert a numeric result to text.
 
+`saci upgrade` reads the SQL of each raw call and reports the columns it
+knows are numeric (aggregates, casts, and columns declared `numeric` or
+`decimal` in `db/`) when the code treats them as text. Calls whose SQL is
+built elsewhere are listed in a `note:` line to check by hand.
+
 ## Strong ETags
 
 Strong ETags (`stale?(..., strong: true)`, `fresh_when(..., strong: true)`,
@@ -246,6 +251,7 @@ stale?(@post)                     # weak ETag: unchanged (W/"<16 hex chars>")
 
 Clients holding a strong validator from 0.13 will revalidate once (304
 comparisons still use weak matching for GET/HEAD); weak ETags are unchanged.
+`saci upgrade` reports code and specs that still expect 16 hex digits.
 
 ## Value object structs
 
@@ -519,3 +525,17 @@ real `config.cors` API, generated templates no longer contain internal gap
 references, the README references `docs/guides/geo.md` and runs Docker without
 `--rm` alongside `--restart unless-stopped`. Generated apps now require
 Crystal `>= 1.22.0` in `shard.yml`, matching the framework.
+
+## Schema drift warnings
+
+A PostgreSQL schema whose tables all lack a model (staging or ETL data,
+for example) now produces one drift warning instead of one per table.
+When that is intended, silence it in `db/migrate.cr`, before the checks
+run:
+
+```crystal
+Saci::Record.schema_check_ignore = ["staging", "raw"]
+```
+
+An ignored schema is skipped entirely, models included, so list only
+schemas your models do not use.

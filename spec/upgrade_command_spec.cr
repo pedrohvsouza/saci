@@ -236,6 +236,105 @@ describe "saci upgrade" do
     end
   end
 
+  it "reads the SQL to find exact decimals treated as text" do
+    source = <<-'CRYSTAL'
+      TOTALS = <<-SQL
+        WITH paid AS (SELECT name, amount FROM orders WHERE note = 'a, b')
+        SELECT name, sum(amount) AS total, count(*) AS orders FROM paid GROUP BY name
+        SQL
+
+      def scalar(sql, *args)
+        Saci::Record.select_value(sql, *args)
+      end
+
+      def flagged
+        rows = Saci::Record.select_rows(TOTALS)
+        rows.each { |row| row[1].as(String) } # flag
+        rows.map { |name, total| total.to_s } # flag
+        Saci::Record.select_all(TOTALS).each do |row|
+          puts "#{row["total"]}" # flag
+        end
+        scalar("SELECT amount FROM orders WHERE id = ?", 1).should eq("10.50") # flag
+        case value = scalar("SELECT coalesce(max(o.amount), 0) FROM orders o")
+        when String then value # flag
+        end
+        value = scalar("SELECT round(avg(age), 2) FROM people")
+        value.is_a?(String) # flag
+      end
+
+      def fine(value : String, json)
+        rows = Saci::Record.select_rows(TOTALS)
+        rows.each { |row| row[0].as(String) }
+        rows.map { |name, total| name.to_s }
+        Saci::Record.select_rows("SELECT name, amount FROM orders", as: {name: String, amount: Float64})
+        scalar("SELECT name FROM orders").as(String)
+        scalar("SELECT amount::text FROM orders").as(String)
+        scalar("SELECT to_char(sum(amount), 'FM990') FROM orders").as(String)
+        scalar("SELECT sum(amount)::double precision FROM orders").to_s
+        scalar("SELECT name || amount FROM orders").as(String)
+        value.strip.size
+        json["amount"].as_s
+      end
+
+      def unknown(sql)
+        Saci::Record.select_value(sql).as(String) # unknown
+      end
+      CRYSTAL
+    columns = Saci::CLI::UpgradeRawSql.numeric_columns(["CREATE TABLE orders (name text, amount numeric(10,2) NOT NULL)"])
+    columns.should eq(Set{"amount"})
+    findings = Saci::CLI::UpgradeRawSql.findings(source, columns)
+    marked = ->(tag : String) { source.lines.each_index.select { |i| source.lines[i].ends_with?("# #{tag}") }.map(&.+(1)).to_a }
+    findings.select(&.certain).map(&.line).sort!.should eq(marked.call("flag"))
+    findings.reject(&.certain).map(&.line).should eq(marked.call("unknown"))
+  end
+
+  it "collects exact decimal columns from migrations and models" do
+    Saci::CLI::UpgradeRawSql.numeric_columns([
+      %(t.decimal "price"\nt.numeric :tax, precision: 10),
+      %(add_column :orders, :discount, :decimal),
+      %(column cost : BigDecimal?),
+      %(SELECT x::numeric, CAST(y AS numeric) FROM t),
+    ]).should eq(Set{"price", "tax", "discount", "cost"})
+  end
+
+  it "reports code that expects the old strong ETag format" do
+    with_upgrade_fixture("manual_app") do |dir|
+      Dir.cd(dir) do
+        Dir.mkdir_p("spec")
+        File.write("src/etags.cr", <<-'CRYSTAL')
+          stale?(etag: body, strong: true)
+          Saci.etag_digest(body)
+          Saci.etag_digest(body, strong: true)
+          CRYSTAL
+        File.write("spec/etag_spec.cr", <<-'CRYSTAL')
+          etag.should match(/\A"[0-9a-f]{16}"\z/)
+          etag.should match(/\AW\/"[0-9a-f]{16}"\z/)
+          weak_etag.should eq(%(W/"0123456789abcdef"))
+          CRYSTAL
+        _, text = run_upgrade
+        text.lines.select(&.includes?("#strong-etags")).map(&.split(": ").first).should eq(
+          ["spec/etag_spec.cr:1", "src/etags.cr:2", "note"])
+      end
+    end
+  end
+
+  it "suggests ignoring extra schemas without counting it as a manual item" do
+    with_upgrade_fixture("jobs_storage_app") do |dir|
+      Dir.cd(dir) do
+        run_upgrade
+        File.write("db/migrate.cr", File.read("db/migrate.cr") + "Saci::Record.check_schema!\n")
+        File.write("db/schemas.sql", "CREATE SCHEMA IF NOT EXISTS staging;\n")
+        File.write("db/schemas.cr", "create_schema :curated, if_not_exists: true\n")
+        status, text = run_upgrade
+        status.should eq(0)
+        text.should contain(%(note: schema drift checks can skip schemas without models: set `Saci::Record.schema_check_ignore = ["curated", "staging"]`))
+
+        File.write("db/migrate.cr", File.read("db/migrate.cr") + %(Saci::Record.schema_check_ignore = ["staging"]\n))
+        run_upgrade[1].should_not contain("note:")
+      end
+    end
+  end
+
   it "--dry-run reports manual items without writing and exits 1" do
     with_upgrade_fixture("manual_app") do |dir|
       Dir.cd(dir) do

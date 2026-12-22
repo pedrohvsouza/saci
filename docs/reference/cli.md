@@ -67,7 +67,8 @@ Upgrades an app from Saci 0.13 to 0.14. It adds the `require
 entrypoints and runners, and reports code that needs a manual change as
 `file:line` with a link to the matching section of the
 [upgrade guide](../upgrading.md). `--dry-run` prints the planned edits
-as a diff. Exits 1 while manual items remain.
+as a diff. `note:` lines are informational. Exits 1 while manual items
+remain.
 
 ## Generators
 
