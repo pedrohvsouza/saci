@@ -37,8 +37,8 @@ private def link_dependencies!(dir : String) : Nil
 end
 
 describe "saci new scaffold" do
-  # Appendix D1: `pg:`/`mysql:` used to be emitted *under* `saci.path`,
-  # which made every Postgres/MySQL app fail its first `shards install`.
+  # `pg:`/`mysql:` must stay siblings of `saci.path`, or Postgres/MySQL apps
+  # fail their first `shards install`.
   describe "shard.yml dependencies (D1)" do
     it "nests saci and pg as sibling dependencies and parses as YAML" do
       with_new_app("newpgapp", db: "postgres") do |dir|

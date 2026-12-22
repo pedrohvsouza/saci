@@ -70,8 +70,8 @@ class SpecExtrasAroundChildController < SpecExtrasAroundController
   skip_around_action :extras_outer
 end
 
-# Named around filters declared *public* with a block (the Rails idiom):
-# the dispatcher must not treat them as zero-argument actions.
+# Named around filters declared *public* with a block: the dispatcher must
+# not treat them as zero-argument actions.
 class SpecExtrasPublicAroundController < Saci::Controller
   include SpecExtrasEvents
 

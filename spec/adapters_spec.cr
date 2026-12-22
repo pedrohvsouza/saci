@@ -179,7 +179,7 @@ describe "database adapters" do
     t.foreign_keys.first.column.should eq("person_id")
     t.foreign_keys.first.to_table.should eq("accounts")
 
-    # foreign_key default is explicit opt-in (false), unlike Rails 5+.
+    # foreign_key default is explicit opt-in (false).
     t = Saci::Record::TableDefinition.new
     t.references :user, foreign_key: false
     t.foreign_keys.should be_empty

@@ -24,8 +24,6 @@ private def measure(label : String, n : Int32, warmup : Int32? = nil, &)
   puts "%s\tbytes/op=%.1f\tops/s=%.1f" % [label, bytes, ops]
 end
 
-# -- Cache -------------------------------------------------------------------
-
 private def bench_cache
   Saci::Cache.reset!
   Saci::Cache.write("hit", "cached-value")
@@ -36,8 +34,6 @@ private def bench_cache
   measure("cache.fetch.miss", 100_000) { Saci::Cache.fetch("miss") { "computed" } }
   Saci::Cache.reset!
 end
-
-# -- Jobs --------------------------------------------------------------------
 
 class BenchJob < Saci::Job::Base
   def perform(payload : JSON::Any) : Nil
@@ -63,8 +59,6 @@ private def bench_job
   end
   Saci::Job.queue_adapter = :async
 end
-
-# -- Cable -------------------------------------------------------------------
 
 class BenchSink < IO
   def read(slice : Bytes) : Int32
@@ -95,8 +89,6 @@ private def bench_cable
     server.broadcast("bench:room", payload)
   end
 end
-
-# -- Mailer ------------------------------------------------------------------
 
 class BenchMailer < Saci::Mailer::Base
   default_from "noreply@example.com"
@@ -137,8 +129,6 @@ private def bench_mail
     BenchPlainMailer.welcome("a@b.c").to_mime
   end
 end
-
-# -- Fetch -------------------------------------------------------------------
 
 class BenchHttpServer
   getter port : Int32
