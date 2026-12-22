@@ -387,11 +387,9 @@ Override `read(rs, adapter)` to decode a driver-specific object, and
 converter is used by conditions, dirty tracking, bulk inserts, fixtures,
 `copy_from` and JSON. A `column` whose type has no `Type(T)` converter for
 `T` or one of its ancestors fails to compile; a converter that exists but
-was never registered raises `ArgumentError` on first use. Lookup at
-runtime is by the declared type's exact class name, so declare the column
-with the type whose converter is registered (or register a converter for
-each concrete subclass); a converter registered only for an abstract base
-class does not resolve a subclass column at runtime. Model
+was never registered raises `ArgumentError` on first use. Runtime lookup
+uses the converter registered for the declared type, falling back to the
+nearest registered ancestor when the concrete type has none. Model
 `as_json`/`to_json` use the converter; a serializer that exposes a
 custom value directly needs the value type to define
 `to_json(JSON::Builder)`. `Saci::Vector` and the PostGIS geometry types in

@@ -20,6 +20,12 @@ module Saci
         false
       end
 
+      # Distance from this converter's registered type to *name* (0 for the
+      # registered type itself), or nil when this converter does not cover it.
+      def type_depth_for(name : String) : Int32?
+        nil
+      end
+
       # Decodes a stored value into the converter's Crystal type.
       def from_db_value(raw : Value)
         raise NotImplementedError.new("#{self.class}#from_db_value")
@@ -154,6 +160,32 @@ module Saci
         value.is_a?(T)
       end
 
+      def type_depth_for(name : String) : Int32?
+        {% begin %}
+          case name
+          when {{T.name.stringify}}
+            0
+          {% for sub in T.all_subclasses %}
+          {% depth = 1 %}
+          {% found = false %}
+          {% for anc in sub.ancestors %}
+            {% if !found %}
+              {% if anc == T %}
+                {% found = true %}
+              {% else %}
+                {% depth += 1 %}
+              {% end %}
+            {% end %}
+          {% end %}
+          when {{sub.name.stringify}}
+            {{depth}}
+          {% end %}
+          else
+            nil
+          end
+        {% end %}
+      end
+
       def from_db_value(raw : Value)
         from_db(raw)
       end
@@ -237,34 +269,50 @@ module Saci
     end
 
     def self.registered_type?(name : String) : TypeBase?
-      @@type_registry.get(:acquire).types[name]?
+      registry = @@type_registry.get(:acquire)
+      if type = registry.types[name]?
+        return type
+      end
+      best : TypeBase? = nil
+      best_depth = Int32::MAX
+      registry.types.each_value do |candidate|
+        if depth = candidate.type_depth_for(name)
+          if depth < best_depth
+            best = candidate
+            best_depth = depth
+          end
+        end
+      end
+      best
     end
 
     def self.registered_migration_type?(logical : Symbol) : TypeBase?
       @@type_registry.get(:acquire).logicals[logical]?
     end
 
-    # The converter registered for *klass*; raises when none is.
-    def self.type_for(klass : T.class) : Type(T) forall T
+    # The converter registered for *klass*, or its nearest registered
+    # ancestor; raises when none is.
+    def self.type_for(klass : T.class) : TypeBase forall T
       ensure_column_type_registered(klass)
       type = registered_type?(klass.name)
       unless type
         raise ArgumentError.new("No column type registered for #{klass}; call Saci::Record.register_type(#{klass}, ...) at boot")
       end
-      type.as(Type(T))
+      type
     end
 
     # Decodes a stored or form value for *klass* back into `T`.
     def self.cast_custom(klass : T.class, value : Value) : T? forall T
       return nil if value.nil?
-      type_for(klass).from_db(value)
+      converted = type_for(klass).from_db_value(value)
+      converted.is_a?(T) ? converted : nil
     end
 
     # Encodes an in-memory value of *klass* into its database form for
     # *adapter*.
     def self.encode_custom(klass : T.class, value : T?, adapter : Adapter) : Value forall T
       return nil if value.nil?
-      type_for(klass).to_db(value, adapter)
+      type_for(klass).to_db_value(value, adapter)
     end
 
     # The converter registered for the runtime type of *value*, if any.

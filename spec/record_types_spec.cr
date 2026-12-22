@@ -78,6 +78,12 @@ class TypesSquare < TypesShape
   end
 end
 
+class TypesPentagon < TypesShape
+  def sides : Int32
+    5
+  end
+end
+
 class TypesShapeType < Saci::Record::Type(TypesShape)
   def db_type(adapter : Saci::Record::Adapter) : String
     "INTEGER"
@@ -91,6 +97,7 @@ class TypesShapeType < Saci::Record::Type(TypesShape)
     case Saci::Record.to_i64(raw)
     when 3 then TypesTriangle.new
     when 4 then TypesSquare.new
+    when 5 then TypesPentagon.new
     end
   end
 end
@@ -117,6 +124,7 @@ class TypesDrawing < Saci::Record::Base
   column id : Int64, primary: true
   column shape : TypesShape
   column square : TypesSquare
+  column pentagon : TypesPentagon
 end
 
 class TypesCreate < Saci::Record::Migration
@@ -553,9 +561,17 @@ describe "model column types" do
     drawing.square.should be_a(TypesSquare)
     JSON.parse(drawing.to_json)["square"].as_s.should eq("4")
 
-    assigned = TypesDrawing.new(shape: TypesTriangle.new)
+    drawing.pentagon = TypesPentagon.new
+    drawing.__saci_get_attr("pentagon").should eq(5)
+    drawing.__saci_set_attr("pentagon", "5")
+    drawing.pentagon.should be_a(TypesPentagon)
+    JSON.parse(drawing.to_json)["pentagon"].as_s.should eq("5")
+
+    assigned = TypesDrawing.new(shape: TypesTriangle.new, pentagon: TypesPentagon.new)
     assigned.shape.should be_a(TypesTriangle)
+    assigned.pentagon.should be_a(TypesPentagon)
     JSON.parse(assigned.to_json)["shape"].as_s.should eq("3")
+    JSON.parse(assigned.to_json)["pentagon"].as_s.should eq("5")
   end
 
   it "fails to compile a column whose type has no converter" do
