@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.14.0 — unreleased
+## 0.14.0 — 2026-12-22
 
 The biggest release so far: a faster, leaner framework (fewer
 allocations in every hot path, multithreading that holds up under load,
@@ -151,7 +151,8 @@ change below with before/after examples.
   detected. `GraphQL.execute` forwards `context:`. `race_condition_ttl`
   reaches every cache store. `Cable::RedisServer` accepts connection
   limits. `tag_id` keeps hyphens. `Float32` job arguments survive JSON.
-  Semicolons survive param parsing.
+  Semicolons survive param parsing. SQLite advisory locks no longer let
+  two threads hold the same key in multithreaded builds.
 - **Documentation.** A slim README and a full guide set in `docs/`:
   getting started (installation, a first app, project structure), 31
   guides, CLI and configuration references, and an upgrade guide. The
