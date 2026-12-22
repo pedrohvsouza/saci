@@ -154,6 +154,23 @@ describe "production error pages" do
     end
   end
 
+  it "renders the generic error pages in staging" do
+    request_pipeline_with_env("APP_ENV", "staging") do
+      Saci::TestSession.serve(request_pipeline_pages_router, config: Saci::Configuration.new) do |app|
+        html = HTTP::Headers{"Accept" => "text/html"}
+
+        boom = app.get("/boom", html)
+        boom.status_code.should eq(500)
+        boom.body.should contain("500 Internal Server Error")
+        boom.body.should_not contain("pipeline boom")
+
+        missing = app.get("/nowhere", html)
+        missing.status_code.should eq(404)
+        missing.body.should contain("404 Not Found")
+      end
+    end
+  end
+
   it "streams successful responses through without buffering or copying" do
     config = Saci::Configuration.new
     config.exceptions_app = Saci::Exceptions::App.new do |context, status, _exception|
