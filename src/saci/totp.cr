@@ -7,29 +7,17 @@ require "uri"
 require "./secrets"
 
 module Saci
-  # RFC 6238 time-based one-time passwords (TOTP) and RFC 4226 HOTP
-  # counters — the server side of authenticator apps (Google Authenticator,
-  # 1Password, Authy, ...).
+  # RFC 6238 TOTP and RFC 4226 HOTP for authenticator apps.
   #
   # ```
-  # secret = Saci::TOTP.random_secret                   # base32, 160-bit
-  # Saci::TOTP.code(secret)                             # => "492039"
-  # Saci::TOTP.verify(secret, params["code"], drift: 1) # => true/false
-  #
+  # secret = Saci::TOTP.random_secret
+  # Saci::TOTP.code(secret)
+  # Saci::TOTP.verify(secret, params["code"], drift: 1)
   # Saci::TOTP.provisioning_uri(secret, issuer: "Acme", account: "a@b.c")
-  # # => "otpauth://totp/Acme:a%40b.c?secret=...&issuer=Acme&..."
   # ```
   #
-  # The provisioning URI is the standard `otpauth://` format every
-  # authenticator app understands. Rendering it as a QR image is
-  # intentionally out of scope (no image/QR shard is bundled): pass the URI
-  # to any QR library or to a QR-as-a-service endpoint. Never log the
-  # secret or the URI — both contain the shared key.
-  #
-  # Only HMAC-SHA1 is generated (the interoperable default required by the
-  # `otpauth://` ecosystem). SHA256/SHA512 can be added later without
-  # changing the API; `provisioning_uri` accepts `algorithm:` but currently
-  # only emits `SHA1`.
+  # The provisioning URI is standard `otpauth://`; render QR yourself. Never
+  # log the secret or URI. Only HMAC-SHA1 is generated.
   module TOTP
     ALPHABET            = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
     BACKUP_ALPHABET     = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -81,9 +69,8 @@ module Saci
       Bytes.new(bytes.size) { |i| bytes[i] }
     end
 
-    # RFC 6238 code for *time* (default: now), zero-padded to *digits*.
-    # *period* is in seconds. Compute manually for test vectors, e.g.
-    # `TOTP.code(secret, time: Time.unix(59), digits: 8)`.
+    # RFC 6238 code for `time` (default now), zero-padded to `digits`;
+    # `period` is in seconds.
     def self.code(secret : String, time : Time = Time.utc, digits : Int32 = 6, period : Int32 = 30) : String
       validate_params(digits, period)
       counter = time.to_unix // period
@@ -131,10 +118,8 @@ module Saci
       valid
     end
 
-    # Builds the standard `otpauth://totp/...` provisioning URI. The
-    # issuer/account label is percent-encoded, as are query values.
-    # `algorithm` is accepted for forward compatibility but only SHA1 is
-    # emitted (the interoperable default).
+    # Builds the standard `otpauth://totp/...` URI with percent-encoded label
+    # and query values; only SHA1 is emitted.
     def self.provisioning_uri(secret : String, issuer : String? = nil, account : String = "",
                               digits : Int32 = 6, period : Int32 = 30,
                               algorithm : String = "SHA1") : String
@@ -219,9 +204,8 @@ module Saci
       raise ArgumentError.new("TOTP period must be positive") if period <= 0
     end
 
-    # `URI.encode_path_segment` percent-encodes spaces as %20 (rather than
-    # the `+` used by form encoding), which authenticator apps prefer in
-    # otpauth URIs.
+    # Percent-encodes spaces as %20 (not form `+`), as authenticator apps
+    # prefer in otpauth URIs.
     private def self.encode(value : String) : String
       URI.encode_path_segment(value)
     end

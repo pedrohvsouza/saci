@@ -1,39 +1,16 @@
 module Saci
-  # User task registry backing the `lib/tasks/*.cr` convention (Rails
-  # `lib/tasks/*.rake` equivalent, G118/G229).
-  #
-  # Task files are ordinary Crystal files containing one or more
-  # definitions:
+  # User task registry backing `lib/tasks/*.cr`.
   #
   # ```
   # # lib/tasks/reports/daily.cr
   # task "reports:daily", "Send the daily report" do
   #   puts "Sending report..."
-  #   # Models are loaded and the database is connected by `saci task`.
   # end
   # ```
   #
-  # `Saci::Task.define` is the explicit form (no top-level DSL needed):
-  #
-  # ```
-  # Saci::Task.define("reports:daily", "Send the daily report") do
-  #   # ...
-  # end
-  # ```
-  #
-  # There is deliberately no runtime file loading: Crystal has no
-  # runtime `require`/eval. The CLI builds a temporary runner that
-  # `require`s every `lib/tasks/**/*.cr` at compile time, so task bodies
-  # are normal compiled Crystal with full access to the app's models.
-  #
-  # Descriptions can also be supplied Rails-style:
-  #
-  # ```
-  # desc "Send the daily report"
-  # task "reports:daily" do
-  #   # ...
-  # end
-  # ```
+  # There is no runtime file loading (Crystal has no runtime require/eval):
+  # the CLI builds a temporary runner that requires every `lib/tasks/**/*.cr`
+  # at compile time. Descriptions can also use `desc "..."` before `task`.
   module Task
     # Raised by `run` when no such task was defined/loaded.
     class NotFound < Exception
@@ -46,8 +23,8 @@ module Saci
     @@pending_description : String = ""
     @@mutex = Mutex.new
 
-    # Registers a task. Re-defining the same name replaces it (a later
-    # `require` wins, matching Ruby/Rake's re-definition behavior).
+    # Registers a task; re-defining the same name replaces it (later require
+    # wins).
     def self.define(name : String, description : String = "", &block : -> Nil) : Nil
       desc = description
       if desc.empty?
@@ -108,8 +85,8 @@ module Saci
   end
 end
 
-# Top-level DSL used by `lib/tasks/**/*.cr` (Rails/Rake-style). These are
-# private Object methods, so task files can call them without a namespace.
+# Top-level DSL used by `lib/tasks/**/*.cr`: private Object methods so task
+# files can call them without a namespace.
 def task(name : String, description : String = "", &block : -> Nil) : Nil
   Saci::Task.define(name, description, &block)
 end

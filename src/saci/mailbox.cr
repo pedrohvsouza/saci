@@ -26,46 +26,31 @@ require "./mailbox/ingress"
 require "./mailbox/test_helpers"
 
 module Saci
-  # Action Mailbox equivalent for inbound email (G76).
+  # Action Mailbox-style inbound email handling.
   #
   # ```
   # class SupportMailbox < Saci::Mailbox::Base
   #   def process
-  #     Ticket.create!(subject: mail.subject, body: mail.text_body)
-  #   end
-  # end
-  #
-  # class SpamMailbox < Saci::Mailbox::Base
-  #   def process
-  #     bounce_with "Re: #{mail.subject}", "Rejected as spam"
+  #     # ...
   #   end
   # end
   #
   # Saci::Mailbox.router = Saci::Mailbox::Router.new.draw do |r|
-  #   r.route ->(inbound : Saci::Mailbox::InboundEmail) {
-  #     inbound.mail.subject.includes?("SPAM")
-  #   }, mailbox: SpamMailbox
   #   r.route SupportMailbox, to: "support@example.com"
   #   r.route all: :backup
   # end
   #
-  # router = Saci::Router.new.draw do |r|
-  #   Saci::Mailbox.mount(r)
-  # end
+  # Saci::Mailbox.mount(router)
   # ```
   #
-  # Persistence is opt-in: call `Saci::Mailbox.ensure_schema!` once at boot
-  # (or use `InboundEmail.create_table` in a migration). In-memory
-  # `InboundEmail.build(raw)` works without a database; ingress and
-  # `receive`/test helpers need the table.
+  # Persistence is opt-in via `Saci::Mailbox.ensure_schema!`; in-memory
+  # `InboundEmail.build(raw)` works without a database.
   module Mailbox
     class UnknownMailboxError < Error
     end
 
-    # Registry populated by `Mailbox::Base.inherited` (Crystal cannot
-    # constantize at runtime). Keys are lowercased full names, demodulized
-    # names and underscored names without the `Mailbox` suffix, so
-    # `route all: :backup` resolves `BackupMailbox`.
+    # Populated by `Mailbox::Base.inherited` (Crystal cannot constantize at
+    # runtime). Maps lowercased, demodulized, and underscored names to classes.
     @@mailboxes = {} of String => Base.class
     @@mailboxes_mutex = Mutex.new
 
@@ -96,14 +81,13 @@ module Saci
       end
     end
 
-    # Resolves a mailbox class, symbol or string (`SupportMailbox`,
-    # `:support`, `"support_mailbox"`, `"MyApp::SupportMailbox"`).
+    # Resolves a class, symbol or string (`SupportMailbox`, `:support`,
+    # `"support_mailbox"`).
     def self.resolve_mailbox(mailbox : Base.class) : Base.class
       mailbox
     end
 
-    # Union form used by the keyword route DSL, where the value may be a
-    # class, symbol or string depending on the branch taken.
+    # Union form used by the keyword route DSL.
     def self.resolve_mailbox(value : Base.class | String | Symbol) : Base.class
       case value
       when String, Symbol then resolve_mailbox(value)
@@ -249,7 +233,7 @@ module Saci
       end
     end
 
-    # Alias matching the common Rails initializer phrasing.
+    # Alias for `ensure_schema!`.
     def self.create_inbound_emails_table(db : DB::Database | DB::Connection = Saci::Record.connection) : Nil
       ensure_schema!(db)
     end

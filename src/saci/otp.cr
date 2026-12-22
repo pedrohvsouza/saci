@@ -10,48 +10,21 @@ require "./otp/delivery"
 require "./otp/test_helpers"
 
 module Saci
-  # One-time codes sent to a phone number (SMS, WhatsApp), for sign-in or
-  # confirming a number. Authenticator apps are `Saci::TOTP`.
+  # One-time codes sent by SMS/WhatsApp, for sign-in or phone verification
+  # (authenticator apps are `Saci::TOTP`).
   #
   # ```
-  # # config/initializers/otp.cr
-  # Saci::OTP.delivery_method = Saci::OTP::TwilioDelivery.new # or :log / :test / your adapter
-  # Saci::OTP.message = "Your Acme code is %{code}. It expires in %{minutes} minutes."
-  #
-  # # Sending (controller)
-  # result = Saci::OTP.send_code(params["phone"], purpose: "login", ip: Saci::Throttle.client_ip(context))
-  # case result.status
-  # when .sent?      then redirect_to "/login/code"
-  # when .cooldown?  then flash["alert"] = "Wait #{result.retry_after}s before asking again"
-  # when .throttled? then head :too_many_requests
-  # end
-  #
-  # # Checking
-  # check = Saci::OTP.verify(params["phone"], params["code"], purpose: "login", ip: Saci::Throttle.client_ip(context))
-  # login(user) if check.verified?
+  # Saci::OTP.delivery_method = Saci::OTP::TwilioDelivery.new # or :log / :test
+  # result = Saci::OTP.send_code(params["phone"], purpose: "login", ip: ip)
+  # check = Saci::OTP.verify(params["phone"], params["code"], purpose: "login", ip: ip)
   # ```
   #
-  # Storage: one row per phone and purpose in `saci_otp_codes`, holding an
-  # HMAC of the code (keyed by `secret_key_base`), never the code itself,
-  # and an HMAC of the phone instead of the number. A code expires after
-  # `expires_in`, is locked after `max_attempts` wrong guesses, and is
-  # deleted when verified, so it works once. A new code for the same phone
-  # and purpose replaces the old one, but not before `resend_cooldown`.
-  #
-  # Every send counts against `Saci::Throttle` twice, per phone
-  # (`phone_limit` per `phone_period`) and per IP (`ip_limit` per
-  # `ip_period`), because each message costs money; verifications count
-  # per IP (`verify_ip_limit` per `verify_ip_period`) and per phone
-  # (`verify_phone_limit` per `verify_phone_period`), so rotating IPs or
-  # requesting new codes does not reset guesses. The counters live in
-  # `Throttle.store`, so use `Saci::Throttle.store = :db` (or Redis) when
-  # more than one process sends codes.
-  #
-  # The table lives in the primary database (or `OTP.database=`) and is
-  # created on first use, or from a migration with
-  # `Saci::OTP.create_table(self)` (generate one with `saci generate otp`).
-  # Set `OTP.auto_create_table = false` in production to forbid runtime DDL.
-  # Run `Saci::OTP.prune` from a recurring job to delete expired rows.
+  # Codes are stored as HMAC digests (keyed by `secret_key_base`), expire
+  # after `expires_in`, lock after `max_attempts` wrong guesses, and are
+  # deleted when verified. Sends and verifications are throttled per phone and
+  # per IP; use `Saci::Throttle.store = :db` (or Redis) with multiple processes.
+  # The table lives in `OTP.database`, is created on first use (or from a
+  # migration via `create_table`), and `prune` deletes expired rows.
   module OTP
     TABLE = "saci_otp_codes"
 
@@ -137,8 +110,7 @@ module Saci
     # Message text; `%{code}`, `%{minutes}` and `%{purpose}` are replaced.
     lazy_class_property message, String, "Your verification code is %{code}"
 
-    # Turns user input into the canonical number used for storage, limits
-    # and delivery. The default keeps digits and a leading `+`.
+    # Normalizes input phone numbers for storage, limits and delivery.
     @@normalize_phone : Proc(String, String)? = nil
 
     def self.normalize_phone : Proc(String, String)
@@ -278,8 +250,7 @@ module Saci
       exec(db, ad, "DELETE FROM #{q(TABLE, ad)} WHERE #{q("expires_at", ad)} <= ?", [now.to_unix_ms] of Record::Value).rows_affected
     end
 
-    # Creates the codes table. Rerunnable; matches the columns of
-    # `create_table` (VARCHAR(64) keys and digest).
+    # Creates the codes table (rerunnable).
     def self.ensure_schema!(db : DB::Database | DB::Connection = target_db) : Nil
       ad = Record.adapter_of(db)
       big = Record.db_type(:bigint, ad)
@@ -305,16 +276,7 @@ module Saci
       @@schema_mutex.synchronize { ready = schema_ready_list; ready << db unless ready.any?(&.same?(db)) }
     end
 
-    # Migration helper (rerunnable by default; pass `if_not_exists: false`
-    # for a strict create):
-    #
-    # ```
-    # class CreateSaciOtpCodes < Saci::Record::Migration
-    #   def change
-    #     Saci::OTP.create_table(self)
-    #   end
-    # end
-    # ```
+    # Migration helper creating the codes table (rerunnable by default).
     def self.create_table(migration : Record::Migration, if_not_exists : Bool = true) : Nil
       migration.create_table(TABLE, id: false, if_not_exists: if_not_exists) do |t|
         t.column :recipient_key, :string, null: false, primary_key: true, sql_type: "VARCHAR(64)"

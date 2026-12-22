@@ -9,38 +9,18 @@ class Fiber
 end
 
 module Saci
-  # Rails-I18n-style localization.
+  # Localization. Locale files live under `config/locales/*.yml`.
   #
   # ```
-  # Saci::I18n.load_path << "config/locales/*.yml"
-  # Saci::I18n.reload!
-  #
-  # Saci::I18n.t("hello")                                 # => "Hello"
   # Saci::I18n.t("greeting", name: "Ada")                 # interpolates %{name}
-  # Saci::I18n.t("items", count: 3)                       # items.one / items.other (+zero)
+  # Saci::I18n.t("items", count: 3)                       # pluralization
   # Saci::I18n.with_locale(:es) { Saci::I18n.t("hello") } # fiber-local, nestable
   # Saci::I18n.l(Time.current, format: :long)             # localized date/time
   # ```
   #
-  # Locale files mirror Rails (`config/locales/en.yml`):
-  #
-  # ```yaml
-  # en:
-  #   hello: "Hello"
-  #   items:
-  #     one: "%{count} item"
-  #     other: "%{count} items"
-  #   time:
-  #     formats:
-  #       short: "%d %b %H:%M"
-  # ```
-  #
-  # Notes: locales accept `Symbol` or `String` (`:es` and `"es"` are the
-  # same — Crystal has no runtime string-to-symbol conversion, so locales
-  # normalize to strings internally). Missing keys fall back to the default
+  # Locales accept `Symbol` or `String`. Missing keys fall back to the default
   # locale, then to `"translation missing: <locale>.<key>"`. The current
-  # locale is stored per fiber, so concurrent requests never leak locales
-  # into each other.
+  # locale is stored per fiber, so concurrent requests never leak locales.
   module I18n
     alias Locale = Symbol | String
 
@@ -58,9 +38,8 @@ module Saci
     alias MissingHandler = Proc(String, String, Hash(String, String), String)
     alias PluralRule = Proc(Float64, String)
 
-    # Immutable flat translation tables published atomically on `reload!`.
-    # `tables` maps locale -> (dot path -> string value); `structured` keeps
-    # typed JSON values for non-string leaves (`tree`/`i18n_json`).
+    # Immutable translation tables published atomically on `reload!`.
+    # `structured` keeps typed JSON values for non-string leaves.
     class TranslationTable
       getter tables : Hash(String, Hash(String, String))
       getter structured : Hash(String, Hash(String, JSON::Any))
@@ -173,7 +152,7 @@ module Saci
       @@table.get.locales.dup
     end
 
-    # Number of flattened translation entries currently loaded (diagnostics).
+    # Number of loaded translation entries (diagnostics).
     def self.translation_count : Int32
       @@table.get.tables.sum { |_, table| table.size }
     end
@@ -283,9 +262,8 @@ module Saci
       @@table.set(TranslationTable.new(fresh, structured))
     end
 
-    # Looks up `key` ("a.b.c") with optional pluralization (`count:` picks a
-    # per-locale plural form), `%{name}` interpolation (`count` is always
-    # available), fallback chains, and default-locale fallback.
+    # Looks up `key` ("a.b.c") with optional pluralization (`count:`),
+    # `%{name}` interpolation, and fallback chains.
     def self.t(key : String | Symbol, locale : Locale? = nil, count : Int | Float | Nil = nil, default : String? = nil, **values) : String
       loc = locale.try(&.to_s) || self.locale
       table = @@table.get
@@ -372,7 +350,7 @@ module Saci
       t(key, **values, locale: locale, count: count, default: default)
     end
 
-    # Raising variant (`t!` in Rails applications).
+    # Raising variant of `t`.
     def self.t!(key : String | Symbol, locale : Locale? = nil, count : Int | Float | Nil = nil, default : String? = nil, **values) : String
       previous = @@config_mutex.synchronize { @@raise_on_missing }
       @@config_mutex.synchronize { @@raise_on_missing = true }
@@ -389,7 +367,7 @@ module Saci
     end
 
     # Localizes a `Time`/`Date` using `time.formats.*`/`date.formats.*`
-    # translations, falling back to Rails' built-in patterns.
+    # translations, with built-in fallback patterns.
     def self.l(value : Time, format : Symbol | String = :default, locale : Locale? = nil) : String
       value.to_s(format_pattern("time", format, locale))
     end
@@ -487,8 +465,6 @@ module Saci
       end
     end
 
-    # Picks a plural form for *count* in *locale*, preferring forms that
-    # actually exist for *key*.
     private def self.plural_form(table : TranslationTable, locale : String, key : String, count : Int | Float) : {String, String?}
       value = count.to_f64
       rules = @@plural_rules.get
@@ -768,7 +744,6 @@ module Saci
         text = value ? "true" : "false"
         w.write(text.to_slice)
       when Nil
-        # empty
       else
         text = value.to_s
         w.write(text.to_slice) unless text.empty?

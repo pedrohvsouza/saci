@@ -1,52 +1,18 @@
 require "crypto/subtle"
 
 module Saci
-  # In-process operational metrics + mountable endpoint (no dependencies).
+  # In-process operational metrics + mountable endpoint.
   #
-  # Counters are mutex-guarded and cheap; tracking is a no-op when
-  # `Saci::Metrics.enabled = false` (one lock acquisition, no allocation
-  # of note). `reset!` restores a blank slate (spec isolation).
+  # Tracking is a no-op when `Saci::Metrics.enabled = false`; `reset!` clears
+  # state for specs. Track requests with `track_request` or `time`, and wire
+  # job/cache counters through `job_ok!`/`job_failed!`/`cache_hit!`/`cache_miss!`.
   #
   # ```
-  # class ApplicationController < Saci::Controller
-  #   before_action :metrics_begin
-  #   after_action :metrics_record
-  #
-  #   @metrics_started : Time::Instant? = nil
-  #
-  #   private def metrics_begin
-  #     @metrics_started = Time.instant
-  #   end
-  #
-  #   private def metrics_record
-  #     if started = @metrics_started
-  #       Saci::Metrics.track_request(
-  #         "#{self.class}##{action_name}",
-  #         response.status_code,
-  #         (Time.instant - started).total_milliseconds)
-  #     end
-  #   end
-  # end
-  #
-  # # Jobs (decoupled — the framework never calls this itself):
-  # Saci::Job.on_error { |_, _| Saci::Metrics.job_failed! }
-  # # ...and call `Saci::Metrics.job_ok!` where a job completes.
-  #
-  # # Cache (same deal — wire around your fetch sites):
-  # if hit = Saci::Cache.read("k")
-  #   Saci::Metrics.cache_hit!
-  # else
-  #   Saci::Metrics.cache_miss!
-  # end
-  #
-  # router = Saci::Router.new.draw do |r|
-  #   # No auth built-in — mount behind your own admin gate.
-  #   r.get "/metrics", Saci::Metrics::Controller, :index
-  # end
+  # router.get "/metrics", Saci::Metrics::Controller, :index
   # ```
   #
-  # The endpoint renders JSON by default and Prometheus text exposition
-  # when `?format=prom` or `Accept: text/plain` is sent.
+  # The endpoint renders JSON by default and Prometheus text when
+  # `?format=prom` or `Accept: text/plain` is sent.
   module Metrics
     @@mutex = Mutex.new
     @@enabled : Bool = true
@@ -157,11 +123,8 @@ module Saci
       @@mutex.synchronize { @@cache_misses }
     end
 
-    # Best-effort database gauges. Never raises: `nil` when unavailable
-    # (no connection, missing queue tables, unsupported adapter, ...).
-    # Pending/dead come from the durable job tables when `saci/job` is
-    # loaded; size is the SQLite file bytes, `pg_database_size` on
-    # PostgreSQL, or summed table bytes on MySQL.
+    # Best-effort database gauges: pending/dead job rows and database size,
+    # or `nil` when unavailable. Never raises.
     def self.db_info : NamedTuple(pending: Int64?, dead: Int64?, size_bytes: Int64?)
       size = (database_size_bytes rescue nil)
       {pending: nil, dead: nil, size_bytes: size}
@@ -482,8 +445,7 @@ module Saci
     end
 
     # Snapshot JSON for the opt-in diagnostics endpoint: process RSS/threads,
-    # GC heap stats, fiber count (single-thread builds), DB pool stats and the
-    # largest in-process caches Saci owns.
+    # GC heap, fiber count, DB pool stats and largest in-process caches.
     def self.diagnostics_json : String
       process = process_status
       gc = GC.stats

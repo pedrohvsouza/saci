@@ -2,29 +2,21 @@ require "mutex"
 
 module Saci
   module Job
-    # Base class for job middleware. Middleware wraps both enqueueing and
-    # performing, outermost around the job's `around_*` callbacks:
+    # Base class for job middleware, wrapping enqueueing and performing
+    # outermost around the job's `around_*` callbacks:
     #
     # ```
     # class TimingMiddleware < Saci::Job::Middleware
     #   def call(job : Saci::Job::Base, &block : -> Nil) : Nil
-    #     started = Time.instant
-    #     begin
-    #       yield
-    #     ensure
-    #       puts "#{job.class.name}: #{Time.instant - started}"
-    #     end
+    #     yield
     #   end
     # end
     #
     # Saci::Job.middleware.use(TimingMiddleware.new)
     # ```
     #
-    # The chain is global (`Saci::Job.middleware`); `MyJob.middleware`
-    # returns the same object so both spellings work. Add entries in the
-    # order they should nest (first added is outermost). A middleware that
-    # does not call the block suppresses the operation, exactly like
-    # ActiveJob middleware.
+    # Add entries in nesting order (first added is outermost). A middleware
+    # that does not call the block suppresses the operation.
     class Middleware
       def call(job : Base, &block : -> Nil) : Nil
         yield
@@ -33,14 +25,10 @@ module Saci
 
     alias MiddlewareHandler = Proc(Base, Proc(Nil), Nil)
 
-    # Ordered middleware chain. All operations are mutex-protected because
-    # apps commonly register middleware during boot while worker fibers
-    # are already running.
-    #
-    # Names and handlers are kept in parallel arrays (rather than a
-    # NamedTuple entry type) so this file can be required before
-    # `Job::Base` exists without eagerly expanding a constant that
-    # references it.
+    # Ordered middleware chain. Mutex-protected because apps register
+    # middleware during boot while worker fibers are already running. Names
+    # and handlers live in parallel arrays so this file can be required before
+    # `Job::Base` exists.
     class MiddlewareChain
       def initialize
         @names = [] of String
@@ -51,10 +39,7 @@ module Saci
       # Functional registration:
       #
       # ```
-      # Saci::Job.middleware.add("metrics") do |job, nxt|
-      #   Metrics.job_started(job.class.name)
-      #   nxt.call
-      # end
+      # Saci::Job.middleware.add("metrics") { |job, nxt| nxt.call }
       # ```
       def add(name : String, handler : MiddlewareHandler) : self
         @mutex.synchronize do
@@ -80,8 +65,7 @@ module Saci
       end
 
       # Removes every entry registered under `name` (including a class
-      # middleware's fully-qualified class name). Returns true when one or
-      # more entries were removed.
+      # middleware's fully-qualified name). Returns true when any were removed.
       def remove(name : String) : Bool
         @mutex.synchronize do
           before = @names.size
@@ -132,8 +116,7 @@ module Saci
       end
     end
 
-    # Lazily created so this file can be required before `Job::Base` exists
-    # (the chain's handler type references it).
+    # Lazily created so this file can be required before `Job::Base` exists.
     @@middleware : MiddlewareChain? = nil
     @@middleware_mutex = Mutex.new
 

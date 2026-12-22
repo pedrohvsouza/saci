@@ -4,32 +4,18 @@ require "openssl/hmac"
 require "crypto/subtle"
 
 module Saci
-  # Minimal, dependency-free JSON Web Token (JWT) support — HS256/HS384/
-  # HS512 only (HMAC), matching the `jwt` shard's common surface without
-  # pulling a dependency into the framework.
+  # Minimal, dependency-free JSON Web Token (JWT) support: HS256/HS384/
+  # HS512 (HMAC) only.
   #
   # ```
-  # token = Saci::JWT.encode({"sub" => "42", "iss" => "saci"}, SECRET,
-  #   algorithm: :hs256,
-  #   headers: {"kid" => "2026-10"})
-  #
+  # token = Saci::JWT.encode({"sub" => "42"}, SECRET, algorithm: :hs256)
   # payload = Saci::JWT.decode(token, SECRET)  # nil on any problem
   # payload = Saci::JWT.decode!(token, SECRET) # raises Saci::JWT::Error
-  # payload["sub"].as_s                        # => "42"
   # ```
   #
-  # Security properties:
-  # * The `alg` header never selects the algorithm on its own: the caller
-  #   passes an allow-list (`algorithms:`), and the header must name one of
-  #   those. `none` is always rejected, even if a caller lists it.
-  # * Signatures are compared in constant time (`::Crypto::Subtle`).
-  # * Base64url without padding is used on both sides.
-  # * `exp`, `nbf`, `iat`, `iss`, `aud` and `sub` are validated when
-  #   present (and when their `verify_*` switch is on). A small `leeway:`
-  #   absorbs clock skew.
-  #
-  # `decode` returns the payload hash (or nil); use `decode_with_header`
-  # when the header is needed too.
+  # `algorithms:` is an allow-list; `alg: none` is always rejected. Signatures
+  # compare in constant time, and `exp`/`nbf`/`iat`/`iss`/`aud`/`sub` are
+  # validated when present (with optional `leeway:` for clock skew).
   module JWT
     class Error < Exception
     end
@@ -79,9 +65,6 @@ module Saci
 
     BASE64URL_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 
-    # Writes Base64url-encoded bytes into *target* without padding, streaming
-    # through a single IO::Buffered-style wrapper so a JSON payload can be
-    # encoded directly into the token string.
     private class Base64UrlWriter < IO
       @b0 = 0_u8
       @b1 = 0_u8
@@ -169,12 +152,9 @@ module Saci
       end
     end
 
-    # Encodes *payload* as a compact JWS. *payload* may be any `Hash` whose
-    # values are JSON-friendly (JSON::Any, strings, numbers, bools, nil or
-    # anything with a useful `to_s`). *headers* adds custom JOSE headers
-    # (`kid`, `cty`, ...); `alg`/`typ` are reserved.
-    #
-    # Raises `InvalidAlgorithm` for `none`/unknown algorithms.
+    # Encodes `payload` as a compact JWS. `headers` adds custom JOSE headers
+    # (`kid`, `cty`, ...); `alg`/`typ` are reserved. Raises
+    # `InvalidAlgorithm` for `none` or unknown algorithms.
     def self.encode(payload : Hash, key : String | Bytes, algorithm : Symbol = :hs256, headers : Hash = EMPTY_HEADERS) : String
       alg_name, digest_alg = algorithm_for(algorithm)
 
@@ -239,11 +219,9 @@ module Saci
       end
     end
 
-    # Decodes and verifies *token*, returning the payload hash. Returns nil
-    # for any malformed/expired/tampered token (use `decode!` to raise).
-    #
-    # *algorithms* is the allow-list. It defaults to `[:hs256]`; pass
-    # `[:hs256, :hs384, :hs512]` to accept every supported family.
+    # Decodes and verifies `token`, returning the payload hash, or nil for any
+    # malformed/expired/tampered token. `algorithms` is the allow-list
+    # (default `[:hs256]`).
     def self.decode(token : String, key : String | Bytes, algorithms : Array(Symbol) = [:hs256],
                     verify_exp : Bool = true, verify_nbf : Bool = true, verify_iat : Bool = true,
                     issuer : String? = nil, audience : String? = nil, subject : String? = nil,
@@ -423,7 +401,6 @@ module Saci
       Decoded.new(header, payload)
     end
 
-    # Parses a numeric claim, rejecting non-numeric values outright.
     private def self.numeric_claim(payload : Hash(String, JSON::Any), name : String) : Float64?
       claim = payload[name]?
       return nil if claim.nil?
@@ -617,7 +594,7 @@ module Saci
       true
     end
 
-    # Base64url without padding (RFC 7515 §2).
+    # Base64url without padding.
     def self.base64url_encode(data : Bytes) : String
       Base64.urlsafe_encode(data, false)
     end

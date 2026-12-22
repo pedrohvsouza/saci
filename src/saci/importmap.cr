@@ -3,8 +3,7 @@ require "html"
 require "./assets"
 
 module Saci
-  # Import maps for browser-native ES modules (Rails `importmap-rails`
-  # equivalent), without npm or a bundler.
+  # Import maps for browser-native ES modules, without npm or a bundler.
   #
   # ```
   # Saci::Importmap.draw do |map|
@@ -14,20 +13,12 @@ module Saci
   # end
   #
   # Saci::Importmap.write("config/importmap.json")
-  # # in a layout:
   # <%= importmap_tags %>
   # ```
   #
-  # Pins are resolved through `Saci::Assets`, so a fingerprinted asset
-  # manifest turns `app/javascript/application.js` into
-  # `/assets/application-<digest>.js`. Known module roots are stripped while
-  # resolving (`app/javascript`, `vendor/javascript`, `app/assets/javascripts`,
-  # `app/assets/builds`, `public`); paths that do not match a root are kept
-  # relative and served under `/assets/`.
-  #
-  # Inline JSON is escaped for a `<script>` element (`</` becomes `<\/`), so
-  # pin names/paths containing `</script>` cannot break out. `pin_all_from`
-  # scans `*.js` recursively at draw time; a missing directory is a no-op.
+  # Pins resolve through `Saci::Assets` to fingerprinted `/assets/...` URLs.
+  # Inline JSON is escaped for `<script>` so pin names cannot break out;
+  # `pin_all_from` scans `*.js` recursively at draw time.
   class Importmap
     MODULE_ROOTS = [
       "app/javascript",
@@ -39,8 +30,8 @@ module Saci
 
     EMPTY_GROUPS = [] of Symbol
 
-    # One import-map entry. `to` may be a project-relative source path, an
-    # `/assets/...` URL, or an absolute/CDN URL.
+    # One import-map entry. `to` may be project-relative, `/assets/...`, or
+    # an absolute/CDN URL.
     struct Pin
       getter name : String
       getter to : String?
@@ -55,7 +46,7 @@ module Saci
         @name == other.name && @to == other.to && @preload == other.preload && @group == other.group
       end
 
-      # The source string used when resolving this pin.
+      # Source string used when resolving this pin.
       def target : String
         @to || "#{@name}.js"
       end
@@ -65,8 +56,8 @@ module Saci
       end
     end
 
-    # Mutable manifest built by the DSL. Pin names are unique: pinning the
-    # same name twice replaces the earlier entry (last one wins).
+    # Manifest built by the DSL. Pinning the same name twice replaces the
+    # earlier entry.
     class Manifest
       getter pins : Array(Pin) = [] of Pin
 
@@ -102,12 +93,10 @@ module Saci
         entry
       end
 
-      # Pins every `.js` file under `dir` recursively. `under` prefixes the
-      # logical names (`controllers/hello_controller`) and `to` optionally
-      # prefixes the source path used for resolution. When the source
-      # directory is not on disk (a release binary), pins are read from the
-      # precompiled asset manifest instead. Returns `self` so calls can be
-      # chained.
+      # Pins every `.js` file under `dir` recursively. `under` prefixes logical
+      # names, `to` prefixes the resolved source path. When the source directory
+      # is not on disk, pins come from the precompiled asset manifest. Returns
+      # `self` for chaining.
       def pin_all_from(dir : String, under : String? = nil, to : String? = nil, preload : Bool = false, group : Symbol = :default) : self
         stripped = dir.rstrip('/')
         relative_dir = Importmap.relative_to_root(stripped)
@@ -350,12 +339,9 @@ module Saci
       Assets.asset_path(relative)
     end
 
-    # `<script type="importmap">` plus optional modulepreload links. JSON is
-    # escaped for inline use; preload hrefs are HTML-escaped. An import map
-    # is an inline script as far as CSP goes, so a policy without
-    # `'unsafe-inline'` needs `script-src 'self' 'nonce'` and `nonce:` (the
-    # controller helper passes the request's nonce when the policy uses
-    # one); the preload links carry it too, as in Rails.
+    # `<script type="importmap">` plus optional modulepreload links. An inline
+    # import map needs CSP `'nonce'`; pass `nonce:` when the policy uses one
+    # (the loader passes the request nonce, and preload links carry it too).
     def self.importmap_tags(manifest : Manifest = default, preload : Bool = true, *, groups : Enumerable(Symbol) = EMPTY_GROUPS, nonce : String? = nil) : String
       if tags = manifest.render_cached_tags(groups: groups, preload: preload, nonce: nonce)
         return tags

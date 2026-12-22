@@ -13,13 +13,8 @@ module Saci
       end
     end
 
-    # Connection settings for the `:smtp` adapter. Configure once at boot:
-    #
-    # ```
-    # Saci::Mailer.smtp_settings = Saci::Mailer::SmtpSettings.new(
-    #   host: "smtp.ethereal.email", port: 587,
-    #   username: "user", password: "secret", tls: :auto)
-    # ```
+    # Connection settings for the `:smtp` adapter; configure at boot with
+    # `Saci::Mailer.smtp_settings = SmtpSettings.new(host: ..., port: 587, ...)`.
     struct SmtpSettings
       property host : String = "localhost"
       property port : Int32 = 25
@@ -119,8 +114,8 @@ module Saci
         io.flush
       end
 
-      # Sends a command, returns {code, reply lines}. Raises SmtpError
-      # unless the reply code is expected.
+      # Sends a command and returns {code, reply lines}; raises SmtpError
+      # unless the code is expected.
       private def command(io : IO, text : String, *expected : Int32) : Tuple(Int32, Array(String))
         STDERR.puts "C: #{text}" if ENV["SMTP_DEBUG"]?
         io << text << "\r\n"

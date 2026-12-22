@@ -1,24 +1,18 @@
 require "http/formdata"
 
 module Saci
-  # Rails-like `params` hash: merges path params, query string and request body
-  # (JSON + URL-encoded forms + multipart). Top-level scalar access stays flat
-  # (`params["id"]`), while bracketed keys (`story[title]`, `tags[]`) and JSON
-  # bodies build a nested tree (`params.require(:story).permit(...)`).
+  # `params` hash merging path params, query string and request body (JSON,
+  # URL-encoded forms, multipart). Top-level scalars stay flat while bracketed
+  # keys (`story[title]`, `tags[]`) and JSON build a nested tree.
   class Params
-    # Raised by `expect!` (Rails 8.1). It subclasses `ParameterMissing` so the
-    # built-in router still renders a 400; use it when code wants to
-    # distinguish "developer expectation failed" from a plain missing param.
+    # Raised by `expect!`. Subclasses `ParameterMissing` so the router still
+    # renders a 400, while code can distinguish expectation failures.
     class ExpectedParameterMissing < ParameterMissing
     end
 
     # A file sent as `multipart/form-data` (`params.file("avatar")`).
-    #
-    # The body is kept in memory as a String (bytes preserved; text
-    # operations assume UTF-8) with a `bytes` accessor for binary downloads.
-    # The Rails-ish API is intentionally covered: `original_filename`,
-    # `content_type`, `headers`, `tempfile` (an `IO::Memory` over the body),
-    # `read`, `size`, `rewind`.
+    # The body is kept in memory as a String (bytes preserved) with a `bytes`
+    # accessor; `tempfile` returns an `IO::Memory` over it.
     struct UploadedFile
       getter name : String
       getter filename : String
@@ -32,7 +26,6 @@ module Saci
         @io = IO::Memory.new(@body)
       end
 
-      # Rails calls this `original_filename`.
       def original_filename : String
         @filename
       end
@@ -45,8 +38,7 @@ module Saci
         @body.bytesize
       end
 
-      # Reads from the current cursor (like `File#read`). Call `rewind`
-      # before reading again.
+      # Reads from the current cursor; call `rewind` before reading again.
       def read : String
         @io.gets_to_end
       end
@@ -55,8 +47,7 @@ module Saci
         @io.rewind
       end
 
-      # In-memory stand-in for Rails' Tempfile. The cursor is shared with
-      # `read`/`rewind`.
+      # IO over the body; cursor is shared with `read`/`rewind`.
       def tempfile : IO::Memory
         @io
       end
@@ -66,10 +57,8 @@ module Saci
       end
     end
 
-    # The result of `Params#require`: wraps one nested value. Scalars behave
-    # like Strings (`as_s`, `to_s`, `==`, `to_json` all delegate); hashes
-    # support `permit` / `[]` / `dig` (Rails `ActionController::Parameters`
-    # equivalent, static subset).
+    # The result of `Params#require`: wraps one nested value. Scalars delegate
+    # String methods; hashes support `permit` / `[]` / `dig`.
     class Value
       getter raw : JSON::Any
 
@@ -109,17 +98,9 @@ module Saci
         @raw.as_h?.try(&.has_key?(key.to_s)) || false
       end
 
-      # Rails strong parameters on a required hash:
-      #   ps = params.require(:story).permit(:title, :url, tags: [] of String)
-      #
-      # Plain keys permit scalars only (nested hashes/arrays under a plain
-      # key are dropped, like Rails); `name: [...]` keyword entries — or
-      # symbols nested in a positional array (`permit(:title, [:tags])`) —
-      # permit an array value for that key.
-      #
-      # NOTE: Crystal cannot infer a type for a bare `[]` literal, so the
-      # keyword form needs `[] of String` (or any element type — only the
-      # key is used).
+      # Permits scalar keys plus array keys declared as `name: [] of String` or
+      # nested symbols (`permit(:title, [:tags])`). Nested hashes under plain
+      # keys are dropped. Crystal cannot infer a bare `[]`; specify its type.
       def permit(*keys : String | Symbol | Array(Symbol), **arrays) : Hash(String, JSON::Any)
         array_names = [] of String
         arrays.each { |k, _| array_names << k.to_s }
@@ -189,12 +170,9 @@ module Saci
       end
     end
 
-    # Compile-time-ish description of a `params.expect` filter. Built from
-    # the shapes Crystal can express at the call site:
-    # * `:attr` / `[:a, :b]` — required keys under a hash (empty array means
-    #   "permit an array of scalars")
-    # * `[[:a, :b]]` — array of hashes with those keys
-    # * `{a: [:b]}` / `{"a" => [:b]}` — nested hash
+    # Description of a `params.expect` filter built from call-site shapes:
+    # `:attr`/`[:a, :b]` required keys, `[[:a, :b]]` array of hashes,
+    # `{a: [:b]}` nested hash.
     class ExpectShape
       enum Kind
         Scalar
@@ -335,8 +313,7 @@ module Saci
               deep_merge!(data, overlay)
             end
           rescue JSON::ParseException
-            # Invalid JSON -> ignore body, like Rails would 400 later.
-            # Keep query/path params only.
+            # Invalid JSON: ignore body, keeping query/path params.
           end
         elsif content_type.includes?("multipart/form-data")
           if m = raw_content_boundary(content_type)
@@ -368,7 +345,7 @@ module Saci
         end
       end
 
-      # Path params win over everything.
+      # Path params override query and body.
       path_params.each { |k, v| data[k] = JSON::Any.new(v) }
 
       new(data, files)
@@ -431,9 +408,8 @@ module Saci
       end
     end
 
-    # Like Rails `params.require(:story)` — raises when missing (or blank, for
-    # scalars). Returns a `Value`: call `as_s` for scalars, or `permit` for
-    # hashes (`params.require(:story).permit(:title, tags: [])`).
+    # Requires a non-blank value, returning a `Value` (use `as_s` for scalars,
+    # or `permit` for hashes).
     def require(key : String | Symbol) : Value
       k = key.to_s
       any = @data[k]?
@@ -444,28 +420,24 @@ module Saci
       Value.new(any)
     end
 
-    # Like Rails `params.permit(:a, :b)` — returns a filtered Hash of the
-    # flat top-level scalars.
+    # Returns a filtered Hash of the flat top-level scalars.
     def permit(*keys : String | Symbol) : Hash(String, String)
       allowed = keys.map(&.to_s).to_set
       values.select { |k, _| allowed.includes?(k) }
     end
 
-    # Rails 8 `params.expect`: requires and permits in one step. Filters must
-    # be positional scalars and/or keyword shapes (see `ExpectShape`):
+    # Requires and permits in one step. Filters are positional scalars and/or
+    # keyword shapes (see `ExpectShape`):
     #
     # ```
-    # user = params.expect(user: [:name, :email])      # required hash keys
-    # id = params.expect(:id)                          # required scalar
-    # tags = params.expect(tags: [] of Symbol)         # array of scalars
-    # rows = params.expect(rows: [[:name, :email]])    # array of hashes
-    # tree = params.expect(user: {address: [:street]}) # nested hash
+    # id = params.expect(:id)                       # required scalar
+    # user = params.expect(user: [:name, :email])   # required hash keys
+    # tags = params.expect(tags: [] of Symbol)      # array of scalars
+    # rows = params.expect(rows: [[:name, :email]]) # array of hashes
     # ```
     #
-    # Raises `ParameterMissing` (400 through the router) when a required
-    # value/type is missing. With a single filter the permitted value is
-    # returned directly; with several, a `JSON::Any` array (Rails returns an
-    # array of values too).
+    # Raises `ParameterMissing` (400 through the router) when required. A single
+    # filter returns its value directly; several return a `JSON::Any` array.
     def expect(**expectations) : JSON::Any
       expect_impl([] of String, expectations, bang: false)
     end
@@ -484,9 +456,8 @@ module Saci
       expect_impl(filters.map(&.to_s).to_a, expectations, bang: true)
     end
 
-    # Wraps this params hash under `root` (Rails `wrap_parameters`). Used by
-    # `Controller.wrap_parameters`; existing keys are kept for backwards
-    # compatibility, matching Rails' nested "user" key behavior.
+    # Wraps this params hash under `root` (used by `Controller.wrap_parameters`);
+    # existing keys are kept.
     def wrap!(root : String, include_keys : Array(String) = [] of String, exclude_keys : Array(String) = [] of String) : Nil
       return if root.empty? || @data.has_key?(root)
       wrapped = {} of String => JSON::Any
@@ -580,9 +551,8 @@ module Saci
       self.class.dig_raw(first, keys.to_a[1..].map(&.to_s))
     end
 
-    # Array param as Strings (`params.array("tags")`, or nested
-    # `params.array("story", "tags")`). Missing/non-array -> `[]`; non-scalar
-    # elements are skipped.
+    # Array param as Strings (also nested). Missing/non-array -> `[]`;
+    # non-scalar elements are skipped.
     def array(key : String | Symbol) : Array(String)
       array_at(@data[key.to_s]?)
     end
@@ -679,8 +649,6 @@ module Saci
       end
     end
 
-    # Typeless bodies that still look like `a=1&b=2` forms. JSON-looking
-    # bodies are left alone (they need an explicit JSON content type).
     private def self.form_like?(content_type : String, raw : String) : Bool
       return false unless content_type.strip.empty?
       stripped = raw.lstrip

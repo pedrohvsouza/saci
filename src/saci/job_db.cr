@@ -3,9 +3,7 @@ require "set"
 
 module Saci
   module Job
-    # Durable queue state. `Job.register`/`lookup` map persisted class names
-    # back to classes (Crystal has no runtime constantize, so every job
-    # subclass self-registers through `Base.inherited`).
+    # Persisted class names -> classes (Crystal has no runtime constantize).
     @@registry = {} of String => Base.class
     @@registry_mutex = Mutex.new
 
@@ -25,41 +23,22 @@ module Saci
     #
     # ```
     # Saci::Job.queue_adapter = :db
-    # Saci::Job::Db.ensure_schema!           # CREATE TABLE IF NOT EXISTS
-    # WelcomeJob.perform_later({user_id: 1}) # INSERT, survives restarts
-    # Saci::Job::Db.drain                    # run everything due, inline
-    #
-    # # …or run them continuously in your server process (entrypoint):
-    # Saci::Job::Db.start_worker(poll_interval: 1.second)
+    # Saci::Job::Db.ensure_schema!
+    # WelcomeJob.perform_later({user_id: 1})
+    # Saci::Job::Db.drain                                 # run everything due, inline
+    # Saci::Job::Db.start_worker(poll_interval: 1.second) # or supervise in server
     # ```
     #
-    # `start_worker` polls in a background fiber and runs up to
-    # `concurrency` jobs at once (see `Worker`). It is started explicitly,
-    # never by setting the adapter, so `saci` tasks, migrations, consoles
-    # and specs that load the app do not start consuming jobs; generated
-    # apps call it from the boot file when the adapter is `:db`. It stops
-    # by itself during `listen_gracefully`'s shutdown, after in-flight
-    # requests have drained.
+    # `start_worker` is started explicitly, never by setting the adapter, so
+    # tasks, migrations, consoles and specs do not consume jobs;
+    # `listen_gracefully` stops it after requests drain.
     #
-    # Semantics and features:
-    # * at-least-once; jobs MUST be idempotent. Claims are arbitrated by
-    #   `SELECT … FOR UPDATE SKIP LOCKED` on PostgreSQL/MySQL, with the
-    #   conditional-UPDATE fallback on SQLite (which serializes writers).
-    # * `priority DESC, run_at ASC, id ASC` claim order. Higher priority
-    #   runs first.
-    # * retries reuse the job's own `retry_on` rules (sleeps happen in the
-    #   job's fiber, bounded by `concurrency`); final failures land in
-    #   `saci_dead_jobs` with their error and are reported once through
-    #   `Job.on_error`.
-    # * `unique:` jobs are enforced atomically by a unique index on
-    #   `unique_lock`; `until_executing` releases the lock on claim and
-    #   `while_executing` sets it on claim.
-    # * continuation checkpoints are persisted in `checkpoint` (JSON array)
-    #   after every completed step, so a retry/crashed worker resumes at the
-    #   next step.
-    # * process supervision rows (`saci_job_processes`) record worker id,
-    #   host, pid, queues and a heartbeat; `prune_processes!` removes stale
-    #   workers.
+    # At-least-once: jobs must be idempotent. Claims use `FOR UPDATE SKIP LOCKED`
+    # (conditional UPDATE fallback on SQLite), ordered by `priority DESC,
+    # run_at ASC, id ASC`. Retries use `retry_on`; final failures go to
+    # `saci_dead_jobs`. `unique:` is enforced by a unique index on `unique_lock`;
+    # continuation checkpoints persist after each step; process rows record
+    # worker heartbeats until pruned.
     module Db
       JOBS_TABLE    = "saci_jobs"
       DEAD_TABLE    = "saci_dead_jobs"
@@ -226,7 +205,7 @@ module Saci
           SQL
         ensure_process_schema!(db)
 
-        # Upgrade queues created by older Saci versions.
+        # Backfill columns on existing queue tables.
         ensure_column!(db, JOBS_TABLE, "priority", "#{big} NOT NULL DEFAULT 0", ad)
         ensure_column!(db, JOBS_TABLE, "unique_mode", "VARCHAR(32)", ad)
         ensure_column!(db, JOBS_TABLE, "unique_key", "VARCHAR(64)", ad)
@@ -245,7 +224,6 @@ module Saci
       end
 
       # :nodoc:
-      # Runs `ensure_schema!` once per database handle; hot paths use this.
       def self.ensure_schema_once!(db : DB::Database) : Nil
         id = db.object_id
         return if @@mutex.synchronize { @@schema_ready.includes?(id) }
@@ -357,8 +335,7 @@ module Saci
         end
       end
 
-      # One candidate row. Kept separate from `Row` because the fields are
-      # read before the claim update increments attempts.
+      # Read before the claim update increments attempts.
       private struct Candidate
         getter id : Int64
         getter class_name : String
@@ -459,9 +436,6 @@ module Saci
       end
 
       # :nodoc:
-      # Claims up to the free concurrency slots and runs each job in its own
-      # fiber; the body of `work_once` without the schema/heartbeat upkeep,
-      # which `Worker` does on its own schedule.
       def self.claim_and_spawn(db : DB::Database, queue : String?, selected : Array(String)?) : Int32
         slots = concurrency - running_count
         return 0 if slots <= 0
@@ -492,20 +466,11 @@ module Saci
         running_count
       end
 
-      # Starts the polling worker for this process (idempotent: returns the
-      # running one). It ensures the schema, prunes supervision rows older
-      # than `prune_after`, then loops: claim due jobs into free
-      # `concurrency` slots (from `queues:`, else the configured `queues`),
-      # sleep `poll_interval` when there is nothing to claim, heartbeat every
-      # `heartbeat_interval`. In-process enqueues and finished jobs wake it
-      # early. Errors (database down, …) go to `Job.on_error` and the loop
-      # carries on.
-      #
-      # The worker registers a `Saci.on_shutdown` hook, so
-      # `listen_gracefully` stops it once requests have drained: no new
-      # claims, up to `shutdown_timeout` for running jobs, then its
-      # supervision row is removed. Jobs still running at the deadline keep
-      # their lock and are reclaimed after `lock_timeout` (at-least-once).
+      # Starts the polling worker for this process (idempotent). It ensures the
+      # schema, prunes stale supervision rows, then claims due jobs into
+      # `concurrency` slots and sleeps `poll_interval` when none are due.
+      # Errors go to `Job.on_error`. Registers a `Saci.on_shutdown` hook so
+      # `listen_gracefully` stops claiming and waits up to `shutdown_timeout`.
       def self.start_worker(poll_interval : Time::Span = 1.second,
                             queues : Array(String)? = nil,
                             db : DB::Database? = nil,
@@ -554,10 +519,8 @@ module Saci
         @@worker_mutex.synchronize { @@worker }.try(&.wake)
       end
 
-      # Polling loop behind `Db.start_worker`: one fiber that claims jobs
-      # into the `concurrency` slots (each job runs in its own fiber, as in
-      # `work_once`) and waits `poll_interval`, or until woken, when there
-      # is nothing to claim.
+      # Polling loop behind `Db.start_worker`: claims jobs into the
+      # `concurrency` slots and waits `poll_interval`, or until woken.
       class Worker
         getter poll_interval : Time::Span
         getter heartbeat_interval : Time::Span
@@ -606,9 +569,9 @@ module Saci
           end
         end
 
-        # Stops claiming, waits up to *timeout* for the loop and for running
-        # jobs, then removes this worker's supervision row. Returns true when
-        # no job was left running. Idempotent.
+        # Stops claiming, waits up to `timeout` for the loop and running jobs,
+        # then removes this worker's supervision row. Returns true when no job
+        # was left running. Idempotent.
         def stop(timeout : Time::Span = shutdown_timeout) : Bool
           @stop_mutex.synchronize do
             if result = @stopped_result
@@ -658,9 +621,8 @@ module Saci
             rescue ex
               Job.report_error("Saci::Job::Db::Worker", ex)
             end
-            # Claimed something with free slots left: look again at once.
-            # When every slot is busy, wait for a finished job (or the poll
-            # timeout) instead of spinning a claim check with 0 slots.
+            # Claimed with free slots left: look again at once; otherwise wait
+            # for a finished job or the poll timeout instead of spinning.
             next if claimed > 0 && !@stopping.get && Db.running_jobs < Db.concurrency
             select
             when @wake.receive
@@ -780,8 +742,8 @@ module Saci
       alias ProcessInfo = NamedTuple(worker_id: String, hostname: String, pid: Int64,
         queues: String?, started_at: Time, heartbeat_at: Time)
 
-      # Upserts this worker's supervision row. Best-effort: a diagnostic
-      # table must never break job execution.
+      # Upserts this worker's supervision row. Best-effort: diagnostic failure
+      # must never break job execution.
       def self.heartbeat!(db : DB::Database = target_db) : Nil
         ensure_schema_once!(db)
         ad = Record.adapter_of(db)
@@ -866,8 +828,7 @@ module Saci
         res.rows_affected > 0
       end
 
-      # SQL used to pick a claimable row. Exposed so adapter-specific tests
-      # can assert `FOR UPDATE SKIP LOCKED` without a live server.
+      # SQL used to pick a claimable row (exposed for adapter-specific tests).
       def self.claim_sql(adapter : Saci::Record::Adapter,
                          queue : String? = nil, queues : Array(String)? = nil) : String
         q = ->(name : String) { Record.quote(name, adapter) }
@@ -930,10 +891,9 @@ module Saci
         @@mutex.synchronize { @@running -= 1 }
       end
 
-      # Timestamp bind with full precision. SQLite stores text, so whole
-      # seconds would erase sub-second scheduling/lock margins — fixed-width
-      # fractional RFC3339 keeps lexicographic order exact. Native drivers
-      # bind Time objects directly.
+      # Timestamp bind with full precision. SQLite stores text, so sub-second
+      # RFC3339 fractions keep lexicographic order exact; native drivers bind
+      # Time objects directly.
       private def self.ts(time : Time, adapter : Saci::Record::Adapter) : Saci::Record::Value
         adapter == :sqlite ? time.to_rfc3339(fraction_digits: 9) : Record.to_db(time, adapter)
       end
@@ -1002,9 +962,8 @@ module Saci
         candidate
       end
 
-      # Conditional claim update. Returns nil when another worker won the
-      # race (or the unique lock is held by an executing `while_executing`
-      # copy).
+      # Conditional claim update; nil when another worker won the race or a
+      # `while_executing` copy holds the unique lock.
       private def self.claim_candidate(target : DB::Database | DB::Connection,
                                        ad : Saci::Record::Adapter,
                                        candidate : Candidate) : Row?
@@ -1041,9 +1000,8 @@ module Saci
           candidate.unique_mode, candidate.unique_key)
       end
 
-      # Runs one claimed row to a terminal state. Never raises: success and
-      # discards delete the row, final failures dead-letter it. (`execute`
-      # already reports discards and final failures through `on_error`.)
+      # Runs one claimed row to a terminal state without raising: success and
+      # discards delete the row, final failures dead-letter it.
       private def self.run_claimed(db : DB::Database, row : Row) : Nil
         klass = Job.lookup(row.class_name)
         unless klass

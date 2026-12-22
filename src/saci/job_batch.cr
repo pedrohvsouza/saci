@@ -3,8 +3,7 @@ require "mutex"
 module Saci
   module Job
     # Lightweight job batch: every job enqueued through the batch carries
-    # its id, and the callback runs once all jobs have reached a terminal
-    # state (success or failure).
+    # its id, and the callback runs once all jobs reach a terminal state.
     #
     # ```
     # batch = Saci::Job::Batch.new("import-42", total: 3) do |b|
@@ -14,14 +13,8 @@ module Saci
     # ```
     #
     # With `total:` the batch is closed immediately; without it, call
-    # `close` after the last `enqueue`.
-    #
-    # Tracking is **in-process**: the registry lives in the process that
-    # created the Batch. That is enough for `:inline`/`:async` and for a
-    # `:db` drain in the same process. A durable multi-process batch would
-    # need the batch counter in the database; this intentionally stays a
-    # small convenience rather than a second queue schema. If the process
-    # restarts before completion the callback is not replayed.
+    # `close` after the last `enqueue`. Tracking is in-process: callbacks
+    # are not replayed across restarts.
     class Batch
       @@registry : Hash(String, Batch)? = nil
       @@mutex = Mutex.new
@@ -127,10 +120,9 @@ module Saci
         end
       end
 
-      # Called when `Job.enqueue` rejected a member (unique suppression or an
-      # `Abort` in `before_enqueue`): the job never reaches a terminal state,
-      # so remove it from the expected count and complete a closed batch when
-      # nothing is left outstanding.
+      # Called when `Job.enqueue` rejected a member: it never reaches a
+      # terminal state, so remove it from the expected count and complete a
+      # closed batch when nothing is left outstanding.
       def self.__enqueue_rejected(batch_id : String?) : Nil
         return if batch_id.nil?
         callback : Proc(Batch, Nil)? = nil
@@ -154,8 +146,6 @@ module Saci
         end
       end
 
-      # Adds one expected member for a dynamic batch. Fixed-size batches
-      # keep their declared `total`; enqueue exactly that many members.
       protected def self.__track_enqueue(batch : Batch) : Nil
         @@mutex.synchronize do
           batch.__increment_total unless batch.@closed

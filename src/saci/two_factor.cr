@@ -7,21 +7,15 @@ module Saci
       false
     end
 
-    # Opt-in TOTP/2FA helpers. The macro deliberately does **not** add
-    # columns (Saci has no migration-from-model path): declare them in your
-    # model/migration first:
+    # Opt-in TOTP/2FA helpers. The macro does not add columns; declare
+    # `otp_secret : String` and `two_factor_enabled : Bool` first:
     #
     # ```
     # class User < ApplicationRecord
     #   column otp_secret : String
     #   column two_factor_enabled : Bool, default: false
-    #
     #   has_two_factor issuer: "Acme"
     # end
-    #
-    # secret = user.enable_two_factor!            # base32, store safely
-    # user.two_factor_provisioning_uri("a@b.c")   # otpauth:// URI (QR input)
-    # user.verify_two_factor_code(params["code"]) # => true/false
     # ```
     #
     # Column names are configurable (`secret_column:`, `enabled_column:`).

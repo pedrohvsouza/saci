@@ -14,34 +14,21 @@ require "./storage/mirror_service"
 require "./storage/s3_service"
 
 module Saci
-  # ActiveStorage-style uploads with a pluggable service backend.
-  #
-  # The default is a local `DiskService` rooted at `storage/`. Models can
-  # store the returned key in a plain string column and serve files with
-  # `send_file` or the signed `FilesController` route below; the richer
-  # `Blob` / `has_one_attached` API lives in `Saci::Storage::Blob` and
-  # `Saci::Storage::Attached`.
+  # Upload storage with pluggable service backends (default `DiskService` under
+  # `storage/`). Keys can be stored in plain string columns and served via
+  # `send_file` or `FilesController`; `Blob`/`has_one_attached` live in
+  # `Saci::Storage::Blob`.
   #
   # ```
   # key = Saci::Storage.upload(File.read("pic.png"), filename: "pic.png", content_type: "image/png")
-  # # ... store key on your record ...
   # Saci::Storage.download(key) # => Bytes
-  #
-  # # routes:
-  # r.get "/files/*key", Saci::Storage::FilesController, :show
-  # Saci::Storage.signed_url(key) # => "/files/ab/cd/…?expires=…&sig=…"
-  # Saci::Storage.rotate_signing_key!("new-secret") # old URLs verify till expiry
+  # Saci::Storage.signed_url(key)
   # pub = Saci::Storage.upload(data, filename: "a.png", public: true)
-  # Saci::Storage.public_url(pub) # => "/files/public/ab/cd/…" (unsigned)
-  #
-  # # named services (S3, mirrors, additional disks):
-  # Saci::Storage.register_service("s3", Saci::Storage::S3Service.new(bucket: "b", ...))
-  # Saci::Storage.service_named("s3").upload(data, filename: "a.bin")
+  # Saci::Storage.public_url(pub)
   # ```
   module Storage
-    # Key format: hex sharded over two levels (`ab/cd/<rest>`).
-    # Public files live under a `public/` key prefix
-    # (`public/ab/cd/<rest>`) and are served without a signature.
+    # Keys are hex sharded over two levels (`ab/cd/<rest>`); public files have
+    # a `public/` prefix and are served unsigned.
     KEY_RE        = /\A(public\/)?[0-9a-f\/]+\z/
     PUBLIC_PREFIX = "public/"
 
@@ -267,11 +254,9 @@ module Saci
       bytes.size >= 12 && String.new(bytes[0, 4]) == "RIFF" && String.new(bytes[8, 4]) == "WEBP"
     end
 
-    # Signing keys for expiring URLs. `keys.first` signs new URLs;
-    # every entry verifies old ones, so rotation never invalidates
-    # in-flight URLs before their natural `expires` (grace = natural
-    # expiry, no separate window to configure). Defaults to
-    # `[Secrets.secret_key_base]` when unset.
+    # Signing keys for expiring URLs. `keys.first` signs new URLs; every key
+    # verifies old ones, so rotation never invalidates in-flight URLs before
+    # expiry. Defaults to `[Secrets.secret_key_base]`.
     @@signing_keys : Array(String)? = nil
     @@signing_mutex = Mutex.new
 
@@ -366,9 +351,8 @@ module Saci
       nil
     end
 
-    # Signed global id (`sgid`) for any persisted record. Used by Action
-    # Text attachments and direct-upload forms; never expose raw ids when
-    # the id alone would let a user probe other records.
+    # Signed global id (`sgid`) for a persisted record; used by rich-text
+    # attachments and direct-upload forms so raw ids are never exposed.
     def self.signed_global_id(record : Saci::Record::Base) : String
       pk = record.__saci_get_attr(record.class.__saci_primary_key)
       raise InvalidUpload.new("cannot sign an unsaved #{record.class}") if pk.nil?
@@ -471,8 +455,7 @@ module Saci
         end
       end
 
-      # The default `"local"` service needs no query parameter (keeps
-      # existing URLs short/backwards-compatible).
+      # The default `"local"` service omits the query parameter.
       private def route_service_name : String?
         @name == "local" ? nil : @name
       end
@@ -486,14 +469,9 @@ module Saci
       end
     end
 
-    # Mount in your router to serve uploads (see `Storage.signed_url`).
-    # Private keys need an expiring signature; public keys (`public/...`,
-    # see `DiskService#public_mode`) are served unsigned. No directory
-    # listing is ever served — unknown/missing keys are 404.
-    #
-    # ```
-    # r.get "/files/*key", Saci::Storage::FilesController, :show
-    # ```
+    # Serves uploads (mount `r.get "/files/*key", FilesController, :show`).
+    # Private keys need an expiring signature; public keys are unsigned;
+    # unknown/missing keys are 404.
     class FilesController < Controller
       def show
         key = params["key"]?

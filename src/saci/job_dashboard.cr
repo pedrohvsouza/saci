@@ -1,29 +1,10 @@
 module Saci
   module Job
-    # MissionControl-lite job dashboard (read-only stats + dead-letter ops).
-    #
-    # ```
-    # router = Saci::Router.new.draw do |r|
-    #   r.get "/saci/jobs", Saci::Job::DashboardController, :index
-    #   r.get "/saci/jobs/dead", Saci::Job::DashboardController, :dead
-    #   r.post "/saci/jobs/dead/:id/retry", Saci::Job::DashboardController, :retry_dead
-    #   r.post "/saci/jobs/dead/:id/drop", Saci::Job::DashboardController, :drop_dead
-    #   r.get "/saci/jobs/recurring", Saci::Job::DashboardController, :recurring
-    # end
-    # ```
-    #
-    # Enabled by default outside production (`Dashboard.enabled = Saci.env
-    # != "production"`); every action 404s when disabled. No auth is
-    # built-in — mount behind an admin gate if you enable it outside
-    # development (same contract as `Saci::Mailer::Preview`).
-    #
-    # Built only on public API (`pending_count`/`dead_count`/`dead_jobs`/
-    # `retry_dead`/`drop_dead` of `Job::Db` or `Job::Redis`, plus a
-    # class/queue breakdown — no new tables). Works with the `:db` and
-    # `:redis` adapters; any other adapter renders an empty state (never a
-    # 500). Every page also lists the `Saci::Recurring` tasks (schedule,
-    # last run and its status, next due time); `recurring` shows their run
-    # log, filtered by `?name=`. Those work with any queue adapter.
+    # Read-only job dashboard (stats + dead-letter ops), mountable via
+    # `DashboardController`. Enabled by default outside production; actions
+    # 404 when disabled. No built-in auth — mount behind an admin gate if
+    # exposed. Works with `:db` and `:redis`; other adapters render an empty
+    # state. Also lists `Saci::Recurring` tasks and their run log.
     module Dashboard
       @@mutex = Mutex.new
       @@enabled_override : Bool? = nil
@@ -73,8 +54,7 @@ module Saci
         redis_adapter? ? Redis.drop_dead(id) : Db.drop_dead(id)
       end
 
-      # `db_adapter` is true whenever the adapter is one the dashboard
-      # reads (see `supported_adapter?`); the name predates `:redis`.
+      # `db_adapter` is true for both `:db` and `:redis` adapters.
       alias Stats = NamedTuple(
         db_adapter: Bool,
         pending: Int64?,
@@ -239,11 +219,8 @@ module Saci
       end
     end
 
-    # Mountable dashboard UI (see `Dashboard` for routes). `index` shows
-    # pending/dead counts, oldest pending age and per-queue/per-class
-    # breakdowns; `dead` lists the dead-letter table; `retry_dead`/
-    # `drop_dead` requeue or discard one dead row (redirecting back to
-    # `dead`). All four 404 when `Dashboard.enabled` is false.
+    # Mountable dashboard UI. Actions 404 when `Dashboard.enabled` is false;
+    # `retry_dead`/`drop_dead` requeue or discard one dead row.
     class DashboardController < Saci::Controller
       def index
         unless Dashboard.enabled

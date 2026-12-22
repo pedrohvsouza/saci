@@ -6,14 +6,11 @@ module Saci
   #
   # ```
   # Saci.logger.info { "booted" }
-  # Saci.logger = ::Log.for("myapp") # swap in specs/apps
-  #
-  # Saci.tagged("worker-1") do
-  #   Saci.logger.info { "[#{Saci.current_tags.join(" ")}] working" }
-  # end
+  # Saci.logger = ::Log.for("myapp")
+  # Saci.tagged("worker-1") { Saci.logger.info { Saci.current_tags.join(" ") } }
   # ```
-  # Always a `BroadcastLogger` (even for a single sink), so `Saci.logger`
-  # has one concrete type and block-dispatching stays simple.
+  #
+  # Always a `BroadcastLogger`, so `Saci.logger` has one concrete type.
   @@logger : BroadcastLogger = BroadcastLogger.new([::Log.for("saci")])
   @@logger_mutex = Mutex.new
 
@@ -34,7 +31,6 @@ module Saci
     @@logger_mutex.synchronize { @@logger = logger }
   end
 
-  # Rails-style globals delegating to existing components.
   def self.root : String
     ENV.fetch("SACI_ROOT", Dir.current)
   end
@@ -62,8 +58,7 @@ module Saci
 
   # Parameter keys filtered from request logs. Strings are case-insensitive
   # substring matches (`passw` covers password/password_confirmation); a
-  # leading `=` matches the key exactly (`"=code"`), and Regexes match as
-  # given. Defaults match Rails' 12 keys.
+  # leading `=` matches the key exactly (`"=code"`), and Regexes match as given.
   DEFAULT_FILTER_PARAMETERS = [
     "passw", "email", "secret", "token", "_key", "crypt",
     "salt", "certificate", "otp", "ssn", "cvv", "cvc",
@@ -119,10 +114,8 @@ module Saci
     {exact, contains, regexes}
   end
 
-  # Route path parameter names whose value is still logged when a filter
-  # matches the name (form and query parameters with that name stay
-  # filtered). Empty by default; for example `["code"]` keeps `/sectors/:code`
-  # debuggable while exact-filtering a `code` form field.
+  # Route path parameter names still logged when a filter matches the name
+  # (form/query parameters stay filtered). Empty by default; e.g. `["code"]`.
   def self.unfiltered_path_parameters : Array(String)
     @@filter_mutex.synchronize { @@unfiltered_path_parameters.dup }
   end
@@ -217,8 +210,8 @@ module Saci
     false
   end
 
-  # Redirect URLs whose query string must not be logged (Rails
-  # `config.filter_redirect`). Empty by default; add fragments or hosts.
+  # Redirect URLs whose query string must not be logged. Empty by default; add
+  # fragments or hosts.
   @@filter_redirect : Array(String) = [] of String
   @@filter_redirect_mutex = Mutex.new
 
@@ -240,10 +233,9 @@ module Saci
     filter_redirect?(url) ? "[FILTERED]" : url
   end
 
-  # Fiber-local tag stack for correlating logs (`current_tags` reads it).
-  # Mirrors `Saci::CurrentAttributes`/`TimeZone`: the array lives on the
-  # `Fiber` instance, so concurrent fibers never share state and a finished
-  # fiber leaves nothing behind. Empty arrays stay on live fibers for reuse.
+  # Fiber-local tag stack for correlating logs (`current_tags` reads it). The
+  # array lives on the `Fiber` instance, so concurrent fibers never share state;
+  # empty arrays stay on live fibers for reuse.
   class ::Fiber
     @__saci_tag_stack : Array(String)? = nil
     @__saci_request_sql_count : Int32 = 0
@@ -373,9 +365,8 @@ module Saci
     Random.rand(UInt64::MAX).to_s(16, precision: 16)
   end
 
-  # FNV-1a 64-bit hex digest (pure Crystal), the weak ETag digest. With
-  # `strong: true` returns a SHA-256 hex digest; `etag_digest` stays FNV by
-  # default so weak ETags do not change.
+  # FNV-1a 64-bit hex digest (weak ETag); with `strong: true` returns a
+  # SHA-256 hex digest.
   def self.etag_digest(fragment : String, strong : Bool = false) : String
     return strong_etag_digest(fragment) if strong
     hash = 0xcbf29ce484222325_u64
@@ -463,10 +454,9 @@ module Saci
     @@detailed_mutex.synchronize { @@detailed_exceptions = value }
   end
 
-  # Pure log-line builder (unit-tested; `Router#call` fills it in). Honors
-  # `SACI_LOG_FORMAT=json` and the fiber-local tag stack. When *sql_count* is
-  # positive the text line includes the per-request `(SQL: ...)` summary;
-  # with `sql_count == 0` the line stays byte-identical to the old format.
+  # Builds the request log line (`Router#call` fills it in). Honors
+  # `SACI_LOG_FORMAT=json` and the fiber-local tag stack; a positive `sql_count`
+  # adds the `(SQL: ...)` summary.
   def self.request_log_line(method : String, path : String, status : Int32, elapsed_ms : Float64, params : Hash(String, String), request_id : String, path_params : Hash(String, String)? = nil, sql_count : Int32 = 0, sql_ms : Float64 = 0.0) : String
     if log_json?
       filtered = filter_params(params, path_params)

@@ -4,31 +4,18 @@ require "./csp_check"
 require "./vite"
 
 module Saci
-  # Secure response headers, applied to every controller response unless
-  # already set (so actions can override). Configure globally:
+  # Secure response headers applied to every response unless already set.
   #
   # ```
   # Saci::SecureHeaders.configure do |headers|
   #   headers["Content-Security-Policy"] = "default-src 'self'"
   #   headers.delete("X-Frame-Options")
   # end
-  #
-  # # replace the whole default set (Rails default_headers):
-  # Saci::SecureHeaders.default_headers = {
-  #   "Content-Security-Policy" => "default-src 'self'",
-  # }
   # ```
   #
-  # Extras: `permissions_policy`, `csp_nonce` interpolation (`'nonce'`
-  # placeholder in a CSP value), conditional HSTS (when `Saci.force_ssl` or
-  # `SecureHeaders.hsts = true`), and `regexp_timeout` (see below).
-  #
-  # The default CSP is `default-src 'self'`: inline `<style>`/`<script>`,
-  # `style="..."` attributes and every external origin (Google Fonts, CDNs)
-  # are blocked until the policy allows them. Generated apps spell the
-  # policy out in `config/initializers/content_security_policy.cr`, and in
-  # development each HTML response is checked against its policy, with a
-  # log warning for markup the browser would block (`csp_check.cr`).
+  # Default CSP is `default-src 'self'`. `permissions_policy` and `csp_nonce`
+  # (`'nonce'` placeholder) extend it; HSTS applies when `Saci.force_ssl` or
+  # `SecureHeaders.hsts = true`.
   module SecureHeaders
     DEFAULTS = {
       "X-Frame-Options"                   => "SAMEORIGIN",
@@ -53,11 +40,9 @@ module Saci
     @@hsts_include_subdomains : Bool = true
     @@hsts_preload : Bool = false
 
-    # Crystal's stdlib `Regexp` has no timeout/re2-style execution budget
-    # (as of Crystal 1.22), so this setting is a documented no-op: it is
-    # stored for configuration parity and future enforcement, but the
-    # framework cannot interrupt a catastrophic backtrack. Keep user-supplied
-    # patterns out of hot paths / bound input sizes instead.
+    # Crystal's `Regexp` has no execution timeout, so this setting is a
+    # documented no-op kept for configuration parity. Keep user patterns out of
+    # hot paths and bound input sizes instead.
     @@regexp_timeout : Time::Span? = nil
 
     def self.configure(& : Hash(String, String) ->) : Nil
@@ -81,7 +66,7 @@ module Saci
       end
     end
 
-    # Rails `config.action_dispatch.default_headers` equivalent.
+    # Default response headers.
     def self.default_headers : Hash(String, String)
       headers
     end
@@ -110,8 +95,8 @@ module Saci
     # response. Values already present are never overwritten, so actions and
     # filters keep the final word.
     def self.apply!(response : HTTP::Server::Response) : Nil
-      # `HTTP::Server` reuses one Response per keep-alive connection; clear
-      # the previous request's nonce so each request gets a fresh one.
+      # `HTTP::Server` reuses one Response per keep-alive connection; clear the
+      # previous request's nonce.
       response.saci_csp_nonce = nil
       snapshot = @@mutex.synchronize { @@snapshot }
       snapshot.each do |name, value|
@@ -144,10 +129,8 @@ module Saci
       end
     end
 
-    # Rewrites *policy* to add *origin* to script-src/style-src/connect-src
-    # and *ws_origin* to connect-src. style-src is only created when already
-    # present; otherwise default-src carries the origin for the style
-    # fallback. Existing directive order and sources are preserved.
+    # Adds `origin` to script-src/style-src/connect-src and `ws_origin` to
+    # connect-src, preserving existing directive order and sources.
     private def self.allow_vite_origin(policy : String, origin : String, ws_origin : String) : String
       directives = [] of Tuple(String, Array(String))
       policy.split(';').each do |part|
@@ -244,10 +227,8 @@ module Saci
       @@mutex.synchronize { @@hsts_preload = value }
     end
 
-    # HSTS is only meaningful over HTTPS; without a request in `apply!` the
-    # signal is `Saci.force_ssl` (or an explicit `hsts = true` for apps
-    # behind a TLS-terminating proxy). Browsers ignore the header on plain
-    # HTTP responses.
+    # HSTS is only meaningful over HTTPS; signal is `Saci.force_ssl` (or an
+    # explicit `hsts = true` behind a TLS-terminating proxy).
     def self.hsts_enabled? : Bool
       explicit = hsts
       explicit.nil? ? Saci.force_ssl : explicit
@@ -268,14 +249,12 @@ module Saci
       @@mutex.synchronize { @@regexp_timeout }
     end
 
-    # Accepted for Rails parity (`Regexp.timeout`). Crystal cannot enforce a
-    # regexp execution timeout, so this is a documented no-op — see the
-    # comment on the class variable.
+    # Documented no-op; see the class variable comment.
     def self.regexp_timeout=(value : Time::Span?) : Nil
       @@mutex.synchronize { @@regexp_timeout = value }
     end
 
-    # Always false on Crystal 1.22 (stdlib cannot interrupt `Regexp`).
+    # Always false (stdlib cannot interrupt `Regexp`).
     def self.regexp_timeout_enforced? : Bool
       false
     end
@@ -297,34 +276,21 @@ module Saci
     end
   end
 
-  # Per-action CSP escape hatch (F2 track — `Controller` reopened here so
-  # `controller.cr` itself stays untouched).
+  # Per-action CSP escape hatch:
   #
   # ```
   # class EmbedsController < Saci::Controller
-  #   skip_csp only: [:show] # no CSP header on #show, default elsewhere
-  # end
-  #
-  # class LegacyController < Saci::Controller
-  #   csp false # no CSP header on any action
+  #   skip_csp only: [:show]
   # end
   #
   # class StrictController < Saci::Controller
-  #   csp "default-src 'none'" # custom policy for every action
+  #   csp "default-src 'none'"
   # end
   # ```
   #
-  # A policy containing the `'nonce'` placeholder (or `{{nonce}}`) gets a
-  # per-request nonce interpolated by `SecureHeaders.apply!` / `csp`:
-  #
-  # ```
-  # csp "script-src 'self' 'nonce'; object-src 'none'"
-  # ```
-  #
-  # Headers are applied before filters run, so these are `before_action`s
-  # that delete/overwrite the already-set header (still mutable until the
-  # response closes). Setting `Content-Security-Policy` directly in an
-  # action keeps working (`apply!` never overwrites).
+  # A policy containing `'nonce'` (or `{{nonce}}`) gets a per-request nonce.
+  # `csp false` disables the header; setting `Content-Security-Policy` directly
+  # in an action also works (`apply!` never overwrites).
   class Controller
     private def __saci_skip_csp_header : Nil
       response.headers.delete(SecureHeaders::CSP_HEADER)

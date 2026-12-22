@@ -8,14 +8,12 @@ require "./job_batch"
 require "./tenant"
 
 module Saci
-  # ActiveJob-style background jobs (in-process adapters plus a durable DB
-  # adapter).
+  # Background jobs with in-process and durable adapters.
   #
   # ```
   # class WelcomeJob < Saci::Job::Base
   #   queue_as :mailers
   #   retry_on IO::Error, attempts: 3, wait: 5.seconds
-  #   discard_on Saci::Record::RecordNotFound
   #
   #   def perform(payload : JSON::Any) : Nil
   #     puts "hello #{payload["user_id"]}"
@@ -24,29 +22,15 @@ module Saci
   #
   # WelcomeJob.perform_later({user_id: 1})
   # WelcomeJob.set(wait: 5.minutes, queue: :high, priority: 10).perform_later({user_id: 1})
-  # WelcomeJob.perform_now({user_id: 1})
   # ```
   #
-  # Job arguments cross a JSON boundary (even in-process). `Job.encode`
-  # accepts JSON primitives, arrays, tuples, hashes, `NamedTuple`s,
-  # `JSON::Any` and `Saci::Record::Base` instances (serialized as record
-  # references — resolve them with `Saci::Job::GlobalID.load`). Anything
-  # else is rejected with a clear `ArgumentError`.
+  # Arguments cross a JSON boundary; `Record::Base` values serialize as
+  # GlobalID-style references resolved with `Job::GlobalID.load`.
   #
-  # Adapters:
-  # `:async` (spawned fiber, dev default), `:inline` (runs immediately —
-  # use in specs), `:test` (records without running; assert on
-  # `Saci::Job.enqueued_jobs`), `:db` (durable: persists to the database,
-  # survives restarts — run `Saci::Job::Db.drain` / `work_once` to execute),
-  # `:redis` (durable in Redis — `Saci::Job::Redis.drain` / `work_once`).
-  # `:immediate` is an alias for `:inline`. Custom adapters register through
-  # `Saci::Job.register_adapter`. `Saci::Job.with_adapter(:inline) { }`
-  # scopes the switch.
-  #
-  # Callbacks (`before_enqueue`, `after_enqueue`, `before_perform`,
-  # `after_perform`, `around_enqueue`, `around_perform`, `rescue_from`) and
-  # middleware (`Saci::Job.middleware.add/use`) work with every adapter.
-  # Ordering is documented at each macro.
+  # Adapters: `:async`, `:inline`/`:immediate`, `:test`, and durable `:db` /
+  # `:redis` (run via `drain`/`work_once`). Register custom adapters with
+  # `Saci::Job.register_adapter`; `with_adapter` scopes the active one.
+  # Callbacks and middleware work with every adapter.
   module Job
     # Raised from enqueue callbacks to cancel the enqueue without failing.
     class Abort < Exception
@@ -84,19 +68,14 @@ module Saci
       @@adapter_mutex.synchronize { @@adapter = normalized }
     end
 
-    # Registers a custom adapter handler:
+    # Registers a custom adapter handler. Returning means the job was
+    # accepted; the block owns scheduling and `Saci::Job::Batch` completion.
     #
     # ```
-    # Saci::Job.register_adapter(:memory) do |job_class, payload_json, wait, queue, priority, wait_until, batch_id|
-    #   # Persist/forward the job, then run it via `Saci::Job.execute`
-    #   # (which applies callbacks, middleware, retries and callbacks).
+    # Saci::Job.register_adapter(:memory) do |job_class, payload_json, ...|
     #   Saci::Job.execute(job_class, payload_json)
     # end
     # ```
-    #
-    # The block owns scheduling; returning means the job was accepted.
-    # `Saci::Job::Batch` completion is the adapter's responsibility (inline,
-    # async and DB notify it automatically).
     def self.register_adapter(name : Symbol, handler : AdapterHandler) : Nil
       normalized = normalize_adapter(name)
       if BUILTIN_ADAPTERS.includes?(normalized)
@@ -132,7 +111,7 @@ module Saci
     end
 
     # Global queue-name prefix (`queue_as :mailers` becomes
-    # `"myapp_mailers"`). Applies to `set(queue:)` too and is idempotent.
+    # `"myapp_mailers"`). Applies to `set(queue:)` too.
     @@queue_name_prefix : String? = nil
     @@queue_prefix_mutex = Mutex.new
 
@@ -150,14 +129,14 @@ module Saci
       self.queue_name_prefix = nil
     end
 
-    # Prefixes `name` once (safe to call on an already-prefixed queue).
+    # Prefixes `name` once (idempotent on an already-prefixed queue).
     def self.prefixed_queue(name : String) : String
       prefix = queue_name_prefix
       return name if prefix.nil?
       name.starts_with?(prefix) ? name : prefix + name
     end
 
-    # Rails 8.1-style opt-in for the DB and Redis adapters. See
+    # Opt-in transaction deferral for the DB and Redis adapters. See
     # `Saci::Job::Db.configure(enqueue_after_transaction_commit:)`.
     def self.enqueue_after_transaction_commit? : Bool
       Db.enqueue_after_transaction_commit?
@@ -189,10 +168,9 @@ module Saci
       end
     end
 
-    # Recorded enqueues while the `:test` adapter is active. `queue` and
-    # `priority` reflect `queue_as`/prefix/`set(...)` selectors; `wait_until`
-    # is the resolved run time (nil means immediately); `tenant` is the
-    # `Saci::Tenant` the job will run in.
+    # Recorded enqueue while the `:test` adapter is active. `wait_until` is
+    # the resolved run time (nil means immediately); `tenant` is the
+    # `Saci::Tenant` the job runs in.
     alias Enqueued = NamedTuple(
       job: String, payload: String, queue: String, priority: Int32, wait_until: Time?,
       tenant: String?)
@@ -224,9 +202,8 @@ module Saci
       end
     end
 
-    # Enqueues one job. `wait` and `wait_until` are resolved to an absolute
-    # run time (wait_until wins when both are present). `queue` overrides the
-    # class's `queue_as`; `priority` overrides `queue_with_priority`.
+    # Enqueues one job. `wait_until` wins over `wait`; `queue` overrides
+    # `queue_as` and `priority` overrides `queue_with_priority`.
     def self.enqueue(job_class : Base.class, payload_json : String,
                      wait : Time::Span? = nil,
                      queue : String? = nil,
@@ -268,8 +245,7 @@ module Saci
       accepted
     end
 
-    # Enqueues a mixed list in one call (a thin loop; adapters may optimize
-    # later without changing this API).
+    # Enqueues a mixed list in one call.
     def self.enqueue_all(requests : Array(EnqueueRequest)) : Nil
       requests.each do |request|
         enqueue(request.job_class, request.payload_json,
@@ -322,9 +298,8 @@ module Saci
         record_enqueued(job_class.name, payload_json, queue_name, priority, run_at)
         true
       when :db
-        # Dedupe is enforced atomically by the DB adapter (unique index on
-        # the held lock). A return of 0 means "duplicate dropped"; -1 means
-        # "deferred until the surrounding transaction commits".
+        # DB dedupe uses the unique index on the held lock: 0 means duplicate
+        # dropped, -1 means deferred until the surrounding transaction commits.
         id = Db.enqueue(job_class.name, queue_name, payload_json, run_at,
           priority: priority, unique_mode: unique_mode, unique_key: unique_key,
           batch_id: batch_id)
@@ -350,9 +325,8 @@ module Saci
       Uniqueness.reserve(mode.not_nil!, key.not_nil!)
     end
 
-    # Optional observers used by the testing shelf and instrumentation to
-    # record logical executions without reopening this method. Observers run
-    # once per `execute`/`perform_now`, not on internal retries.
+    # Observers used by testing/instrumentation without reopening this method.
+    # Run once per `execute`/`perform_now`, not on internal retries.
     @@perform_observers : Array(Proc(Base.class, String, Int32, Nil))? = nil
 
     private def self.perform_observers_list : Array(Proc(Base.class, String, Int32, Nil))
@@ -377,13 +351,10 @@ module Saci
       @@perform_observers.try(&.each { |observer| observer.call(job_class, payload_json, attempt) })
     end
 
-    # Runs one job with its uniqueness guard, retry/discard rules,
-    # callbacks, middleware and continuation checkpoint. `attempt` starts
-    # at 1; each `retry_on` rule decides against its own limit.
-    #
-    # `checkpoint`/`checkpoint_sink` are supplied by the DB adapter. Other
-    # adapters pass nil, which means continuations run every step each
-    # execution (the documented inline/test behavior).
+    # Runs one job with uniqueness guard, retry/discard rules, callbacks,
+    # middleware and continuation checkpoint. `attempt` starts at 1;
+    # `checkpoint`/`checkpoint_sink` are supplied by the DB adapter, and nil
+    # elsewhere means continuations run every step each execution.
     def self.execute(job_class : Base.class, payload_json : String, attempt : Int32 = 1,
                      checkpoint : Array(String)? = nil,
                      checkpoint_sink : Proc(Array(String), Nil)? = nil,
@@ -487,9 +458,8 @@ module Saci
       end
     end
 
-    # `perform_now` path: always runs (bypasses concurrency limits and
-    # uniqueness reservation, matching the existing contract) but still
-    # applies callbacks, middleware, rescue handlers and retry rules.
+    # Always runs (bypasses concurrency limits and uniqueness reservation),
+    # still applying callbacks, middleware, rescue handlers and retry rules.
     def self.perform_now(job_class : Base.class, payload_json : String) : Nil
       Saci::Tenant.around_job(payload_json) do |body|
         notify_perform_observers(job_class, body, 1)
@@ -497,10 +467,8 @@ module Saci
       end
     end
 
-    # In-process concurrency slots, keyed by each job's `limits_concurrency`
-    # key. The `:db` adapter honors limits through this same path (it runs
-    # claimed rows via `execute`), so a duplicate claimed while its key is
-    # held is skipped and its row resolves as usual.
+    # In-process concurrency slots keyed by `limits_concurrency` key. The
+    # `:db` adapter shares this path via `execute`.
     @@concurrency_running : Hash(String, Int32)? = nil
     @@concurrency_mutex = Mutex.new
 
@@ -536,14 +504,10 @@ module Saci
       @@concurrency_mutex.synchronize { @@concurrency_running.try(&.clear) }
     end
 
-    # In-memory uniqueness registry for adapters other than `:db`.
-    #
-    # * `:until_executed` — held from enqueue until the execution finishes
-    #   (including all retries).
-    # * `:until_executing` — held until execution starts, then released so
-    #   another copy may be queued while the first runs.
-    # * `:while_executing` — never blocks enqueue; only one copy executes at
-    #   a time (the later copy skips).
+    # In-memory uniqueness registry for adapters other than `:db`:
+    # `:until_executed` holds until execution finishes (including retries);
+    # `:until_executing` releases when execution starts; `:while_executing`
+    # lets only one copy execute at a time.
     module Uniqueness
       @@mutex = Mutex.new
       @@queued : Set(String)? = nil
@@ -619,17 +583,15 @@ module Saci
 
     class Base
       macro inherited
-        # Self-register for the durable adapter (which persists only the
-        # class name — Crystal has no runtime constantize). Runs at class
-        # definition time, alongside the callback/continuation chain stubs.
+        # Self-register for the durable adapter (Crystal has no runtime
+        # constantize). Runs at class definition time.
         Saci::Job.register({{@type.name.stringify}}, self)
 
         def self.__saci_handle_error(ex : Exception, attempt : Int32) : Symbol
           super
         end
 
-        # Callback chain stubs. The callback macros below use `previous_def`
-        # to append to these, preserving declaration order across classes.
+        # Callback chain stubs; macros below append via `previous_def`.
         def __saci_run_before_enqueue : Nil
           super
         end
@@ -667,8 +629,8 @@ module Saci
         end
       end
 
-      # Default retry decision: re-raise. `retry_on`/`discard_on` override
-      # this with `previous_def` chains (see the inherited stubs above).
+      # Default retry decision: re-raise; `retry_on`/`discard_on` override via
+      # `previous_def`.
       def self.__saci_handle_error(ex : Exception, attempt : Int32) : Symbol
         :raise
       end
@@ -710,7 +672,6 @@ module Saci
       end
 
       # Enqueue: around -> before -> adapter -> after -> around return.
-      # Perform: around -> before -> perform -> after -> around return.
       # `before_enqueue` may raise `Saci::Job::Abort` to cancel silently.
       def __saci_run_enqueue(block : Proc(Bool)) : Bool
         accepted = false
@@ -737,22 +698,15 @@ module Saci
         })
       end
 
-      # Method names are plain instance methods:
+      # Callbacks are named instance methods:
       #
       # ```
       # before_enqueue :audit
       # around_perform :timing
-      #
-      # def audit; end
-      #
-      # def timing(&block : -> Nil)
-      #   block.call
-      # end
       # ```
       #
-      # `before_*` callbacks run in declaration order. `after_*` callbacks
-      # run in reverse declaration order (Rails semantics). Around callbacks
-      # nest first-declared outermost.
+      # `before_*` run in declaration order, `after_*` in reverse; around
+      # callbacks nest first-declared outermost.
       macro before_enqueue(method)
         def self.__saci_has_enqueue_callbacks? : Bool
           true
@@ -817,17 +771,13 @@ module Saci
         end
       end
 
-      # Handles `error` instead of letting it fail/discard the job. The
-      # handler receives the exception and runs on the job instance:
+      # Handles `error` instead of letting it fail/discard the job. Handlers
+      # run in reverse declaration order; `retry_on`/`discard_on` take
+      # precedence.
       #
       # ```
       # rescue_from IO::Error, with: :log_io
-      #
-      # def log_io(ex : Exception); end
       # ```
-      #
-      # Handlers are checked in reverse declaration order; `retry_on` and
-      # `discard_on` take precedence because they are evaluated first.
       macro rescue_from(error, **options)
         {% handler = nil %}
         {% for key in options.keys %}
@@ -869,9 +819,8 @@ module Saci
         @__saci_checkpoint_sink = sink
       end
 
-      # Records `name` as completed. The DB adapter persists the array in
-      # `saci_jobs.checkpoint`; other adapters keep it only for the current
-      # execution. Idempotent.
+      # Records `name` as completed. The DB adapter persists the array;
+      # other adapters keep it only for the current execution. Idempotent.
       def checkpoint!(name : String) : Nil
         unless @__saci_completed_steps.includes?(name)
           @__saci_completed_steps << name
@@ -897,8 +846,7 @@ module Saci
         Saci::Job.prefixed_queue("default")
       end
 
-      # `MyJob.queue_name_prefix = "app_"` is equivalent to setting the
-      # module-level prefix (Rails exposes it on the job base class).
+      # Class-level override for the module-level queue name prefix.
       def self.queue_name_prefix : String?
         Saci::Job.queue_name_prefix
       end
@@ -920,17 +868,13 @@ module Saci
 
       # ```
       # class SyncJob < Saci::Job::Base
-      #   unique :until_executed               # same class+payload deduped
-      #   unique :while_executing, key: "sync" # one runner, duplicates queue
+      #   unique :until_executed
       # end
       # ```
       #
-      # The default key is the class name plus the serialized payload; pass
-      # a String/Symbol for a static key, or override
-      # `self.__saci_unique_key(payload_json)` for a dynamic key.
-      #
-      # `:db` enforces uniqueness atomically through a unique index on the
-      # held lock; other adapters use an in-memory registry (per-process).
+      # Key defaults to class name + payload; pass a String/Symbol for a
+      # static key or override `__saci_unique_key(payload_json)`. `:db`
+      # enforces through a unique index; other adapters use memory.
       macro unique(mode = :until_executed, key = nil)
         {% mode_name = mode.is_a?(SymbolLiteral) ? mode.id.stringify : "" %}
         {% unless ["until_executed", "until_executing", "while_executing"].includes?(mode_name) %}
@@ -966,22 +910,16 @@ module Saci
       #   continuable
       #   step :download
       #   step :parse
-      #   step :persist
       #
       #   def download; end
       #
       #   def parse; end
-      #
-      #   def persist; end
       # end
       # ```
       #
-      # Steps are no-argument instance methods; the parsed job arguments are
-      # available through `arguments`. Completed step names are stored in the
-      # job row by the DB adapter and skipped on the next attempt after a
-      # retry or worker crash. `:inline`/`:async`/`:test` have no durable
-      # checkpoint, so every execution runs all steps (inline/async retries
-      # also re-run them).
+      # Steps are no-argument instance methods; parsed arguments are available
+      # through `arguments`. The DB adapter persists completed steps and skips
+      # them after a retry; other adapters rerun all steps each execution.
       macro continuable
         def perform(payload : JSON::Any) : Nil
           __saci_run_steps(payload)
@@ -1030,19 +968,13 @@ module Saci
         ""
       end
 
-      # Caps concurrent executions (`to:`) under a shared `key:` — runs that
-      # arrive while the slot is full are skipped (at-least-once everywhere,
-      # so prefer this for recurring jobs like page-cache refreshes):
+      # Caps concurrent executions (`to:`) under a shared `key:` (defaults to
+      # class name). Runs arriving while full are skipped; `perform_now` always
+      # runs.
       #
       # ```
-      # class CachePageJob < Saci::Job::Base
-      #   limits_concurrency to: 1, key: "cache-page"
-      # end
+      # limits_concurrency to: 1, key: "cache-page"
       # ```
-      #
-      # Without `key:` the class name is used. Explicit `perform_now` always
-      # runs (the guard covers `perform_later` paths: `:inline`, `:async`
-      # and `:db`).
       macro limits_concurrency(to = 1, key = nil)
         def self.__saci_concurrency_limit : Int32?
           ({{to}}).to_i32

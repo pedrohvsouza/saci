@@ -1,36 +1,13 @@
 require "html"
 
 module Saci
-  # Rich text (ActionText equivalent, stdlib-only — no Trix bundle, no new
-  # dependencies).
+  # Rich text (stdlib-only, no dependencies). Storage is a plain `String`
+  # column: `has_rich_text :body` works on any existing text/string column
+  # without a migration.
   #
-  # Storage is a plain `String` column: `has_rich_text :body` works on any
-  # existing text/string column with NO migration. For new fields add one:
-  #
-  # ```
-  # class CreatePosts < Saci::Record::Migration
-  #   def change
-  #     create_table :posts do |t|
-  #       t.string :title, null: false
-  #       t.text :body
-  #       t.timestamps
-  #     end
-  #   end
-  # end
-  #
-  # class Post < Saci::Record::Base
-  #   column id : Int64, primary: true
-  #   column title : String
-  #   column body : String
-  #   has_rich_text :body
-  # end
-  # ```
-  #
-  # Security model: input is NEVER trusted. `RichText.sanitize` /
-  # `Content#to_s` escape everything first, then re-emit only an allowlist
-  # of tags/attributes (see `ALLOWED_TAGS`). Render with `rich_text` and
-  # always sanitize on READ — sanitizing on write gives a false sense of
-  # safety (rows written before a fix, or outside the app, stay dangerous).
+  # Security model: input is never trusted. `sanitize`/`Content#to_s` escape
+  # everything first, then re-emit only allowlisted tags/attributes. Render
+  # with `rich_text` and always sanitize on READ.
   module RichText
     # Tags that survive sanitizing. Everything else (script, style, iframe,
     # table, img, div, span, headings h4+, ...) is escaped as literal text,
@@ -46,10 +23,8 @@ module Saci
     # global id plus display metadata. Everything else is dropped.
     ATTACHMENT_ATTRIBUTES = %w(sgid content-type filename filesize width height previewable presentation)
 
-    # `<a href>` allowlist: http/https/mailto plus site-local `/path` and
-    # `#anchor` links. Anything else (javascript:, data:, vbscript:,
-    # file:, bare relatives like `page.html`, ...) drops the href but keeps
-    # the link text.
+    # Allowed `<a href>` schemes plus site-local `/path` and `#anchor` links;
+    # anything else drops the href but keeps the link text.
     ALLOWED_HREF_SCHEMES = %w(http:// https:// mailto:)
 
     # Matches one tag-or-comment delimiter for the split-based tokenizer.
@@ -58,9 +33,8 @@ module Saci
     # such as `action-text-attachment`).
     TAG_PART_RE = /\A(<!--.*?-->|<\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s+(?:[^<>"']|"[^"]*"|'[^']*')*)?\s*\/?>|<[^<>]*>?)\z/m
 
-    # Sanitizes `raw` HTML with an escape-then-allowlist pass: the input is
-    # split into text/tag pieces, text is HTML-escaped, and only allowlisted
-    # tags with safe attributes are re-emitted. `nil` renders as `""`.
+    # Sanitizes `raw` HTML by escaping text and re-emitting only allowlisted
+    # tags with safe attributes. `nil` renders as `""`.
     def self.sanitize(raw : String?) : String
       return "" if raw.nil? || raw.empty?
       raw.split(/(<!--.*?-->|<\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s+(?:[^<>"']|"[^"]*"|'[^']*')*)?\s*\/?>|<[^<>]*>?)/m).map do |piece|
@@ -72,9 +46,8 @@ module Saci
       end.join
     end
 
-    # Plain-text extraction for search indexes, notifications and excerpts:
-    # Action Text attachment blocks (including their captions) are removed,
-    # tags become spaces, entities decode, whitespace collapses.
+    # Plain-text extraction for search/excerpts: attachment blocks are
+    # removed, tags become spaces, entities decode, whitespace collapses.
     def self.plain_text(raw : String?) : String
       return "" if raw.nil? || raw.empty?
       text = raw.gsub(/<action-text-attachment\b[^>]*>.*?<\/action-text-attachment\s*>/m, " ")
@@ -142,10 +115,8 @@ module Saci
       end
     end
 
-    # Sanitizes one tag-shaped piece: comments are dropped, allowlisted
-    # tags are re-emitted with safe attributes only, everything else is
-    # escaped as literal text (so `<script>` can never execute — it renders
-    # as visible text).
+    # Sanitizes one tag-shaped piece: drops comments, re-emits allowlisted tags
+    # with safe attributes, and escapes everything else as literal text.
     private def self.sanitize_tag(tag : String) : String
       return "" if tag.starts_with?("<!--")
       if m = tag.match(/\A<\/\s*([a-zA-Z][a-zA-Z0-9-]*)\s*>\z/)
@@ -175,9 +146,8 @@ module Saci
       HTML.escape(tag)
     end
 
-    # Re-emits `<action-text-attachment>` with only the safe attribute
-    # allowlist. Values are entity-decoded then escaped, so an attribute
-    # can never break out of its quotes.
+    # Re-emits `<action-text-attachment>` with only safe attributes (decoded
+    # then escaped, so values cannot break out of quotes).
     private def self.sanitize_attachment_tag(tag : String) : String
       attrs = tag_attributes(tag)
       self_closing = tag.rstrip.ends_with?("/>")
@@ -193,10 +163,8 @@ module Saci
       self_closing ? "#{rendered}</#{ATTACHMENT_TAG}>" : rendered
     end
 
-    # True when `value` is an allowed link target. The value is
-    # entity-decoded and stripped of ASCII control/whitespace first, so
-    # `java\tscript:`, `&#106;avascript:` and case tricks (`JaVaScRiPt:`)
-    # all normalize to a blocked scheme before comparison.
+    # Decodes and strips control/whitespace before the scheme check so
+    # obfuscated `javascript:`/`data:` hrefs are blocked.
     private def self.safe_href?(value : String) : Bool
       flat = decode_entities(value).gsub(/[\x00-\x20]+/, "").downcase
       return true if ALLOWED_HREF_SCHEMES.any? { |scheme| flat.starts_with?(scheme) }
@@ -212,8 +180,7 @@ module Saci
       "nbsp" => "\u00A0",
     }
 
-    # Single-pass entity decoding (no recursive re-decoding, so `&amp;lt;`
-    # stays the literal text `&lt;` instead of becoming `<`).
+    # Single-pass entity decoding (`&amp;lt;` stays `&lt;`, not `<`).
     private def self.decode_entities(text : String) : String
       text.gsub(/&(#[0-9]+|#[xX][0-9a-fA-F]+|[a-zA-Z]+);/) do |full, m|
         body = m[1]
@@ -235,9 +202,8 @@ module Saci
   end
 
   class Record::Base
-    # Declares a rich-text value object over an existing `String` column —
-    # no migration needed for basic use (the column stores raw HTML, which
-    # is sanitized on every read, never trusted):
+    # Declares a rich-text value object over an existing `String` column
+    # (stored raw, sanitized on every read):
     #
     # ```
     # class Post < Saci::Record::Base
@@ -246,9 +212,8 @@ module Saci
     # end
     #
     # post.body_rich_text.to_s          # sanitized HTML
-    # post.body_rich_text.to_plain_text # excerpt/plain text
-    # post.body_rich_text.blank?        # true when no visible text
-    # post.body_rich_text = "<p>hi</p>" # raw write (sanitized on read)
+    # post.body_rich_text.to_plain_text # plain text
+    # post.body_rich_text = "<p>hi</p>"
     # ```
     macro has_rich_text(name)
       def {{name.id}}_rich_text : Saci::RichText::Content
@@ -268,13 +233,11 @@ module Saci
   end
 
   module Views
-    # Renders rich text as sanitized HTML. The result is ALREADY SAFE — and
-    # `<%= %>` does NOT escape, so emit it directly WITHOUT `h()` (wrapping
-    # it in `h()` double-escapes and shows literal tags):
+    # Renders rich text as sanitized HTML. The result is already safe, so emit
+    # it directly without `h()` (which would double-escape):
     #
     # ```
-    # <%= rich_text(@post.body) %>             <!-- String column -->
-    # <%= rich_text(@post.body_rich_text) %>   <!-- Content, same output -->
+    # <%= rich_text(@post.body) %>
     # ```
     def self.rich_text(value : String | RichText::Content | Nil) : String
       case value
@@ -286,19 +249,15 @@ module Saci
   end
 
   class FormBuilder
-    # Textarea for rich-text columns. Emits a plain textarea (works with no
-    # JavaScript) tagged `data-rich-text="true"` so the documented Trix CDN
-    # snippet can progressively enhance it. The value is the RAW column
-    # content (escaped for the textarea) — the server accepts plain HTML
-    # from this field and sanitizes on read, never trusting input.
+    # Textarea for rich-text columns, tagged `data-rich-text="true"`. The value
+    # is raw column content; the server sanitizes on read.
     def rich_text_area(name : String, value : String? = nil, rows : Int32 = 8) : String
       %(<textarea name="#{HTML.escape(field_name(name))}" id="#{HTML.escape(field_id(name))}" rows="#{rows}" data-rich-text="true"#{error_class(name)}>#{HTML.escape(value || model_string(name) || "")}</textarea>)
     end
   end
 
   class Controller
-    # Sanitized rich-text HTML for templates — emit WITHOUT `h()` (see
-    # `Saci::Views.rich_text`): `<%= rich_text(@post.body) %>`.
+    # Sanitized rich-text HTML; emit without `h()` (see `Saci::Views.rich_text`).
     def rich_text(value : String | Saci::RichText::Content | Nil) : String
       Views.rich_text(value)
     end

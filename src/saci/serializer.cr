@@ -2,52 +2,29 @@ require "json"
 require "./record"
 
 module Saci
-  # ActiveModelSerializers-style JSON shaping (G304).
-  #
-  # Serializers are compile-time declared against one object type. Crystal
-  # has no runtime `send`, so `attributes`/`has_many`/`has_one`/`attribute`
-  # generate readers and a static dispatch table instead of reflecting on
-  # method names at runtime.
+  # JSON serializers declared against one type. Crystal has no runtime `send`,
+  # so `attributes`/`has_many`/`has_one`/`attribute` generate readers and a
+  # static dispatch table.
   #
   # ```
-  # class CommentSerializer < Saci::Serializer(Comment)
-  #   attributes :id, :body
-  # end
-  #
   # class PostSerializer < Saci::Serializer(Post)
-  #   attributes :id, :title, :created_at
-  #   attribute(:headline) { "#{object.title.upcase}" }
+  #   attributes :id, :title
+  #   attribute(:headline) { object.title.upcase }
   #   has_many :comments, serializer: CommentSerializer
-  #   has_one :author, serializer: UserSerializer
   # end
   #
   # PostSerializer.new(post).as_json
-  # PostSerializer.new(post, only: [:id, :title]).to_json
-  # PostSerializer.new(post, root: "post", key_transform: :camel).to_json
   # PostSerializer.collection(Post.all, root: true).to_json
-  # render json: PostSerializer.new(post) # just works: `to_json` is defined
   # ```
   #
-  # Options:
-  # * `only:` / `except:` — filter attributes and associations by declared
-  #   name.
-  # * `include:` — when present, only the named associations are emitted
-  #   (attributes are unaffected).
-  # * `root:` — `true` derives a root from the serializer name, a Symbol or
-  #   String is used verbatim, `false` disables the class-level root.
-  # * `key_transform:` — `:snake` (default), `:camel` (`firstName`),
-  #   `:camel_upper`/`:pascal` (`FirstName`).
+  # Options: `only:`/`except:` filter members; `include:` keeps only named
+  # associations; `root:` derives a root when `true`; `key_transform:` accepts
+  # `:snake`, `:camel`, or `:camel_upper`/`:pascal`. Arrays of Symbols or Strings
+  # must be homogeneous.
   #
-  # Class-level defaults are available through `root "post"` and
-  # `key_transform :camel`. `only:`/`except:`/`include:` accept arrays of
-  # Symbols or Strings (do not mix the two element types in one array —
-  # Crystal has no heterogeneous array literals).
-  #
-  # `Saci::Record::Base` is reopened below with `as_json`/`to_json` so that
-  # association serialization can fall back to a model's columns when no
-  # serializer is supplied, and so `render json: record` works.
-  # Cached metadata for one declared serializer member. Transformed keys
-  # are computed once per serializer class instead of on every render.
+  # `Record::Base` is reopened with `as_json`/`to_json` so unsupplied
+  # associations fall back to columns and `render json: record` works.
+  # Cached metadata for one declared member; transformed keys are computed once.
   struct SerializerMember
     getter name : String
     getter kind : Symbol
@@ -59,8 +36,7 @@ module Saci
   end
 
   class Serializer(T)
-    # Per-render options. Internal representation uses `Set(String)` so
-    # membership checks are cheap and string/symbol callers converge.
+    # Per-render options; string/symbol callers converge internally.
     class Options
       @only : Array(String)? = nil
       @except : Array(String)? = nil
@@ -103,8 +79,6 @@ module Saci
         @includes = includes_names
       end
 
-      # Public Set getters preserve the historical API; internal membership
-      # checks use the compact immutable name arrays directly.
       def only : Set(String)?
         names = @only
         names ? names.to_set : nil
@@ -263,8 +237,7 @@ module Saci
       @options = Serializer(T).build_options(**opts)
     end
 
-    # Internal: allows collection/nested loops to reuse one serializer
-    # instance per loop instead of allocating one per item.
+    # Reuses a serializer instance across collection/nested loops.
     def __saci_set_object(object : T) : Nil
       @object = object
     end
@@ -367,11 +340,8 @@ module Saci
       end
     end
 
-    # Render an enumerable of objects through this serializer.
-    #
-    # ```
-    # PostSerializer.collection(posts, only: [:id], root: true).to_json
-    # ```
+    # Renders an enumerable through this serializer:
+    # `PostSerializer.collection(posts, root: true).to_json`.
     def self.collection(objects : Enumerable(T), **opts) : Collection
       options = build_options(**opts)
       root = collection_root(options)
@@ -599,10 +569,8 @@ module Saci
       end
     end
 
-    # Per-class stubs so the DSL macros can chain with `previous_def`
-    # within the subclass (Crystal's `previous_def` does not reach an
-    # inherited generic-base definition directly). `super` bridges to the
-    # parent, mirroring `Saci::Record::Base.inherited`.
+    # Per-class stubs so DSL macros can chain with `previous_def` within a
+    # subclass; `super` bridges to the parent.
     macro inherited
       @@__saci_serializer_members_cache : Array(::Saci::SerializerMember)? = nil
       @@__saci_serializer_members_mutex = Mutex.new
@@ -757,9 +725,8 @@ module Saci
       value
     end
 
-    # `read_attribute` returns the `Record::Value` union; Crystal does not
-    # distribute overload resolution over a union, so this overload is
-    # required (otherwise the generic fallback would try `Slice#to_json`).
+    # Required `Record::Value` overload (Crystal does not distribute overload
+    # resolution over a union).
     def self.dump(value : Saci::Record::Value) : JSON::Any
       case v = value
       when Nil
@@ -795,7 +762,7 @@ module Saci
       JSON::Any.new(value.as_json)
     end
 
-    # `Slice#to_json` only takes an IO, so handle blobs explicitly.
+    # `Slice#to_json` only takes an IO; handle blobs explicitly.
     def self.dump(value : Bytes) : JSON::Any
       JSON::Any.new(value.map { |byte| JSON::Any.new(byte.to_i64) }.to_a)
     end
@@ -812,9 +779,8 @@ module Saci
       JSON::Any.new(values)
     end
 
-    # Fallback for primitives, Time, registered column types and anything
-    # implementing `to_json`. Unknown values degrade to their string form
-    # rather than failing a whole render.
+    # Fallback for primitives, Time, custom types and `to_json` values; unknown
+    # values degrade to their string form.
     def self.dump(value : T) : JSON::Any forall T
       if json = Saci::Record.json_value_for(value)
         return json
@@ -919,9 +885,7 @@ module Saci
   end
 end
 
-# `Record::Base#as_json`/`#to_json` make model values usable directly in
-# serializers (`has_many` without an explicit serializer) and in
-# `render json: record`. `Time` is rendered as RFC3339 by `JSON::Any`.
+# Makes model values usable directly in serializers and `render json: record`.
 class Saci::Record::Base
   def as_json : Hash(String, JSON::Any)
     values = {} of String => JSON::Any

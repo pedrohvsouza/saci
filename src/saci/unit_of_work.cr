@@ -1,19 +1,14 @@
 module Saci
-  # One around hook for every unit of work the framework runs: HTTP
-  # requests (`:request`), jobs (`:job`), Cable channel subscriptions and
-  # messages (`:channel`) and tasks (`:task`). Tools that need a session
-  # per unit (query tracking, N+1 detection) register here once.
+  # One around hook for every unit of work: HTTP requests (`:request`), jobs
+  # (`:job`), channels (`:channel`) and tasks (`:task`).
   #
   # ```
   # Saci.around_unit_of_work do |kind, name, work|
-  #   started = Time.instant
   #   work.call
-  #   Log.info { "#{kind} #{name} took #{Time.instant - started}" }
   # end
   # ```
   #
-  # Hooks run outermost first, in registration order, and must call `work`
-  # exactly once.
+  # Hooks run outermost first, in registration order, and must call `work` once.
   module UnitOfWork
     alias Hook = Proc(Symbol, String, Proc(Nil), Nil)
 

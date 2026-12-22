@@ -1,26 +1,14 @@
 module Saci
-  # Boot lifecycle callbacks (`config/initializers` / Railties equivalent).
+  # Boot lifecycle callbacks (`config/initializers`).
   #
   # ```
-  # Saci::Initializers.before_configuration do
-  #   Saci.log_level = :debug
-  # end
-  #
-  # Saci::Initializers.to_prepare do
-  #   # Re-run after a reload; must be idempotent.
-  # end
-  #
-  # Saci::Initializers.after_initialize do
-  #   # Runs once, after configuration and the first `to_prepare` pass.
-  # end
-  #
-  # Saci::Application.new(router).boot # runs the lifecycle once
+  # Saci::Initializers.before_configuration { Saci.log_level = :debug }
+  # Saci::Initializers.to_prepare { ... } # in the initializer body
+  # Saci::Initializers.after_initialize { ... }
   # ```
   #
-  # `to_prepare` callbacks are reload-safe by design: `run_to_prepare!` may be
-  # called repeatedly (for example by `Application#reload!`), so callbacks must
-  # be idempotent. `before_configuration` and `after_initialize` run once per
-  # process.
+  # `to_prepare` callbacks run again on each `Application#reload!` and must be
+  # idempotent; `before_configuration` and `after_initialize` run once per process.
   class Initializers
     alias Callback = Proc(Nil)
 

@@ -1,17 +1,11 @@
-# Saci's testing shelf: fixtures, factories, transactional tests, time
-# travel, assertion helpers (mailer/job/cable/change/query), `assert_select`
-# and the test database lifecycle.
-#
-# Require the framework first:
+# Saci's testing shelf: fixtures, factories, transactional tests, time travel,
+# assertion helpers (mailer/job/cable/change/query), `assert_select` and the
+# test database lifecycle.
 #
 # ```
 # require "saci"
 # require "saci/testing"
 # ```
-#
-# or add `require "./saci/testing"` at the end of `src/saci.cr` (the
-# coordinator owns that file). Everything in this shelf is spec-only and
-# pulls in the `spec` stdlib for assertion failures.
 require "spec"
 require "./job"
 
@@ -32,9 +26,7 @@ module Saci
   end
 end
 
-# Top-level DSL: macros (`load_fixtures`, `fixture`, `factory`,
-# `transactional_tests`) and assertion/time methods become available inside
-# `describe`/`it` blocks without a receiver.
+# Top-level DSL: macros and assertion/time methods usable without a receiver.
 include Saci::Testing::FixtureDSL
 include Saci::Testing::Factory::DSL
 include Saci::Testing::TimeDSL

@@ -3,9 +3,8 @@ require "./mailer"
 module Saci
   module Mailer
     class Mail
-      # Render now, deliver later. `wait:`/`wait_until:` are forwarded to
-      # `Job.set`; `queue:` is persisted in the payload and used directly by
-      # the durable (`:db` and `:redis`) adapters.
+      # Render now, deliver later. `wait:`/`wait_until:` go to `Job.set`;
+      # `queue:` is persisted in the payload for durable adapters.
       def deliver_later(wait : Time::Span? = nil, wait_until : Time? = nil, queue : String? = nil) : Nil
         delay = wait
         if target = wait_until
@@ -42,9 +41,7 @@ module Saci
       # its name.
       #
       # ```
-      # assert_enqueued_email_with(UserMailer, :welcome) do
-      #   UserMailer.with(email: "a@b.c").welcome.deliver_later
-      # end
+      # assert_enqueued_email_with(UserMailer, :welcome) { UserMailer.with(email: "a@b.c").welcome.deliver_later }
       # ```
       def assert_enqueued_email_with(mailer : Base.class, action : String | Symbol, *,
                                      params : Hash(String, String)? = nil,

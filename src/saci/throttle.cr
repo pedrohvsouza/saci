@@ -1,31 +1,19 @@
 require "set"
 
 module Saci
-  # Rack::Attack-style throttling (fixed windows, in-process by default,
-  # shared across processes with `Throttle::RedisStore` or
-  # `Throttle::DbStore`).
+  # Fixed-window throttling and blocklisting, in-process by default and shared
+  # across processes with `RedisStore` or `DbStore`.
   #
   # ```
   # Saci::Throttle.throttle("logins/ip", limit: 5, period: 1.minute) do |ctx|
   #   ctx.request.path == "/login" ? Saci::Throttle.client_ip(ctx) : nil
   # end
   # Saci::Throttle.safelist { |ctx| Saci::Throttle.client_ip(ctx) == "127.0.0.1" }
-  # Saci::Throttle.blocklist { |ctx| banned?(ctx) }
-  #
-  # # Multi-process deploys (kills the sticky-session caveat):
-  # Saci::Throttle.store = Saci::Throttle::RedisStore.new(ENV.fetch("REDIS_URL", "redis://127.0.0.1:6379"))
   # ```
   #
-  # Throttled requests get 429 + `Retry-After`; blocklisted get 403.
-  # Rules declared with `headers: true` also send `RateLimit-Policy` and
-  # `RateLimit` on every response they count.
-  #
-  # Degradation is fail-open: when the store is unreachable the request
-  # is allowed and a warning goes to STDERR (availability over strict
-  # limiting — a Redis outage must not turn into a self-inflicted
-  # site-wide 429/500). Fail-closed (reject when the store is down)
-  # would be safer against abuse bursts but risks a full outage; apps
-  # that prefer it can subclass `Store` and raise in `check`.
+  # Throttled requests get 429 + `Retry-After`; blocklisted get 403. Rules with
+  # `headers: true` add `RateLimit-Policy`/`RateLimit` headers. Degradation is
+  # fail-open: an unreachable store warns to STDERR and allows the request.
   module Throttle
     # Raised when the Redis store is unreachable. `check` never
     # propagates it (fail-open, see above); it surfaces from direct
@@ -36,12 +24,9 @@ module Saci
     # Counter backend. `MemoryStore` is the default (single process);
     # `RedisStore` shares fixed windows across processes.
     abstract class Store
-      # Increments the fixed-window bucket, creating it with a TTL when
-      # new. Returns the new count. `bucket` already encodes
-      # `"<rule>:<key>:<window>"`; `ttl_secs` is the seconds left in the
-      # window (>= 1). Must never raise on normal operation; connection
-      # failures surface as `Cable::RedisDown`/`Throttle::RedisDown`
-      # ( callers degrade to fail-open).
+      # Increments the fixed-window bucket, creating it with a TTL when new.
+      # Returns the new count. `bucket` encodes `"<rule>:<key>:<window>"`;
+      # connection failures surface as store-down errors for fail-open.
       abstract def increment(bucket : String, window : Int64, period_secs : Int64, ttl_secs : Int32) : Int32
 
       # Best-effort reset of all counters (spec isolation); never raises.
@@ -49,8 +34,7 @@ module Saci
       end
     end
 
-    # In-process fixed windows (the historical behavior, now behind the
-    # `Store` interface so `check` is backend-agnostic).
+    # In-process fixed windows.
     class MemoryStore < Store
       SWEEP_EVERY         =     256
       SWEEP_INTERVAL_SECS =   1_i64
@@ -114,12 +98,9 @@ module Saci
       end
     end
 
-    # Redis-backed fixed windows shared across processes. Each bucket is
-    # one key (`"<prefix><rule>:<key>:<window>"`) bumped by an
-    # INCR + conditional EXPIRE Lua script, so the increment and the TTL
-    # assignment are atomic (no lost expirations under concurrency).
-    # Keys rotate every window; the TTL (time left in the window) lets
-    # them expire on their own.
+    # Redis-backed fixed windows shared across processes. Each bucket is one
+    # key bumped and given a TTL by an atomic Lua script; keys rotate every
+    # window and expire on their own.
     class RedisStore < Store
       INCR_SCRIPT = "local c = redis.call('INCR', KEYS[1]); if c == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end; return c"
 
@@ -215,8 +196,7 @@ module Saci
     # `reset` seconds until the window ends.
     record Quota, policy : String, limit : Int32, period : Int32, remaining : Int32, reset : Int32
 
-    # `RateLimit-Policy` and `RateLimit` header values (IETF
-    # draft-ietf-httpapi-ratelimit-headers), one list item per quota.
+    # `RateLimit-Policy` and `RateLimit` header values, one item per quota.
     def self.rate_limit_headers(quotas : Array(Quota)) : Hash(String, String)
       return {} of String => String if quotas.empty?
       {
@@ -229,10 +209,8 @@ module Saci
       %("#{name.gsub(/["\\]/) { |c| "\\#{c}" }}")
     end
 
-    # Copy-on-write immutable snapshots: mutations replace the array under
-    # `@@mutex`, while request-path readers grab the current reference
-    # without locking or duplicating. Kept nil until first registration so
-    # apps without throttle rules pay no boot allocation.
+    # Copy-on-write snapshots: mutations replace the array under `@@mutex`,
+    # readers grab the reference without locking. Nil until first registration.
     @@rules : Array(Rule)? = nil
     @@safelists : Array(HTTP::Server::Context -> Bool)? = nil
     @@blocklists : Array(HTTP::Server::Context -> Bool)? = nil
@@ -277,8 +255,7 @@ module Saci
     end
 
     # Multi-window helper: registers one rule per window sharing the same
-    # discriminator (lobsters-style stacked globals, e.g. 4/s + 30/m).
-    # Rule names are `"#{name}/#{index}"` so counters stay independent.
+    # discriminator (e.g. 4/s + 30/m), named `"#{name}/#{index}"`.
     #
     # ```
     # Saci::Throttle.multi("global", windows: [
@@ -293,8 +270,7 @@ module Saci
       end
     end
 
-    # Convenience for lobsters' login throttle (POST /login* per IP).
-    # Keeps the single-window `throttle` API untouched.
+    # Convenience login throttle (POST /login* per IP).
     def self.throttle_login(limit : Int32 = 4, period : Time::Span = 1.minute, name : String | Symbol = "login") : Nil
       throttle(name, limit: limit, period: period) do |ctx|
         path = ctx.request.path || ""
@@ -336,13 +312,9 @@ module Saci
       store.clear
     end
 
-    # The client address as resolved by `Middleware::RemoteIp`. It never
-    # reads `X-Forwarded-For` itself: that header is client-controlled, and
-    # `RemoteIp` already replaced `context.remote_address` with the
-    # forwarded client when (and only when) the peer is one of
-    # `config.trusted_proxies`. Behind a proxy that is not listed there,
-    # every request reports the proxy's address — configure
-    # `trusted_proxies` rather than trusting the header.
+    # Client address resolved by `Middleware::RemoteIp`. Never reads
+    # `X-Forwarded-For` itself: `RemoteIp` only trusts it from configured
+    # `trusted_proxies`, so configure that rather than trusting the header.
     def self.client_ip(context : HTTP::Server::Context) : String
       case addr = context.remote_address
       when Socket::IPAddress then addr.address
@@ -390,17 +362,9 @@ module Saci
       {nil, quotas}
     end
 
-    # Counts one hit for `key` under the rule `name` outside of a request
-    # (background work, per-phone or per-account limits) and answers like
-    # `check`: nil when allowed, or the seconds until the window resets
-    # once the count goes over `limit`. Uses the configured `store`, with
-    # the same fail-open behavior.
-    #
-    # ```
-    # if retry_after = Saci::Throttle.hit("otp/phone", phone, limit: 3, period: 10.minutes)
-    #   return too_many_requests(retry_after)
-    # end
-    # ```
+    # Counts one hit for `key` under rule `name` outside a request (background
+    # work, per-phone limits). Returns nil when allowed, or seconds until reset
+    # once over `limit`; same fail-open behavior as `check`.
     def self.hit(name : String | Symbol, key : String, limit : Int32, period : Time::Span) : Int32?
       quota = count(name.to_s, key, limit, period)
       quota.reset if quota && quota.remaining < 0

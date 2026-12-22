@@ -6,18 +6,15 @@ require "./secrets"
 
 module Saci
   module Record
-    # Helpers behind `generates_token_for` (Rails 7.1-style stateless
-    # tokens). The signed payload carries the record class/id, the purpose,
-    # an optional expiry, a random nonce and a *fingerprint* of the block
-    # value — never the value itself. Changing the block value (e.g. the
-    # password salt/digest) makes every previously issued token fail.
+    # Helpers behind `generates_token_for`: stateless signed tokens. The
+    # payload carries class/id, purpose, optional expiry, nonce and a
+    # fingerprint of the block value, never the value itself; changing the
+    # block value invalidates previously issued tokens.
     module TokenFor
       VERSION = 1
 
-      # A generator registered by a `generates_token_for` declaration. The
-      # procs are typed against `Record::Base` (framework-spellable) and
-      # cast to the owning class internally; the matcher makes parent-class
-      # declarations work for subclasses.
+      # A generator registered by `generates_token_for`; procs are typed
+      # against `Record::Base` and the matcher covers subclasses.
       struct Generator
         getter owner : String
         getter purpose : String
@@ -71,18 +68,9 @@ module Saci
   end
 
   class Record::Base
-    # Generates a signed, purpose-scoped token for this record. The record
-    # must be persisted (its primary key is embedded in the payload).
-    #
-    # ```
-    # user.generate_token_for(:password_reset)
-    # ```
-    #
-    # Token payload (JSON, then `Saci::Secrets.sign`):
-    # `v`, `cls`, `id`, `pur`, `exp` (optional), `fp`, `nonce`.
-    # The HMAC covers the whole payload, so class, purpose and expiry are
-    # tamper-proof. The fingerprint is an HMAC of the `generates_token_for`
-    # block value, so the raw value never appears in the token.
+    # Generates a signed, purpose-scoped token for this persisted record.
+    # The HMAC covers class, purpose, expiry and the generator block value's
+    # fingerprint (never the raw value).
     def generate_token_for(purpose : String | Symbol) : String
       pur = purpose.to_s
       pk = self.class.__saci_primary_key
@@ -116,10 +104,8 @@ module Saci
       Secrets.sign(io.to_s)
     end
 
-    # Finds the record a token was generated for, or nil. Verifies the
-    # signature, class, purpose, expiry, row existence and block-value
-    # fingerprint. `now:` is injectable for tests; production callers use
-    # the default.
+    # Finds the record a token was generated for, or nil. Verifies signature,
+    # class, purpose, expiry, row existence and block-value fingerprint.
     def self.find_by_token_for(purpose : String | Symbol, token : String, now : Time = Time.utc) : self?
       pur = purpose.to_s
       raw = Secrets.verify_signed(token)
@@ -154,9 +140,8 @@ module Saci
       nil
     end
 
-    # Like `find_by_token_for`, but raises `RecordNotFound` instead of
-    # returning nil (generic message; the reason is deliberately hidden so
-    # callers can't distinguish expired from forged tokens).
+    # Like `find_by_token_for`, but raises `RecordNotFound` with a generic
+    # message so callers cannot distinguish expired from forged tokens.
     def self.find_by_token_for!(purpose : String | Symbol, token : String, now : Time = Time.utc) : self
       find_by_token_for(purpose, token, now) ||
         raise RecordNotFound.new("Couldn't find #{self.name} for token purpose #{purpose}")
@@ -170,31 +155,20 @@ module Saci
       Record::TokenFor.secure_compare(expected, fingerprint)
     end
 
-    # Rails-style declaration:
-    #
     # ```
     # class User < ApplicationRecord
     #   column password_digest : String
     #   has_secure_password
-    #
     #   generates_token_for :password_reset, expires_in: 15.minutes do |user|
     #     user.password_salt
     #   end
     # end
-    #
-    # token = user.generate_token_for(:password_reset)
-    # User.find_by_token_for(:password_reset, token) # => user or nil
     # ```
     #
-    # The block value is hashed, never embedded. Rotate it (password salt,
-    # digest, updated_at, a dedicated nonce column) to invalidate every
-    # outstanding token. The purpose is embedded and MAC-protected, so a
-    # token minted for `:login` never verifies for `:password_reset`.
-    #
-    # *purpose* must be a symbol literal (needed to identify the generator
-    # at compile time). *expires_in* is an optional `Time::Span`; omit it
-    # for non-expiring tokens. Generators declared on a parent class also
-    # apply to subclasses.
+    # The block value is hashed, never embedded; rotate it to invalidate every
+    # outstanding token. The purpose is MAC-protected. `purpose` must be a
+    # symbol literal; `expires_in` is optional. Generators on a parent class
+    # also apply to subclasses.
     macro generates_token_for(purpose, expires_in = nil, &block)
       {% unless purpose.is_a?(SymbolLiteral) %}
         {% raise "generates_token_for purpose must be a symbol literal, e.g. :password_reset" %}
@@ -218,56 +192,17 @@ module Saci
       )
     end
 
-    # Convenience declaration for the common password-reset case. The
-    # block value is the record's bcrypt salt, so tokens stop working as
-    # soon as the password is changed:
-    #
-    # ```
-    # class User < ApplicationRecord
-    #   column password_digest : String
-    #   has_secure_password
-    #   generates_password_reset_token # expires in 15 minutes by default
-    # end
-    # ```
+    # Convenience declaration for password reset: hashes the record's bcrypt
+    # salt, so tokens stop working when the password changes.
+    # Expires in 15 minutes by default.
     macro generates_password_reset_token(expires_in = 15.minutes)
       generates_token_for :password_reset, expires_in: {{expires_in}} do |record|
         record.password_salt
       end
     end
 
-    # Recommended controller flow (no generated app code required; the
-    # `saci g authentication` generator can emit this shape):
-    #
-    # ```
-    # class PasswordsController < ApplicationController
-    #   allow_unauthenticated_access only: [:new, :create, :edit, :update]
-    #
-    #   def create
-    #     if user = User.find_by(email: params["email"]?)
-    #       token = user.generate_token_for(:password_reset)
-    #       PasswordsMailer.reset(user, token).deliver_later
-    #     end
-    #     # Always the same response: don't reveal whether the email exists.
-    #     redirect_to "/login", notice: "Check your email for reset instructions"
-    #   end
-    #
-    #   def update
-    #     user = User.find_by_token_for(:password_reset, params["token"]?)
-    #     if user && user.reset_password(params["password"], params["password_confirmation"])
-    #       redirect_to "/login", notice: "Password updated"
-    #     else
-    #       redirect_to "/passwords/new", alert: "Invalid or expired token"
-    #     end
-    #   end
-    # end
-    # ```
-    #
-    # The email link contains `/passwords/:token/edit`; the update action
-    # posts the token plus the new password. Never log the token/URL.
-
-    # Bcrypt salt half of `password_digest` (`$2a$11$<22 chars><digest>`).
-    # Changes whenever the password changes, which makes it a good default
-    # token block value. Returns nil when no digest is present.
+    # Bcrypt salt half of `password_digest`; changes with the password so it
+    # works as a token block value. Nil when no digest is present.
     def password_salt : String?
       digest = __saci_get_attr("password_digest").as?(String)
       return nil if digest.nil? || digest.empty?
@@ -278,14 +213,9 @@ module Saci
       salt[0, 22]
     end
 
-    # Digest stored in the optional `reset_password_token` column by
-    # `issue_password_reset_token!` (never the plaintext token). Declare
-    # the column yourself:
-    #
-    # ```
-    # column reset_password_token : String
-    # column reset_password_token_expires_at : Time
-    # ```
+    # Digest stored in optional `reset_password_token` column by
+    # `issue_password_reset_token!` (never plaintext); also declare
+    # `reset_password_token_expires_at`.
     def reset_password_token : String?
       value = __saci_get_attr("reset_password_token")
       value.is_a?(String) ? value : nil
@@ -296,12 +226,9 @@ module Saci
       value.is_a?(Time) ? value : nil
     end
 
-    # Stateful (Rails 7.0/Devise-style) reset token flow: stores an HMAC
-    # digest plus expiry, returns the plaintext token once (put it in the
-    # email link). Requires the two columns above.
-    #
-    # For new code prefer `generates_token_for :password_reset` — no
-    # columns, no cleanup job, automatic invalidation.
+    # Stateful reset token flow: stores an HMAC digest plus expiry and returns
+    # the plaintext token once. Prefer `generates_token_for :password_reset`
+    # for new code (no columns, automatic invalidation).
     def issue_password_reset_token!(expires_in : Time::Span = 15.minutes) : String
       token = Saci::Record.secure_token
       digest = Record::TokenFor.fingerprint(self.class.name, "stored_password_reset", token)
@@ -339,15 +266,8 @@ module Saci
     end
 
     # Sets a new password (with optional confirmation), clears the stateful
-    # reset token and saves. Returns false on validation failure (including
-    # a confirmation mismatch), true when persisted. Requires
+    # reset token and saves. Returns false on validation failure. Requires
     # `has_secure_password`.
-    #
-    # ```
-    # if user = User.find_by_token_for(:password_reset, params["token"]?)
-    #   user.reset_password(params["password"], params["password_confirmation"])
-    # end
-    # ```
     def reset_password(new_password : String, confirmation : String? = nil) : Bool
       unless __saci_set_attr("password", new_password)
         raise ArgumentError.new("#{self.class} must use has_secure_password to reset passwords")
