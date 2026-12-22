@@ -2,6 +2,7 @@ require "spec"
 require "file_utils"
 require "./spec_helper"
 require "../src/saci/cli/util"
+require "../src/saci/cli/progress"
 require "../src/saci/cli/new_command"
 require "../src/saci/cli/generate_command"
 require "../src/saci/cli/inspect_command"
@@ -17,7 +18,11 @@ private def requires_compile_program!(name : String, source : String, run : Bool
   source_path = File.join(dir, "#{name}.cr")
   File.write(source_path, source)
   output = IO::Memory.new
-  build_args = run ? ["build", source_path, "-o", File.join(dir, name)] : ["build", "--no-codegen", source_path]
+  build_args = if run
+                 ["build"] + Saci::CLI::Compile.default_link_flags + [source_path, "-o", File.join(dir, name)]
+               else
+                 ["build", "--no-codegen", source_path]
+               end
   status = Process.run("crystal", build_args, chdir: dir, output: output, error: output)
   raise "crystal #{build_args.join(" ")} failed:\n#{output}" unless status.success?
   if run
