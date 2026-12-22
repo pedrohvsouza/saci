@@ -258,7 +258,7 @@ Durations are seconds, or strings such as `"250ms"`, `"5s"` and `"2m"`.
 | `LOG_LEVEL` | Minimum severity (`debug`, `info`, `warn`, `error`). |
 | `SACI_LOG_FORMAT` | `json` writes JSON log lines; anything else writes text. |
 | `SACI_LOG_COLOR` | `1` or `0` forces colored output on or off. `NO_COLOR` turns it off. |
-| `SACI_LOG_QUERIES` | `0` stops logging SQL queries. |
+| `SACI_LOG_QUERIES` | `0` stops logging SQL queries. `saci db:*` commands default it to `0`; `1` (or `--verbose`) shows them. |
 | `SACI_LOG_QUERY_BINDS` | `1` or `0` shows or hides bound values in query logs (shown in development by default). |
 | `SACI_LOG_SQL_SINGLE_LINE` | `0` keeps line breaks in logged SQL. |
 | `SACI_DIAGNOSTICS`, `SACI_DIAGNOSTICS_TOKEN` | Enable the diagnostics endpoint and protect it with a token. See [Logging and metrics](../guides/logging-and-metrics.md). |

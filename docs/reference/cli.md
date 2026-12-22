@@ -278,6 +278,10 @@ databases keep their migrations in `db/<name>_migrate/`. See
 `db:migrate` and `db:rollback` run `db/migrate.cr`, a program that loads
 the models but never starts the server.
 
+Database tasks print a summary instead of every SQL statement. Pass
+`--verbose` to any `db:` command, or set `SACI_LOG_QUERIES=1`, to see the
+queries.
+
 ## Credentials
 
 Credentials are stored encrypted in `config/credentials.yml.enc` with

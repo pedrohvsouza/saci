@@ -58,6 +58,31 @@ describe "CLI help topics" do
   end
 end
 
+describe "database task SQL logging" do
+  it "silences query logs for db tasks unless --verbose or SACI_LOG_QUERIES is given" do
+    previous = ENV["SACI_LOG_QUERIES"]?
+    begin
+      ENV.delete("SACI_LOG_QUERIES")
+      Saci::CLI.quiet_sql_logs("db:migrate", ["--all"]).should eq(["--all"])
+      ENV["SACI_LOG_QUERIES"].should eq("0")
+
+      ENV.delete("SACI_LOG_QUERIES")
+      Saci::CLI.quiet_sql_logs("db:migrate", ["--verbose", "--", "--verbose"]).should eq(["--", "--verbose"])
+      ENV["SACI_LOG_QUERIES"].should eq("1")
+
+      ENV["SACI_LOG_QUERIES"] = "1"
+      Saci::CLI.quiet_sql_logs("db:rollback", [] of String)
+      ENV["SACI_LOG_QUERIES"].should eq("1")
+
+      ENV.delete("SACI_LOG_QUERIES")
+      Saci::CLI.quiet_sql_logs("serve", ["--verbose"]).should eq(["--verbose"])
+      ENV.has_key?("SACI_LOG_QUERIES").should be_false
+    ensure
+      previous ? (ENV["SACI_LOG_QUERIES"] = previous) : ENV.delete("SACI_LOG_QUERIES")
+    end
+  end
+end
+
 describe "Saci::CLI::Util" do
   it "validates app names" do
     Saci::CLI::Util.check_app_name!("blog").should eq("blog")

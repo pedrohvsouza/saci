@@ -70,11 +70,27 @@ module Saci
       end
     end
 
+    # Database tasks print a summary, not every query. `--verbose` (before
+    # any `--` compiler flags) or an explicit SACI_LOG_QUERIES brings the SQL
+    # log back.
+    def self.quiet_sql_logs(cmd : String?, args : Array(String)) : Array(String)
+      return args unless cmd && cmd.starts_with?("db:")
+      split = args.index("--") || args.size
+      own = args[0, split]
+      if own.includes?("--verbose")
+        ENV["SACI_LOG_QUERIES"] = "1"
+        return own.reject("--verbose") + args[split..]
+      end
+      ENV["SACI_LOG_QUERIES"] = "0" unless ENV.has_key?("SACI_LOG_QUERIES")
+      args
+    end
+
     def self.run(argv : Array(String), error : IO = STDERR) : Int32
       args = argv.dup
       cmd = args.shift?
       env = cmd == "test" || cmd == "t" || cmd == "db:test:prepare" ? "test" : ENV.fetch("APP_ENV", "development")
       Saci::Dotenv.load!(env: env)
+      args = quiet_sql_logs(cmd, args)
       if warning = Util.version_warning
         error.puts warning
       end
@@ -252,7 +268,7 @@ module Saci
       when "serve", "server", "s"
         "Usage: saci serve [--port N] [--host [H]] [--release] [--watch] [--watch-interval SECS] [--vite] [--vite-port N] [--no-vite] [--mt] [--workers N] [-- extra crystal args]\n\nRuns src/<app>.cr with crystal run (PORT/HOST env are set for the app). --host alone binds every interface (0.0.0.0) and prints the Network URLs other devices on the local network can open. With --watch, rebuilds and restarts on file changes. --vite starts the Vite dev server from frontend/ (npm run dev, installing dependencies if needed), detects its URL (falling back to --vite-port, default 5173), exports SACI_VITE_DEV_SERVER to the app and stops Vite when Saci exits; --watch uses Vite automatically when frontend/package.json has a dev script (--no-vite disables that). In development Saci's CSP automatically allows the dev server origin unless Saci::Vite.csp_auto = false. With --mt, compiles with multithreading (-Dexecution_context) and enables it at boot via SACI_MT."
       when "db:migrate"
-        "Usage: saci db:migrate [--all|--database=NAME]\n\nRuns pending migrations in db/migrate/ (keeps db/migrations.cr in sync first). With --database=NAME, migrates only that named DB from db/<name>_migrate/. With --all, migrates primary + all named DBs, each with its own migrations."
+        "Usage: saci db:migrate [--all|--database=NAME]\n\nRuns pending migrations in db/migrate/ (keeps db/migrations.cr in sync first). With --database=NAME, migrates only that named DB from db/<name>_migrate/. With --all, migrates primary + all named DBs, each with its own migrations. --verbose prints every SQL statement."
       when "db:rollback"
         "Usage: saci db:rollback [STEPS] [--all|--database=NAME]\n\nRolls back the last STEPS migrations (default 1). With --database=NAME, rolls back only that named DB. With --all, rolls back on all databases."
       when "db:schema:dump"
