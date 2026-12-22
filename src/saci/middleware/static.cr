@@ -114,8 +114,65 @@ module Saci
         getter mtime : Time
         getter size : Int64
         getter body : String
+        getter body_size : Int64
+        getter etag : String
+        getter last_modified : String
+        getter content_type : String
 
-        def initialize(@mtime : Time, @size : Int64, @body : String)
+        def initialize(@mtime : Time, @size : Int64, @body : String, @body_size : Int64,
+                       @etag : String, @last_modified : String, @content_type : String)
+        end
+      end
+
+      # Defers a small in-memory body until the response closes (preserving
+      # the normal buffered-response header timing) and then writes it
+      # unbuffered, avoiding `IO::Buffered`'s 32 KiB output buffer allocation.
+      private class DeferredBodyOutput < IO
+        @committed = false
+        @closed = false
+        @extra : IO::Memory? = nil
+
+        def initialize(@inner : HTTP::Server::Response::Output, @body : String, @offset : Int32, @length : Int32)
+        end
+
+        def read(slice : Bytes) : Int32
+          raise IO::Error.new("response body is write-only")
+        end
+
+        def write(slice : Bytes) : Nil
+          return if slice.empty?
+          if @committed
+            @inner.write(slice)
+          else
+            (@extra ||= IO::Memory.new).write(slice)
+          end
+        end
+
+        def flush : Nil
+          commit
+          @inner.flush
+        end
+
+        def closed? : Bool
+          @closed
+        end
+
+        def close : Nil
+          return if @closed
+          @closed = true
+          commit
+          @inner.close
+        end
+
+        private def commit : Nil
+          return if @committed
+          @committed = true
+          @inner.sync = true
+          @inner.write(@body.to_slice[@offset, @length]) if @length > 0
+          if extra = @extra
+            extra.rewind
+            IO.copy(extra, @inner)
+          end
         end
       end
 
@@ -241,11 +298,9 @@ module Saci
           end
         end)
 
-        file = directory_index(file)
-        return false unless file
-
-        info = File.info?(file)
-        return false unless info && info.file?
+        resolved = resolve_file(file)
+        return false unless resolved
+        file, info = resolved
         unless within_root?(root, file)
           log_refused(root, file) if Saci.development?
           return false
@@ -255,39 +310,66 @@ module Saci
         true
       end
 
+      private def resolve_file(path : Path) : {Path, File::Info}?
+        info = File.info?(path)
+        return nil unless info
+        if info.directory?
+          settings.index_files.each do |name|
+            candidate = path.join(name)
+            if candidate_info = File.info?(candidate)
+              return {candidate, candidate_info} if candidate_info.file?
+            end
+          end
+          return nil
+        end
+        return nil unless info.file?
+        {path, info}
+      end
+
       private def serve(context : HTTP::Server::Context, root : Path, file : Path, info : File::Info) : Nil
         response = context.response
         request = context.request
         last_modified = info.modification_time
         gz = gzip_variant(root, file, info)
         accepts_gzip = !request.headers.has_key?("Range") && Compression.accepts_gzip?(request)
-        memory_body = accepts_gzip && gz.nil? ? memory_gzip_variant(file, info) : nil
+        memory_entry = accepts_gzip && gz.nil? ? memory_gzip_variant(file, info) : nil
         # Range requests always use the identity representation.
         gzip_representation = (gz && accepts_gzip) ? gz : nil
-        if gz || memory_body
+        if gz || memory_entry
           add_vary(response, "Accept-Encoding")
         end
 
+        content_type : String? = nil
+        last_modified_header : String
         if gzip_representation
           gz_path, gz_info = gzip_representation
           body = gz_path
           body_size = gz_info.size
           etag = format_etag(gz_info, "-gzip")
+          last_modified_header = HTTP.format_time(last_modified)
           response.headers["Content-Encoding"] = "gzip"
-        elsif compressed = memory_body
+        elsif compressed = memory_entry
           body = nil
-          body_size = compressed.bytesize.to_i64
-          etag = format_etag(info, "-gzip")
+          body_size = compressed.body_size
+          etag = compressed.etag
+          last_modified_header = compressed.last_modified
+          content_type = compressed.content_type
           response.headers["Content-Encoding"] = "gzip"
         else
           body = file.to_s
           body_size = info.size
           etag = format_etag(info)
+          last_modified_header = HTTP.format_time(last_modified)
         end
 
         response.headers["ETag"] = etag
-        response.headers["Last-Modified"] = HTTP.format_time(last_modified)
-        digested = File.basename(file.to_s).matches?(settings.digest_pattern)
+        response.headers["Last-Modified"] = last_modified_header
+        file_string = file.to_s
+        digested = if settings.digest_pattern == DIGEST_FILENAME
+                     file_string.matches?(DIGEST_FILENAME)
+                   else
+                     File.basename(file_string).matches?(settings.digest_pattern)
+                   end
         cache_control = digested ? (settings.digest_cache_control || settings.cache_control) : settings.cache_control
         if cache_control
           response.headers["Cache-Control"] = cache_control
@@ -299,12 +381,12 @@ module Saci
           return
         end
 
-        response.headers["Content-Type"] = MimeTypes.from_filename(file)
+        response.headers["Content-Type"] = content_type || MimeTypes.from_filename(file)
         apply_custom_headers(response)
 
         begin
-          if compressed = memory_body
-            send_memory_body(request, response, compressed, body_size, etag, last_modified)
+          if compressed = memory_entry
+            send_memory_body(request, response, compressed.body, body_size, etag, last_modified)
           else
             send_body(request, response, body.not_nil!, body_size, etag, last_modified)
           end
@@ -342,21 +424,26 @@ module Saci
           return
         end
         return if request.method == "HEAD" || plan.length == 0
-        response.write(body.to_slice[plan.offset.to_i32, plan.length.to_i32])
+        if plan.length < IO::DEFAULT_BUFFER_SIZE && (output = response.output.as?(HTTP::Server::Response::Output))
+          response.output = DeferredBodyOutput.new(output, body, plan.offset.to_i32, plan.length.to_i32)
+        else
+          response.write(body.to_slice[plan.offset.to_i32, plan.length.to_i32])
+        end
       end
 
-      private def memory_gzip_variant(file : Path, info : File::Info) : String?
+      private def memory_gzip_variant(file : Path, info : File::Info) : MemoryGzip?
         compression = settings.memory_gzip
         return nil unless compression && compression.enabled
         key = file.to_s
         if cached = @memory_gzip_cache.get(:acquire)[key]?
           if cached.mtime == info.modification_time && cached.size == info.size
-            return cached.body
+            return cached
           end
           discard_stale_memory_gzip(key, info)
         end
         return nil if info.size < compression.min_size
-        content_type = MimeTypes.from_filename(file).downcase
+        raw_content_type = MimeTypes.from_filename(file)
+        content_type = raw_content_type.downcase
         return nil if content_type.starts_with?("text/event-stream")
         return nil unless compression.content_types.any? do |candidate|
                             candidate == "*" || content_type.starts_with?(candidate)
@@ -374,11 +461,14 @@ module Saci
         rescue File::Error
           return nil
         end
+        entry = MemoryGzip.new(info.modification_time, info.size, compressed,
+          compressed.bytesize.to_i64, format_etag(info, "-gzip"),
+          HTTP.format_time(info.modification_time), raw_content_type)
         @memory_gzip_mutex.synchronize do
           current = @memory_gzip_cache.get(:relaxed)
           if existing = current[key]?
             if existing.mtime == info.modification_time && existing.size == info.size
-              return existing.body
+              return existing
             end
           end
           updated = current
@@ -391,10 +481,10 @@ module Saci
           elsif updated.same?(current)
             updated = current.dup
           end
-          updated[key] = MemoryGzip.new(info.modification_time, info.size, compressed)
+          updated[key] = entry
           @memory_gzip_cache.set(updated, :release)
         end
-        compressed
+        entry
       end
 
       private def discard_stale_memory_gzip(key : String, info : File::Info) : Nil
@@ -445,10 +535,16 @@ module Saci
 
       private def format_etag(info : File::Info, suffix : String = "") : String
         time = info.modification_time
-        String.build(48) do |io|
+        String.build(40) do |io|
           io << '"'
           time.to_unix.to_s(io, 16)
-          io << time.nanosecond.to_s(16).rjust(8, '0')
+          nanosecond = time.nanosecond
+          shift = 28
+          while shift >= 0
+            nibble = (nanosecond >> shift) & 0x0f
+            io.write_byte(nibble < 10 ? (48 + nibble).to_u8 : (87 + nibble).to_u8)
+            shift -= 4
+          end
           io << '-'
           info.size.to_s(io, 16)
           io << suffix
@@ -500,21 +596,62 @@ module Saci
       end
 
       private def within_root?(root : Path, file : Path) : Bool
-        real_root = File.realpath(root.to_s)
-        real_file = File.realpath(file.to_s)
-        return true if within_path?(real_root, real_file)
-        settings.extra_roots.any? do |extra|
-          real_extra = File.realpath(Path.new(extra).expand.to_s)
-          within_path?(real_extra, real_file)
-        end
+        {% if flag?(:win32) %}
+          real_root = File.realpath(root.to_s)
+          real_file = File.realpath(file.to_s)
+          return true if within_path?(real_root, real_file)
+          settings.extra_roots.any? do |extra|
+            real_extra = File.realpath(Path.new(extra).expand.to_s)
+            within_path?(real_extra, real_file)
+          end
+        {% else %}
+          root_buffer = uninitialized UInt8[4096]
+          file_buffer = uninitialized UInt8[4096]
+          real_root = realpath_slice(root.to_s, root_buffer.to_slice)
+          real_file = realpath_slice(file.to_s, file_buffer.to_slice)
+          return false unless real_root && real_file
+          return true if within_path_bytes?(real_root, real_file)
+          unless settings.extra_roots.empty?
+            extra_buffer = uninitialized UInt8[4096]
+            extra_slice = extra_buffer.to_slice
+            settings.extra_roots.each do |extra|
+              expanded = Path.new(extra).expand.to_s
+              if real_extra = realpath_slice(expanded, extra_slice)
+                return true if within_path_bytes?(real_extra, real_file)
+              end
+            end
+          end
+          false
+        {% end %}
       rescue File::Error
         false
       end
 
+      private def realpath_slice(path : String, buffer : Bytes) : Bytes?
+        pointer = LibC.realpath(path.to_unsafe.as(LibC::Char*), buffer.to_unsafe.as(LibC::Char*))
+        return nil if pointer.null?
+        length = LibC.strlen(pointer)
+        Slice.new(pointer.as(UInt8*), length.to_i)
+      end
+
       private def within_path?(base : String, candidate : String) : Bool
         return true if candidate == base
-        prefix = base.ends_with?('/') ? base : "#{base}/"
-        candidate.starts_with?(prefix)
+        return false unless candidate.bytesize > base.bytesize
+        return false unless candidate.starts_with?(base)
+        base.ends_with?('/') || candidate.byte_at(base.bytesize) == '/'.ord.to_u8
+      end
+
+      private def within_path_bytes?(base : Bytes, candidate : Bytes) : Bool
+        base_size = base.size
+        candidate_size = candidate.size
+        return false unless candidate_size >= base_size
+        i = 0
+        while i < base_size
+          return false if base[i] != candidate[i]
+          i += 1
+        end
+        return true if candidate_size == base_size
+        base[base_size - 1] == 47_u8 || candidate[base_size] == 47_u8
       end
 
       private def log_refused(root : Path, file : Path) : Nil
