@@ -759,6 +759,74 @@ describe "Saci::CLI dispatch" do
   end
 end
 
+describe "saci doctor CLI" do
+  it "runs the rich report as text, JSON and help" do
+    with_tmp_app(name: "clidoctor") do |dir|
+      Dir.cd(dir) do
+        io = IO::Memory.new
+        err = IO::Memory.new
+        Saci::CLI::Doctor.run(["--json"], io, err).should eq(0)
+        parsed = JSON.parse(io.to_s)
+        parsed["ok"].as_bool.should be_true
+        parsed["env"].as_s.should eq("development")
+        names = parsed["checks"].as_a.map { |check| check["name"].as_s }
+        %w[SECRET_KEY_BASE database config/database.yml storage log tmp shard.yml shard.lock crystal linker].each do |name|
+          names.should contain(name)
+        end
+        parsed["checks"].as_a.each do |check|
+          check["label"].as_s.should be_a(String)
+          check["detail"].as_s.should_not be_empty
+        end
+
+        text = IO::Memory.new
+        Saci::CLI::Doctor.run([] of String, text, err).should eq(0)
+        text.to_s.should contain("Saci doctor")
+        text.to_s.should contain("crystal")
+        text.to_s.should contain("linker")
+
+        help = IO::Memory.new
+        Saci::CLI::Doctor.run(["--help"], help, err).should eq(0)
+        help.to_s.should contain("Usage: saci doctor [--strict] [--json]")
+        Saci::CLI.help_text("doctor").should contain("--strict")
+        Saci::CLI.help_text(nil).should contain("doctor")
+
+        errors = IO::Memory.new
+        Saci::CLI.run(["doctor", "--bogus"], errors).should eq(1)
+        errors.to_s.should contain("Unknown option '--bogus'")
+      end
+    end
+  end
+
+  it "fails --strict on advisory warnings and reports missing feature requires" do
+    with_tmp_app(name: "strictdoctor") do |dir|
+      Dir.cd(dir) do
+        # A fresh `saci new` app has no shard.lock (advisory warning), so
+        # normal mode succeeds and --strict fails.
+        Saci::CLI::Doctor.run([] of String, IO::Memory.new, IO::Memory.new).should eq(0)
+        Saci::CLI::Doctor.run(["--strict"], IO::Memory.new, IO::Memory.new).should eq(1)
+
+        File.write(File.join(dir, "src", "models", "media.cr"), <<-CR)
+        class Media
+          def self.kind
+            Saci::Storage.valid_key?("k")
+          end
+        end
+        CR
+        io = IO::Memory.new
+        Saci::CLI::Doctor.run(["--json"], io, IO::Memory.new).should eq(0)
+        parsed = JSON.parse(io.to_s)
+        warning = parsed["checks"].as_a.find { |check| check["name"].as_s == "feature storage" }.not_nil!
+        warning["ok"].as_bool.should be_false
+        warning["required"].as_bool.should be_false
+        warning["label"].as_s.should eq("WARN")
+        warning["detail"].as_s.should contain("src/models/media.cr:3")
+        warning["detail"].as_s.should contain(%(require "saci/storage"))
+        parsed["summary"]["warnings"].as_i.should be >= 1
+      end
+    end
+  end
+end
+
 describe "saci new db/seed.cr" do
   it "scaffolds a conventional starter seed" do
     with_tmp_app do |dir|

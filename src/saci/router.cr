@@ -1593,61 +1593,74 @@ module Saci
     end
 
     def call(context : HTTP::Server::Context) : Nil
-      Saci::Routes.current_router = self
-      request = context.request
-      path = request.path || "/"
-      started = Time.instant
-      request_id = request.headers["X-Request-Id"]? || Saci.request_id
-      context.response.headers["X-Request-Id"] = request_id
-      log = Saci.log_requests
-      logged_params = EMPTY_LOGGED_PARAMS
-      logged_path_params = EMPTY_LOGGED_PARAMS
-      if Throttle.blocked?(context)
-        context.response.status_code = 403
-        context.response.content_type = "application/json"
-        context.response.print({error: "Forbidden"}.to_json)
-      elsif retry_after = throttle(context)
-        context.response.status_code = 429
-        context.response.content_type = "application/json"
-        context.response.headers["Retry-After"] = retry_after.to_s
-        context.response.print({error: "Too many requests"}.to_json)
-      elsif Saci.force_ssl && !https_request?(request) && !local_request?(request) && !ssl_redirect_excluded?(context, request)
-        host = request.headers["Host"]? || "localhost"
-        query = request.query.try { |q| "?#{q}" } || ""
-        context.response.status_code = 301
-        context.response.headers["Location"] = "https://#{host}#{path}#{query}"
-      elsif path_match = (find(request.method, path) || (request.method == "POST" ? find_path(path) : nil))
-        _, path_params = path_match
-        params = Params.build(request, path_params)
-        if log && !params.empty?
-          logged_params = params.to_h
-          logged_path_params = path_params
-        end
-        method = override_method(request, params) || request.method
-        # Reuse the first lookup unless `_method` changed the verb.
-        found = same_method?(path_match[0].http_method, method) ? path_match : find(method, path)
-        if found
-          route, _ = found
+      fiber = Fiber.current
+      previous_sql_count = fiber.__saci_request_sql_count
+      previous_sql_ms = fiber.__saci_request_sql_ms
+      previous_sql_tracking = fiber.__saci_tracking_request_sql?
+      fiber.__saci_request_sql_count = 0
+      fiber.__saci_request_sql_ms = 0.0
+      fiber.__saci_tracking_request_sql = true
+      begin
+        Saci::Routes.current_router = self
+        request = context.request
+        path = request.path || "/"
+        started = Time.instant
+        request_id = request.headers["X-Request-Id"]? || Saci.request_id
+        context.response.headers["X-Request-Id"] = request_id
+        log = Saci.log_requests
+        logged_params = EMPTY_LOGGED_PARAMS
+        logged_path_params = EMPTY_LOGGED_PARAMS
+        if Throttle.blocked?(context)
+          context.response.status_code = 403
+          context.response.content_type = "application/json"
+          context.response.print({error: "Forbidden"}.to_json)
+        elsif retry_after = throttle(context)
+          context.response.status_code = 429
+          context.response.content_type = "application/json"
+          context.response.headers["Retry-After"] = retry_after.to_s
+          context.response.print({error: "Too many requests"}.to_json)
+        elsif Saci.force_ssl && !https_request?(request) && !local_request?(request) && !ssl_redirect_excluded?(context, request)
+          host = request.headers["Host"]? || "localhost"
+          query = request.query.try { |q| "?#{q}" } || ""
+          context.response.status_code = 301
+          context.response.headers["Location"] = "https://#{host}#{path}#{query}"
+        elsif path_match = (find(request.method, path) || (request.method == "POST" ? find_path(path) : nil))
+          _, path_params = path_match
+          params = Params.build(request, path_params)
+          if log && !params.empty?
+            logged_params = params.to_h
+            logged_path_params = path_params
+          end
+          method = override_method(request, params) || request.method
+          # Reuse the first lookup unless `_method` changed the verb.
+          found = same_method?(path_match[0].http_method, method) ? path_match : find(method, path)
+          if found
+            route, _ = found
+            begin
+              route.handler.call(context, params)
+            rescue ex : Exception
+              handle_handler_error(context, request, path, ex)
+            end
+          else
+            render_not_found(context, method, path)
+          end
+        elsif fb = @fallback
+          params = Params.build(request, EMPTY_LOGGED_PARAMS)
+          logged_params = params.to_h if log && !params.empty?
           begin
-            route.handler.call(context, params)
+            fb.call(context, params)
           rescue ex : Exception
             handle_handler_error(context, request, path, ex)
           end
         else
-          render_not_found(context, method, path)
+          render_not_found(context, request.method, path)
         end
-      elsif fb = @fallback
-        params = Params.build(request, EMPTY_LOGGED_PARAMS)
-        logged_params = params.to_h if log && !params.empty?
-        begin
-          fb.call(context, params)
-        rescue ex : Exception
-          handle_handler_error(context, request, path, ex)
-        end
-      else
-        render_not_found(context, request.method, path)
+        log_request(context, request, path, started, logged_params, logged_path_params, request_id)
+      ensure
+        fiber.__saci_tracking_request_sql = previous_sql_tracking
+        fiber.__saci_request_sql_count = previous_sql_count
+        fiber.__saci_request_sql_ms = previous_sql_ms
       end
-      log_request(context, request, path, started, logged_params, logged_path_params, request_id)
     end
 
     # Unmatched route (no `fallback`). Browsers (`Accept: text/html`) get
@@ -1731,18 +1744,15 @@ module Saci
     private def render_server_error(context : HTTP::Server::Context, request : HTTP::Request, path : String, ex : Exception) : Nil
       return if context.response.@wrote_headers
       context.response.status_code = 500
-      if Saci.show_detailed_exceptions?
-        context.response.content_type = "text/html; charset=utf-8"
-        backtrace = (ex.backtrace? || [] of String).first(15).map { |line| HTML.escape(line) }.join("<br>")
-        context.response.print(<<-HTML)
-          <html><head><title>#{HTML.escape(ex.class.to_s)} (Saci dev page)</title></head>
-          <body style="font-family: monospace; padding: 2em">
-          <h1>#{HTML.escape(ex.class.to_s)}</h1>
-          <p><strong>#{HTML.escape(request.method)} #{HTML.escape(path)}</strong></p>
-          <p>#{HTML.escape(ex.message || "")}</p>
-          <pre>#{backtrace}</pre>
-          </body></html>
-          HTML
+      if Saci.show_detailed_exceptions? && Middleware.local_request?(request) && Middleware.wants_html?(request)
+        response = context.response
+        response.content_type = "text/html; charset=utf-8"
+        response.headers.delete("Content-Encoding")
+        response.headers.delete("Content-Length")
+        response.headers.delete("ETag")
+        response.headers.delete("Last-Modified")
+        response.headers.delete("Content-Security-Policy")
+        response.print(Exceptions.dev_page(context, ex, 500))
       else
         context.response.content_type = "application/json"
         context.response.print({error: "Internal Server Error"}.to_json)
@@ -1766,7 +1776,10 @@ module Saci
     private def log_request(context : HTTP::Server::Context, request : HTTP::Request, path : String, started : Time::Instant, params : Hash(String, String), path_params : Hash(String, String), request_id : String) : Nil
       return unless Saci.log_requests
       elapsed = (Time.instant - started).total_milliseconds
-      Saci.logger.info { Saci.request_log_line(request.method, path, context.response.status_code, elapsed, params, request_id, path_params) }
+      fiber = Fiber.current
+      sql_count = fiber.__saci_request_sql_count
+      sql_ms = fiber.__saci_request_sql_ms
+      Saci.logger.info { Saci.request_log_line(request.method, path, context.response.status_code, elapsed, params, request_id, path_params, sql_count, sql_ms) }
     end
 
     # Human/CLI-oriented table. Helper names are appended when registered so

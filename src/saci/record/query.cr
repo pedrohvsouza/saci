@@ -1,3 +1,17 @@
+class Fiber
+  @__saci_record_lookup_args : Array(Saci::Record::Value)? = nil
+
+  @[AlwaysInline]
+  def __saci_record_lookup_args : Array(Saci::Record::Value)?
+    @__saci_record_lookup_args
+  end
+
+  @[AlwaysInline]
+  def __saci_record_lookup_args=(value : Array(Saci::Record::Value)?) : Array(Saci::Record::Value)?
+    @__saci_record_lookup_args = value
+  end
+end
+
 module Saci
   module Record
     # Raised by `sole` / `find_sole_by` when a scope contains more than one
@@ -28,13 +42,148 @@ module Saci
       property habtm_afk : String? = nil
     end
 
+    # Rarely-used query options kept off the hot `Query` object so plain
+    # relations allocate a smaller instance. Allocated only when one of these
+    # options is set.
+    class QueryExtras
+      EMPTY_STRINGS = [] of String
+      EMPTY_VALUES  = [] of Value
+      EMPTY_NESTED  = {} of String => Array(String)
+
+      property from_clause : String?
+      property lock_clause : String?
+      property annotations : Array(String)
+      property references : Array(String)
+      property eager_loads : Array(String)
+      property strict_loading_flag : Symbol?
+      property having : Array(String)
+      property having_params : Array(Value)
+      property group_cols : Array(String)
+      property nested_includes : Hash(String, Array(String))
+      property joins : Array(String)
+      property select_cols : Array(String)?
+
+      def initialize(@from_clause : String? = nil, @lock_clause : String? = nil,
+                     @annotations : Array(String) = EMPTY_STRINGS,
+                     @references : Array(String) = EMPTY_STRINGS,
+                     @eager_loads : Array(String) = EMPTY_STRINGS,
+                     @strict_loading_flag : Symbol? = nil,
+                     @having : Array(String) = EMPTY_STRINGS,
+                     @having_params : Array(Value) = EMPTY_VALUES,
+                     @group_cols : Array(String) = EMPTY_STRINGS,
+                     @nested_includes : Hash(String, Array(String)) = EMPTY_NESTED,
+                     @joins : Array(String) = EMPTY_STRINGS,
+                     @select_cols : Array(String)? = nil)
+      end
+    end
+
     # Bounded, thread-safe per-model cache of rendered SQL text keyed by
     # query shape. Once `MAX_ENTRIES` distinct shapes are stored, new shapes
     # are rendered without being cached.
     class SqlCache
       MAX_ENTRIES = 256
 
+      # Structural query-shape key: compares the shape fields directly so
+      # cache lookups do not allocate a key string on every query.
+      struct ShapeKey
+        getter kind : Char
+        getter adapter : Char
+        getter flags : UInt8
+        getter limit : Int32?
+        getter offset : Int32?
+        getter limit_override : Int32?
+        getter conditions : Array(String)
+        getter order : Array(String)
+        getter joins : Array(String)
+        getter group_cols : Array(String)
+        getter having : Array(String)
+        getter annotations : Array(String)
+        getter select_cols : Array(String)?
+        getter columns : Array(String)?
+        getter extra_columns : Array(String)?
+        getter from_clause : String?
+        getter lock_clause : String?
+        getter column : String?
+
+        def initialize(@kind : Char, @adapter : Char, @flags : UInt8,
+                       @limit : Int32?, @offset : Int32?, @limit_override : Int32?,
+                       @conditions : Array(String), @order : Array(String),
+                       @joins : Array(String), @group_cols : Array(String),
+                       @having : Array(String), @annotations : Array(String),
+                       @select_cols : Array(String)?, @columns : Array(String)?,
+                       @extra_columns : Array(String)?, @from_clause : String?,
+                       @lock_clause : String?, @column : String? = nil)
+        end
+
+        def ==(other : ShapeKey) : Bool
+          @kind == other.kind && @adapter == other.adapter && @flags == other.flags &&
+            @limit == other.limit && @offset == other.offset &&
+            @limit_override == other.limit_override &&
+            @conditions == other.conditions && @order == other.order &&
+            @joins == other.joins && @group_cols == other.group_cols &&
+            @having == other.having && @annotations == other.annotations &&
+            @select_cols == other.select_cols && @columns == other.columns &&
+            @extra_columns == other.extra_columns && @from_clause == other.from_clause &&
+            @lock_clause == other.lock_clause && @column == other.column
+        end
+
+        def ==(other) : Bool
+          other.is_a?(ShapeKey) && self == other
+        end
+
+        def hash(hasher)
+          hasher = @kind.hash(hasher)
+          hasher = @adapter.hash(hasher)
+          hasher = @flags.hash(hasher)
+          hasher = @limit.hash(hasher)
+          hasher = @offset.hash(hasher)
+          hasher = @limit_override.hash(hasher)
+          hasher = @conditions.hash(hasher)
+          hasher = @order.hash(hasher)
+          hasher = @joins.hash(hasher)
+          hasher = @group_cols.hash(hasher)
+          hasher = @having.hash(hasher)
+          hasher = @annotations.hash(hasher)
+          hasher = @select_cols.hash(hasher)
+          hasher = @columns.hash(hasher)
+          hasher = @extra_columns.hash(hasher)
+          hasher = @from_clause.hash(hasher)
+          hasher = @lock_clause.hash(hasher)
+          @column.hash(hasher)
+        end
+      end
+
+      # Structural write-SQL key: kind + adapter + a 128-column bitmask of
+      # written columns (per-model cache, so table/pk/lock are implicit).
+      struct WriteKey
+        getter kind : Char
+        getter adapter : Char
+        getter mask_lo : UInt64
+        getter mask_hi : UInt64
+
+        def initialize(@kind : Char, @adapter : Char, @mask_lo : UInt64, @mask_hi : UInt64)
+        end
+
+        def ==(other : WriteKey) : Bool
+          @kind == other.kind && @adapter == other.adapter &&
+            @mask_lo == other.mask_lo && @mask_hi == other.mask_hi
+        end
+
+        def ==(other) : Bool
+          other.is_a?(WriteKey) && self == other
+        end
+
+        def hash(hasher)
+          hasher = @kind.hash(hasher)
+          hasher = @adapter.hash(hasher)
+          hasher = @mask_lo.hash(hasher)
+          @mask_hi.hash(hasher)
+        end
+      end
+
       @entries = Atomic(Hash(String, String)).new({} of String => String)
+      @shapes = Atomic(Hash(ShapeKey, String)).new({} of ShapeKey => String)
+      @writes = Atomic(Hash(WriteKey, String)).new({} of WriteKey => String)
       @mutex = Mutex.new
 
       def fetch(key : String) : String?
@@ -44,21 +193,55 @@ module Saci
       def store(key : String, value : String) : Nil
         @mutex.synchronize do
           current = @entries.get(:relaxed)
-          return if current.has_key?(key) || current.size >= MAX_ENTRIES
+          return if current.has_key?(key) || total_size >= MAX_ENTRIES
           updated = current.dup
           updated[key] = value
           @entries.set(updated, :release)
         end
       end
 
+      def fetch_shape(key : ShapeKey) : String?
+        @shapes.get(:acquire)[key]?
+      end
+
+      def store_shape(key : ShapeKey, value : String) : Nil
+        @mutex.synchronize do
+          current = @shapes.get(:relaxed)
+          return if current.has_key?(key) || total_size >= MAX_ENTRIES
+          updated = current.dup
+          updated[key] = value
+          @shapes.set(updated, :release)
+        end
+      end
+
+      def fetch_write(key : WriteKey) : String?
+        @writes.get(:acquire)[key]?
+      end
+
+      def store_write(key : WriteKey, value : String) : Nil
+        @mutex.synchronize do
+          current = @writes.get(:relaxed)
+          return if current.has_key?(key) || total_size >= MAX_ENTRIES
+          updated = current.dup
+          updated[key] = value
+          @writes.set(updated, :release)
+        end
+      end
+
+      private def total_size : Int32
+        @entries.get(:relaxed).size + @shapes.get(:relaxed).size + @writes.get(:relaxed).size
+      end
+
       def clear : Nil
         @mutex.synchronize do
           @entries.set({} of String => String, :release)
+          @shapes.set({} of ShapeKey => String, :release)
+          @writes.set({} of WriteKey => String, :release)
         end
       end
 
       def size : Int32
-        @entries.get(:acquire).size
+        @entries.get(:acquire).size + @shapes.get(:acquire).size + @writes.get(:acquire).size
       end
     end
 
@@ -87,7 +270,84 @@ module Saci
       # New scope flags (`none`, `having`, `from`, `lock`, ...) are optional
       # trailing parameters so existing positional `Query(T).new` calls keep
       # working. Every chain method goes through `spawn`.
-      def initialize(@klass : T.class, @conditions : Array(String) = EMPTY_STRINGS, @params : Array(Value) = EMPTY_VALUES, @order : Array(String) = EMPTY_STRINGS, @limit : Int32? = nil, @offset : Int32? = nil, @select_cols : Array(String)? = nil, @distinct_flag : Bool = false, @joins : Array(String) = EMPTY_STRINGS, @group_cols : Array(String) = EMPTY_STRINGS, @includes : Array(String) = EMPTY_STRINGS, @nested_includes : Hash(String, Array(String)) = EMPTY_NESTED, @records : Array(T)? = nil, @none_flag : Bool = false, @having : Array(String) = EMPTY_STRINGS, @from_clause : String? = nil, @annotations : Array(String) = EMPTY_STRINGS, @readonly_flag : Bool = false, @lock_clause : String? = nil, @references : Array(String) = EMPTY_STRINGS, @having_params : Array(Value) = EMPTY_VALUES)
+      def initialize(@klass : T.class, @conditions : Array(String) = EMPTY_STRINGS, @params : Array(Value) = EMPTY_VALUES, @order : Array(String) = EMPTY_STRINGS, @limit : Int32? = nil, @offset : Int32? = nil, select_cols : Array(String)? = nil, @distinct_flag : Bool = false, joins : Array(String) = EMPTY_STRINGS, group_cols : Array(String) = EMPTY_STRINGS, @includes : Array(String) = EMPTY_STRINGS, nested_includes : Hash(String, Array(String)) = EMPTY_NESTED, @records : Array(T)? = nil, @none_flag : Bool = false, having : Array(String) = EMPTY_STRINGS, from_clause : String? = nil, annotations : Array(String) = EMPTY_STRINGS, @readonly_flag : Bool = false, lock_clause : String? = nil, references : Array(String) = EMPTY_STRINGS, having_params : Array(Value) = EMPTY_VALUES)
+        if from_clause.nil? && lock_clause.nil? && annotations.empty? && references.empty? && having.empty? && having_params.empty? && group_cols.empty? && joins.empty? && nested_includes.empty? && select_cols.nil?
+          @__saci_extras = nil
+        else
+          @__saci_extras = QueryExtras.new(from_clause, lock_clause, annotations, references, EMPTY_STRINGS, nil, having, having_params, group_cols, nested_includes, joins, select_cols)
+        end
+      end
+
+      @__saci_extras : QueryExtras? = nil
+
+      @[AlwaysInline]
+      protected def extras_from_clause : String?
+        e = @__saci_extras
+        e ? e.from_clause : nil
+      end
+
+      @[AlwaysInline]
+      protected def extras_lock_clause : String?
+        e = @__saci_extras
+        e ? e.lock_clause : nil
+      end
+
+      @[AlwaysInline]
+      protected def extras_annotations : Array(String)
+        e = @__saci_extras
+        e ? e.annotations : EMPTY_STRINGS
+      end
+
+      @[AlwaysInline]
+      protected def extras_references : Array(String)
+        e = @__saci_extras
+        e ? e.references : EMPTY_STRINGS
+      end
+
+      @[AlwaysInline]
+      protected def extras_having : Array(String)
+        e = @__saci_extras
+        e ? e.having : EMPTY_STRINGS
+      end
+
+      @[AlwaysInline]
+      protected def extras_having_params : Array(Value)
+        e = @__saci_extras
+        e ? e.having_params : EMPTY_VALUES
+      end
+
+      @[AlwaysInline]
+      protected def extras_group_cols : Array(String)
+        e = @__saci_extras
+        e ? e.group_cols : EMPTY_STRINGS
+      end
+
+      @[AlwaysInline]
+      protected def extras_nested_includes : Hash(String, Array(String))
+        e = @__saci_extras
+        e ? e.nested_includes : EMPTY_NESTED
+      end
+
+      @[AlwaysInline]
+      protected def extras_joins : Array(String)
+        e = @__saci_extras
+        e ? e.joins : EMPTY_STRINGS
+      end
+
+      @[AlwaysInline]
+      protected def extras_select_cols : Array(String)?
+        e = @__saci_extras
+        e ? e.select_cols : nil
+      end
+
+      @[AlwaysInline]
+      private def ensure_extras : QueryExtras
+        @__saci_extras ||= QueryExtras.new(nil, nil, EMPTY_STRINGS, EMPTY_STRINGS, EMPTY_STRINGS, nil)
+      end
+
+      # :nodoc:
+      def __saci_find_sql(ad : Adapter) : String
+        build_select_sql(ad, limit_override: 1)
       end
 
       # Evaluates a `scope` body with this query as the default receiver
@@ -184,11 +444,14 @@ module Saci
 
       # Unchanged scopes are shared with the spawned query and must never be
       # mutated in place; chain methods always build new arrays/hashes.
-      private def spawn(conditions : Array(String) = @conditions, params : Array(Value) = @params, order : Array(String) = @order, limit : Int32? = @limit, offset : Int32? = @offset, select_cols : Array(String)? = @select_cols, distinct_flag : Bool = @distinct_flag, joins : Array(String) = @joins, group_cols : Array(String) = @group_cols, includes : Array(String) = @includes, nested_includes : Hash(String, Array(String)) = @nested_includes, records : Array(T)? = nil, none_flag : Bool = @none_flag, having : Array(String) = @having, from_clause : String? = @from_clause, annotations : Array(String) = @annotations, readonly_flag : Bool = @readonly_flag, lock_clause : String? = @lock_clause, references : Array(String) = @references, having_params : Array(Value) = @having_params) : Query(T)
+      private def spawn(conditions : Array(String) = @conditions, params : Array(Value) = @params, order : Array(String) = @order, limit : Int32? = @limit, offset : Int32? = @offset, select_cols : Array(String)? = extras_select_cols, distinct_flag : Bool = @distinct_flag, joins : Array(String) = extras_joins, group_cols : Array(String) = extras_group_cols, includes : Array(String) = @includes, nested_includes : Hash(String, Array(String)) = extras_nested_includes, records : Array(T)? = nil, none_flag : Bool = @none_flag, having : Array(String) = extras_having, from_clause : String? = extras_from_clause, annotations : Array(String) = extras_annotations, readonly_flag : Bool = @readonly_flag, lock_clause : String? = extras_lock_clause, references : Array(String) = extras_references, having_params : Array(Value) = extras_having_params) : Query(T)
         query = Query(T).new(@klass, conditions, params, order, limit, offset, select_cols, distinct_flag, joins, group_cols, includes, nested_includes, records, none_flag, having, from_clause, annotations, readonly_flag, lock_clause, references, having_params)
         query.__saci_without_sti_dispatch unless @__saci_sti_dispatch
-        query.__saci_strict_loading_flag = @__saci_strict_loading_flag
-        query.__saci_eager_loads = @__saci_eager_loads
+        if flag = __saci_strict_loading_flag
+          query.__saci_strict_loading_flag = flag
+        end
+        eager = __saci_eager_loads
+        query.__saci_eager_loads = eager unless eager.empty?
         query.__saci_cache_unsafe = @__saci_cache_unsafe
         query
       end
@@ -199,12 +462,88 @@ module Saci
       # `IN (?, ...)` (see `array_condition`). An `Array(String)` compared
       # against an `Array(String)` (string-array) column stays an equality.
       def where(**conds : Object) : Query(T)
+        new_conds, new_params, unsafe = __saci_build_where(@conditions, @params, @__saci_cache_unsafe, conds)
+        result = spawn(new_conds, new_params)
+        result.__saci_cache_unsafe = unsafe
+        result
+      end
+
+      # :nodoc:
+      # Applies an initial hash condition to a freshly created bare Query,
+      # avoiding the intermediate base Query allocation class finders would
+      # otherwise spawn before chaining.
+      def __saci_init_where(conds : NamedTuple) : self
+        new_conds, new_params, unsafe = __saci_build_where(@conditions, @params, @__saci_cache_unsafe, conds)
+        @conditions = new_conds
+        @params = new_params
+        @__saci_cache_unsafe = unsafe
+        self
+      end
+
+      # :nodoc:
+      def __saci_init_where_sql(sql : String) : self
+        @conditions = append_string(@conditions, "(#{sql})")
+        @__saci_cache_unsafe = true
+        self
+      end
+
+      # :nodoc:
+      def __saci_init_where_sql(sql : String, *args : Object) : self
         ad = adapter
-        new_conds = Array(String).new(@conditions.size + conds.size)
-        new_conds.concat(@conditions)
-        new_params = Array(Value).new(@params.size + conds.size)
-        new_params.concat(@params)
-        unsafe = @__saci_cache_unsafe
+        @conditions = append_string(@conditions, "(#{sql})")
+        unless args.empty?
+          new_params = Array(Value).new(@params.size + args.size)
+          new_params.concat(@params)
+          args.each { |a| new_params << Record.to_db(a, ad) }
+          @params = new_params
+        end
+        @__saci_cache_unsafe = true
+        self
+      end
+
+      # :nodoc:
+      def __saci_init_where_sql(sql : String, args : Array(Value)) : self
+        ad = adapter
+        @conditions = append_string(@conditions, "(#{sql})")
+        unless args.empty?
+          new_params = Array(Value).new(@params.size + args.size)
+          new_params.concat(@params)
+          args.each { |a| new_params << Record.to_db(a, ad) }
+          @params = new_params
+        end
+        @__saci_cache_unsafe = true
+        self
+      end
+
+      # :nodoc:
+      # Like `__saci_init_where_sql`, but takes an already-parenthesized
+      # condition and adopts the caller-owned `args` array when no prior
+      # binds exist (used by batch preloaders).
+      def __saci_init_where_sql_owned(sql : String, args : Array(Value)) : self
+        ad = adapter
+        @conditions = append_string(@conditions, sql)
+        unless args.empty?
+          if @params.empty?
+            args.each_with_index { |a, i| args[i] = Record.to_db(a, ad) }
+            @params = args
+          else
+            new_params = Array(Value).new(@params.size + args.size)
+            new_params.concat(@params)
+            args.each { |a| new_params << Record.to_db(a, ad) }
+            @params = new_params
+          end
+        end
+        @__saci_cache_unsafe = true
+        self
+      end
+
+      private def __saci_build_where(base_conditions : Array(String), base_params : Array(Value), base_unsafe : Bool, conds : NamedTuple) : {Array(String), Array(Value), Bool}
+        ad = adapter
+        new_conds = Array(String).new(base_conditions.size + conds.size)
+        new_conds.concat(base_conditions)
+        new_params = Array(Value).new(base_params.size + conds.size)
+        new_params.concat(base_params)
+        unsafe = base_unsafe
         conds.each do |key, value|
           name = key.to_s
           if blind_column = @klass.__saci_blind_index_column(name)
@@ -245,9 +584,7 @@ module Saci
             new_params << Record.to_db(@klass.__saci_query_value(name, value, adapter: ad), ad)
           end
         end
-        result = spawn(new_conds, new_params)
-        result.__saci_cache_unsafe = unsafe
-        result
+        {new_conds, new_params, unsafe}
       end
 
       # `where("views > ?", 10)`
@@ -279,8 +616,14 @@ module Saci
       # :nodoc:
       def __saci_where_eq(column : String, value : Value) : Query(T)
         ad = adapter
+        q = ad == :mysql ? '`' : '"'
+        condition = if !column.includes?('.') && !column.includes?(q)
+                      ad == :mysql ? "(`#{column}` = ?)" : "(\"#{column}\" = ?)"
+                    else
+                      "(#{condition_sql(column, " = ?", ad)})"
+                    end
         spawn(
-          conditions: append_string(@conditions, "(#{condition_sql(column, " = ?", ad)})"),
+          conditions: append_string(@conditions, condition),
           params: append_param(@params, value),
         )
       end
@@ -428,8 +771,8 @@ module Saci
       # actually sets them. Includes are unioned. `none` is sticky.
       def merge(other : Query(T)) : Query(T)
         merged_includes = (@includes + other.@includes).uniq
-        merged_nested = @nested_includes.dup
-        other.@nested_includes.each do |k, v|
+        merged_nested = extras_nested_includes.dup
+        other.extras_nested_includes.each do |k, v|
           merged_nested[k] = ((merged_nested[k]? || [] of String) + v).uniq
         end
         result = spawn(
@@ -438,19 +781,19 @@ module Saci
           order: other.@order.empty? ? @order : other.@order,
           limit: other.@limit.nil? ? @limit : other.@limit,
           offset: other.@offset.nil? ? @offset : other.@offset,
-          select_cols: other.@select_cols.nil? ? @select_cols : other.@select_cols,
+          select_cols: other.extras_select_cols.nil? ? extras_select_cols : other.extras_select_cols,
           distinct_flag: @distinct_flag || other.@distinct_flag,
-          joins: @joins + other.@joins,
-          group_cols: other.@group_cols.empty? ? @group_cols : other.@group_cols,
+          joins: extras_joins + other.extras_joins,
+          group_cols: other.extras_group_cols.empty? ? extras_group_cols : other.extras_group_cols,
           includes: merged_includes,
           nested_includes: merged_nested,
           none_flag: @none_flag || other.@none_flag,
-          having: @having + other.@having,
-          from_clause: other.@from_clause.nil? ? @from_clause : other.@from_clause,
-          annotations: @annotations + other.@annotations,
-          lock_clause: other.@lock_clause.nil? ? @lock_clause : other.@lock_clause,
-          references: (@references + other.@references).uniq,
-          having_params: @having_params + other.@having_params,
+          having: extras_having + other.extras_having,
+          from_clause: other.extras_from_clause.nil? ? extras_from_clause : other.extras_from_clause,
+          annotations: extras_annotations + other.extras_annotations,
+          lock_clause: other.extras_lock_clause.nil? ? extras_lock_clause : other.extras_lock_clause,
+          references: (extras_references + other.extras_references).uniq,
+          having_params: extras_having_params + other.extras_having_params,
         )
         result.__saci_cache_unsafe = @__saci_cache_unsafe || other.__saci_cache_unsafe?
         result
@@ -475,17 +818,17 @@ module Saci
         order = @order
         lim = @limit
         off = @offset
-        select_cols = @select_cols
-        group_cols = @group_cols
-        joins = @joins
+        select_cols = extras_select_cols
+        group_cols = extras_group_cols
+        joins = extras_joins
         includes = @includes
-        nested = @nested_includes
+        nested = extras_nested_includes
         distinct_flag = @distinct_flag
-        having = @having
-        having_params = @having_params
-        from_clause = @from_clause
-        lock_clause = @lock_clause
-        annotations = @annotations
+        having = extras_having
+        having_params = extras_having_params
+        from_clause = extras_from_clause
+        lock_clause = extras_lock_clause
+        annotations = extras_annotations
         parts.each do |part|
           case part
           when :where    then conditions = EMPTY_STRINGS; params = EMPTY_VALUES
@@ -564,7 +907,7 @@ module Saci
       # `joins("INNER JOIN stories ON stories.id = comments.story_id")` —
       # raw SQL appended after FROM (accumulates across calls).
       def joins(sql : String) : Query(T)
-        spawn(joins: @joins + [sql]).__saci_mark_cache_unsafe
+        spawn(joins: extras_joins + [sql]).__saci_mark_cache_unsafe
       end
 
       # `joins(:story)` — symbol form resolving the association's foreign
@@ -579,7 +922,7 @@ module Saci
           end
           frag
         end
-        spawn(joins: @joins + frags)
+        spawn(joins: extras_joins + frags)
       end
 
       # `includes(:user, :posts)` — preloads `belongs_to` / `has_many` /
@@ -603,7 +946,7 @@ module Saci
       end
 
       def includes(**nested) : Query(T)
-        merged = @nested_includes.dup
+        merged = extras_nested_includes.dup
         nested.each do |parent, children|
           pkey = parent.to_s
           unless @klass.__saci_assoc_kinds.has_key?(pkey)
@@ -636,11 +979,15 @@ module Saci
         self
       end
 
-      @__saci_eager_loads = EMPTY_STRINGS
+      @[AlwaysInline]
+      protected def __saci_eager_loads : Array(String)
+        e = @__saci_extras
+        e ? e.eager_loads : EMPTY_STRINGS
+      end
 
       # :nodoc:
       def __saci_eager_loads=(value : Array(String)) : Array(String)
-        @__saci_eager_loads = value
+        ensure_extras.eager_loads = value
       end
 
       # `eager_load(:user)` — joins the association (`INNER JOIN`, so rows
@@ -664,8 +1011,8 @@ module Saci
           end
           frag
         end
-        query = spawn(joins: @joins + frags)
-        query.__saci_eager_loads = (@__saci_eager_loads + names.to_a.map(&.to_s)).uniq
+        query = spawn(joins: extras_joins + frags)
+        query.__saci_eager_loads = (__saci_eager_loads + names.to_a.map(&.to_s)).uniq
         query
       end
 
@@ -680,7 +1027,7 @@ module Saci
           end
           frag.sub(/^INNER JOIN/, "LEFT OUTER JOIN")
         end
-        spawn(joins: @joins + frags)
+        spawn(joins: extras_joins + frags)
       end
 
       def left_outer_joins(*names : Symbol) : Query(T)
@@ -692,9 +1039,9 @@ module Saci
       def without(*names : Symbol) : Query(T)
         drop = names.to_a.map(&.to_s)
         includes = @includes.reject { |n| drop.includes?(n) }
-        nested = @nested_includes.reject { |k, _| drop.includes?(k) }
+        nested = extras_nested_includes.reject { |k, _| drop.includes?(k) }
         query = spawn(includes: includes, nested_includes: nested)
-        query.__saci_eager_loads = @__saci_eager_loads.reject { |n| drop.includes?(n) }
+        query.__saci_eager_loads = __saci_eager_loads.reject { |n| drop.includes?(n) }
         query
       end
 
@@ -702,7 +1049,7 @@ module Saci
       # eager loading. Saci SQL joins are explicit strings, so this is a
       # documented no-op marker retained for API compatibility.
       def references(*names : Symbol) : Query(T)
-        spawn(references: (@references + names.to_a.map(&.to_s)).uniq)
+        spawn(references: (extras_references + names.to_a.map(&.to_s)).uniq)
       end
 
       # `reselect(:title)` — replaces the SELECT list; `reselect` with no
@@ -731,16 +1078,27 @@ module Saci
       # `annotate("load published posts")` — prefixes emitted SQL with
       # `/* ... */` comments (visible in logs / EXPLAIN output).
       def annotate(*comments : String | Symbol) : Query(T)
-        spawn(annotations: @annotations + comments.to_a.map { |c| c.to_s })
+        spawn(annotations: extras_annotations + comments.to_a.map { |c| c.to_s })
       end
 
       # `readonly` — records loaded by this query are read-only: saving,
       # updating, touching or destroying them raises `ReadOnlyRecord`.
-      @__saci_strict_loading_flag : Symbol? = nil
+      @[AlwaysInline]
+      protected def __saci_strict_loading_flag : Symbol?
+        e = @__saci_extras
+        e ? e.strict_loading_flag : nil
+      end
 
       # :nodoc:
       def __saci_strict_loading_flag=(value : Symbol?) : Symbol?
-        @__saci_strict_loading_flag = value
+        if value.nil?
+          if e = @__saci_extras
+            e.strict_loading_flag = nil
+          end
+        else
+          ensure_extras.strict_loading_flag = value
+        end
+        value
       end
 
       # Loaded records (and the associations preloaded with them) raise
@@ -757,7 +1115,11 @@ module Saci
       # The records this association query loads inherit `owner`'s strict
       # loading mode.
       def __saci_inherit_strict_loading(owner : Saci::Record::Base) : Query(T)
-        @__saci_strict_loading_flag ||= owner.strict_loading_mode
+        if __saci_strict_loading_flag.nil?
+          if mode = owner.strict_loading_mode
+            self.__saci_strict_loading_flag = mode
+          end
+        end
         self
       end
 
@@ -784,32 +1146,32 @@ module Saci
       # `where` after `having` keeps placeholder order correct.
       def having(sql : String, *args : Object) : Query(T)
         ad = adapter
-        new_params = Array(Value).new(@having_params.size + args.size)
-        new_params.concat(@having_params)
+        new_params = Array(Value).new(extras_having_params.size + args.size)
+        new_params.concat(extras_having_params)
         args.each { |a| new_params << Record.to_db(a, ad) }
-        spawn(having: append_string(@having, "(#{sql})"), having_params: new_params).__saci_mark_cache_unsafe
+        spawn(having: append_string(extras_having, "(#{sql})"), having_params: new_params).__saci_mark_cache_unsafe
       end
 
       def having(sql : String) : Query(T)
-        spawn(having: @having + ["(#{sql})"]).__saci_mark_cache_unsafe
+        spawn(having: extras_having + ["(#{sql})"]).__saci_mark_cache_unsafe
       end
 
       def having(sql : String, args : Array(Value)) : Query(T)
         ad = adapter
-        new_params = Array(Value).new(@having_params.size + args.size)
-        new_params.concat(@having_params)
+        new_params = Array(Value).new(extras_having_params.size + args.size)
+        new_params.concat(extras_having_params)
         args.each { |a| new_params << Record.to_db(a, ad) }
-        spawn(having: append_string(@having, "(#{sql})"), having_params: new_params).__saci_mark_cache_unsafe
+        spawn(having: append_string(extras_having, "(#{sql})"), having_params: new_params).__saci_mark_cache_unsafe
       end
 
       # `having(count: 2)` — hash form (`NULL` becomes `IS NULL`, an `Array`
       # becomes `IN (?, ...)`).
       def having(**conds : Object) : Query(T)
         ad = adapter
-        new_conds = Array(String).new(@having.size + conds.size)
-        new_conds.concat(@having)
-        new_params = Array(Value).new(@having_params.size + conds.size)
-        new_params.concat(@having_params)
+        new_conds = Array(String).new(extras_having.size + conds.size)
+        new_conds.concat(extras_having)
+        new_params = Array(Value).new(extras_having_params.size + conds.size)
+        new_params.concat(extras_having_params)
         unsafe = @__saci_cache_unsafe
         conds.each do |key, value|
           name = key.to_s
@@ -914,7 +1276,17 @@ module Saci
       end
 
       def order(field : Symbol | String, dir : Symbol = :asc) : Query(T)
-        spawn(order: append_string(@order, "#{qualified(field)} #{order_direction(dir)}"))
+        ad = adapter
+        name = field.is_a?(String) ? field : field.to_s
+        table = @klass.table_name
+        q = ad == :mysql ? '`' : '"'
+        direction = order_direction(dir)
+        frag = if !table.includes?('.') && !table.includes?(q) && !name.includes?('.') && !name.includes?(q)
+                 ad == :mysql ? %(`#{table}`.`#{name}` #{direction}) : %("#{table}"."#{name}" #{direction})
+               else
+                 "#{qualified(field)} #{direction}"
+               end
+        spawn(order: append_string(@order, frag))
       end
 
       # `order(created_at: :desc, title: :asc)`
@@ -971,13 +1343,14 @@ module Saci
           end
           col_types = merged
         end
-        results = [] of T
-        eager_plan = sti_column || @__saci_eager_loads.empty? ? nil : __saci_eager_plan(limit_override)
+        capacity = limit_override || @limit
+        results = capacity && capacity > 0 ? Array(T).new(capacity) : [] of T
+        eager_plan = sti_column || __saci_eager_loads.empty? ? nil : __saci_eager_plan(limit_override)
         eager_rows = nil
         if plan = eager_plan
           eager_rows = __saci_load_eager(conn, ad, plan, results, limit_override)
         else
-          if sti_column.nil? && @select_cols.nil?
+          if sti_column.nil? && extras_select_cols.nil?
             columns = @klass.__saci_column_names
             Record.query_compat(conn, select_sql(ad, limit_override: limit_override), query_args) do |rs|
               rs.each do
@@ -993,14 +1366,14 @@ module Saci
               end
             end
           end
-          unless @__saci_eager_loads.empty? || @select_cols
+          unless __saci_eager_loads.empty? || extras_select_cols
             pk = @klass.__saci_primary_key
             results.uniq! { |r| r.__saci_get_attr(pk) }
           end
         end
         results.each(&.readonly!) if @readonly_flag
         lazy_mode = wiring.try(&.lazy_owner).try(&.strict_loading_mode)
-        Record.apply_strict_loading(results, @__saci_strict_loading_flag || lazy_mode)
+        Record.apply_strict_loading(results, __saci_strict_loading_flag || lazy_mode)
         Record.notify_records_loaded(@klass, results)
         if w = wiring
           if (owner = w.inverse_owner) && (owner_fk = w.inverse_fk)
@@ -1010,19 +1383,30 @@ module Saci
         if (plan = eager_plan) && (rows = eager_rows)
           __saci_finish_eager(plan, rows, results)
         end
-        includes = eager_plan ? @includes : (@includes + @__saci_eager_loads).uniq
-        unless (includes.empty? && @nested_includes.empty?) || results.empty?
+        includes = if eager_plan
+                     @includes
+                   else
+                     eager_loads = __saci_eager_loads
+                     if eager_loads.empty?
+                       @includes.size <= 1 ? @includes : @includes.uniq
+                     elsif @includes.empty?
+                       eager_loads
+                     else
+                       (@includes + eager_loads).uniq
+                     end
+                   end
+        unless (includes.empty? && extras_nested_includes.empty?) || results.empty?
           preloaded = [] of Saci::Record::Base
           results.each { |r| preloaded << r }
           includes.each { |name| __saci_preload(@klass, preloaded, name) }
           # Top-level parents for nested preloads (dedupe flat + nested).
-          @nested_includes.each_key do |parent|
+          extras_nested_includes.each_key do |parent|
             unless includes.includes?(parent)
               __saci_preload(@klass, preloaded, parent)
             end
           end
           # Second level: collect preloaded children grouped by class.
-          @nested_includes.each do |parent, children|
+          extras_nested_includes.each do |parent, children|
             kids = [] of Saci::Record::Base
             preloaded.each do |rec|
               cached = rec.__saci_assoc_cache[parent]?
@@ -1061,12 +1445,12 @@ module Saci
       private alias EagerRows = Array(Hash(String, Hash(String, Saci::Record::Base)))
 
       private def __saci_eager_plan(limit_override : Int32? = nil) : Array(EagerTarget)?
-        return nil if @select_cols || !@group_cols.empty? || @distinct_flag
+        return nil if extras_select_cols || !extras_group_cols.empty? || @distinct_flag
         return nil unless @klass.__saci_column_names.any? { |(n, _)| n == @klass.__saci_primary_key }
         tables = Set{@klass.table_name}
         has_many = false
         plan = [] of EagerTarget
-        @__saci_eager_loads.each do |name|
+        __saci_eager_loads.each do |name|
           meta = @klass.__saci_assoc_meta(name)
           return nil unless meta && meta.through.nil? && {:belongs_to, :has_one, :has_many}.includes?(meta.kind)
           return nil unless factory = meta.factory
@@ -1962,7 +2346,7 @@ module Saci
 
       # Group columns for `GroupedQuery` (empty on plain queries).
       def __saci_group_cols : Array(String)
-        @group_cols.dup
+        extras_group_cols.dup
       end
 
       # Runs `SELECT <groups>, <expr> ... GROUP BY <groups>`, one generic
@@ -1971,10 +2355,10 @@ module Saci
       # values); anything else stays a raw value.
       def __saci_grouped_rows(expr : String) : Array(Array(Value))
         ad = adapter
-        groups = @group_cols.join(", ")
+        groups = extras_group_cols.join(", ")
         key_type : String? = nil
-        if @group_cols.size == 1
-          frag = @group_cols.first
+        if extras_group_cols.size == 1
+          frag = extras_group_cols.first
           @klass.__saci_column_names.each do |(n, t)|
             if Record.quote(n, ad) == frag || "#{Record.quote(@klass.table_name, ad)}.#{Record.quote(n, ad)}" == frag
               key_type = t
@@ -1997,7 +2381,7 @@ module Saci
         row = [] of Value
         i = 0
         total = rs.column_count
-        coerce = !key_type.nil? && @group_cols.size == 1
+        coerce = !key_type.nil? && extras_group_cols.size == 1
         while i < total
           if i == 0 && coerce
             row << Record.read_typed(rs, key_type.as(String), ad)
@@ -2086,10 +2470,10 @@ module Saci
       end
 
       private def query_args : Array(Value)
-        return @params if @having_params.empty?
-        result = Array(Value).new(@params.size + @having_params.size)
+        return @params if extras_having_params.empty?
+        result = Array(Value).new(@params.size + extras_having_params.size)
         result.concat(@params)
-        result.concat(@having_params)
+        result.concat(extras_having_params)
         result
       end
 
@@ -2129,14 +2513,14 @@ module Saci
       end
 
       private def write_joins_sql(io : IO, ad : Adapter) : Nil
-        return if @joins.empty?
+        return if extras_joins.empty?
         io << ' '
-        joined = if @joins.size == 1
-                   @joins.first
+        joined = if extras_joins.size == 1
+                   extras_joins.first
                  else
                    String.build do |str|
                      first = true
-                     @joins.each do |j|
+                     extras_joins.each do |j|
                        str << ' ' unless first
                        first = false
                        str << j
@@ -2147,23 +2531,23 @@ module Saci
       end
 
       private def joins_sql(ad : Adapter = adapter) : String
-        return "" if @joins.empty?
+        return "" if extras_joins.empty?
         String.build { |io| write_joins_sql(io, ad) }
       end
 
       private def group_sql : String
-        return "" if @group_cols.empty?
+        return "" if extras_group_cols.empty?
         String.build do |io|
           io << " GROUP BY "
-          write_joined(io, @group_cols, ", ")
+          write_joined(io, extras_group_cols, ", ")
         end
       end
 
       private def having_sql : String
-        return "" if @having.empty?
+        return "" if extras_having.empty?
         String.build do |io|
           io << " HAVING "
-          write_joined(io, @having, " AND ")
+          write_joined(io, extras_having, " AND ")
         end
       end
 
@@ -2199,22 +2583,22 @@ module Saci
       # SQL comments (`annotate`) — sanitized so a comment cannot close
       # itself early.
       private def annotation_sql : String
-        return "" if @annotations.empty?
+        return "" if extras_annotations.empty?
         String.build do |io|
-          @annotations.each do |a|
+          extras_annotations.each do |a|
             io << "/* " << a.gsub("*/", "* /") << " */ "
           end
         end
       end
 
       private def from_sql(ad : Adapter) : String
-        @from_clause || Record.quote(@klass.table_name, ad)
+        extras_from_clause || Record.quote(@klass.table_name, ad)
       end
 
       # `FOR UPDATE` is emitted on PostgreSQL/MySQL; SQLite has no row locks
       # (documented no-op fallback, G21).
       private def lock_sql(ad : Adapter) : String
-        clause = @lock_clause
+        clause = extras_lock_clause
         return "" if clause.nil?
         if emitted = Record.locking_clause(ad, clause)
           " #{emitted}"
@@ -2224,7 +2608,7 @@ module Saci
       end
 
       private def write_select_columns(io : IO, ad : Adapter, columns : Array(String)?, extra_columns : Array(String)?) : Nil
-        if s = @select_cols
+        if s = extras_select_cols
           write_joined(io, s, ", ")
         else
           table = @klass.table_name
@@ -2282,7 +2666,7 @@ module Saci
         cap = 7
         cap += 9 if @distinct_flag
         first = true
-        if s = @select_cols
+        if s = extras_select_cols
           s.each do |f|
             cap += 2 unless first
             first = false
@@ -2308,14 +2692,14 @@ module Saci
           extra.each { |e| cap += 2 + e.bytesize }
         end
         cap += 6
-        if from = @from_clause
+        if from = extras_from_clause
           cap += from.bytesize
         else
           cap += Record.quoted_identifier_size(@klass.table_name, ad)
         end
-        unless @joins.empty?
+        unless extras_joins.empty?
           cap += 1 + 32
-          @joins.each_with_index { |j, i| cap += j.bytesize + (i > 0 ? 1 : 0) }
+          extras_joins.each_with_index { |j, i| cap += j.bytesize + (i > 0 ? 1 : 0) }
         end
         if !@conditions.empty? || @klass.__saci_tenant_column
           cap += 7
@@ -2325,13 +2709,13 @@ module Saci
             cap += c.bytesize
           end
         end
-        unless @group_cols.empty?
+        unless extras_group_cols.empty?
           cap += 10
-          @group_cols.each_with_index { |g, i| cap += g.bytesize + (i > 0 ? 2 : 0) }
+          extras_group_cols.each_with_index { |g, i| cap += g.bytesize + (i > 0 ? 2 : 0) }
         end
-        unless @having.empty?
+        unless extras_having.empty?
           cap += 8
-          @having.each_with_index { |h, i| cap += h.bytesize + (i > 0 ? 5 : 0) }
+          extras_having.each_with_index { |h, i| cap += h.bytesize + (i > 0 ? 5 : 0) }
         end
         unless @order.empty?
           cap += 10
@@ -2345,184 +2729,60 @@ module Saci
         elsif o = @offset
           cap += (ad == :mysql ? 37 : 15) + decimal_digits(o)
         end
-        @annotations.each { |a| cap += a.bytesize + 8 }
-        cap += 32 if @lock_clause
+        extras_annotations.each { |a| cap += a.bytesize + 8 }
+        cap += 32 if extras_lock_clause
         cap
       end
 
-      private def write_cache_int(io : IO, value : Int32?) : Nil
-        if value
-          v = value.to_i64
-          io.write_byte('+'.ord.to_u8)
-          if v < 0
-            io.write_byte('-'.ord.to_u8)
-            v = -v
-          end
-          digits = uninitialized StaticArray(UInt8, 10)
-          i = 10
-          loop do
-            i -= 1
-            digits[i] = ('0'.ord + (v % 10)).to_u8
-            v //= 10
-            break if v <= 0
-          end
-          while i < 10
-            io.write_byte(digits[i])
-            i += 1
-          end
-          io.write_byte(';'.ord.to_u8)
-        else
-          io.write_byte('-'.ord.to_u8)
-          io.write_byte(';'.ord.to_u8)
-        end
-      end
-
-      private def write_cache_string(io : IO, value : String) : Nil
-        write_cache_int(io, value.bytesize)
-        io << value << ';'
-      end
-
-      private def write_cache_strings(io : IO, values : Array(String)) : Nil
-        write_cache_int(io, values.size)
-        values.each { |v| write_cache_string(io, v) }
-      end
-
-      private def cache_int_len(value : Int32?) : Int32
-        if value
-          v = value.to_i64
-          len = 2
-          if v < 0
-            len += 1
-            v = -v
-          end
-          loop do
-            len += 1
-            v //= 10
-            break if v <= 0
-          end
-          len
-        else
-          2
-        end
-      end
-
-      private def cache_string_len(value : String) : Int32
-        cache_int_len(value.bytesize) + value.bytesize + 1
-      end
-
-      private def cache_strings_len(values : Array(String)) : Int32
-        len = cache_int_len(values.size)
-        values.each { |v| len += cache_string_len(v) }
-        len
-      end
-
-      private def sql_cache_key_capacity(kind : Char, columns : Array(String)? = nil, extra_columns : Array(String)? = nil, limit_override : Int32? = nil) : Int32
-        cap = 2
-        if kind == 's'
-          cap += 1
-          cap += cache_int_len(@limit) + cache_int_len(@offset) + cache_int_len(limit_override)
-          cap += cache_strings_len(@conditions) + cache_strings_len(@order) + cache_strings_len(@joins)
-          cap += cache_strings_len(@group_cols) + cache_strings_len(@having) + cache_strings_len(@annotations)
-          if sc = @select_cols
-            cap += cache_strings_len(sc)
-          end
-          if cols = columns
-            cap += cache_strings_len(cols)
-          end
-          if extra = extra_columns
-            cap += cache_strings_len(extra)
-          end
-          if from = @from_clause
-            cap += cache_string_len(from)
-          end
-          if lock = @lock_clause
-            cap += cache_string_len(lock)
-          end
-        elsif kind == 'c'
-          cap += 1
-          cap += cache_strings_len(@conditions) + cache_strings_len(@joins)
-          cap += cache_strings_len(@having) + cache_strings_len(@annotations)
-          if from = @from_clause
-            cap += cache_string_len(from)
-          end
-        else
-          cap += cache_strings_len(@conditions)
-        end
-        cap
-      end
-
-      # Shape key for the SQL text cache; nil when the query cannot be cached
-      # safely (raw SQL/values embedded in SQL, tenant scoping, disabled cache).
-      private def sql_cache_key(ad : Adapter, kind : Char, columns : Array(String)? = nil, extra_columns : Array(String)? = nil, limit_override : Int32? = nil) : String?
+      # Structural key for the SQL text cache; nil when the query cannot be
+      # cached safely (raw SQL/values embedded in SQL, tenant scoping, disabled
+      # cache).
+      private def sql_cache_shape(ad : Adapter, kind : Char, columns : Array(String)? = nil, extra_columns : Array(String)? = nil, limit_override : Int32? = nil, distinct_projection : Bool = true) : SqlCache::ShapeKey?
         return nil unless Saci::Record.sql_cache_enabled
         return nil if @__saci_cache_unsafe
         return nil unless @klass.__saci_tenant_column.nil?
-        unless @joins.empty?
-          @joins.each do |j|
+        unless extras_joins.empty?
+          extras_joins.each do |j|
             return nil if j.includes?(Saci::Tenant::JOIN_OPEN)
           end
         end
-        String.build(sql_cache_key_capacity(kind, columns, extra_columns, limit_override)) do |io|
-          io << kind << Record.adapter_cache_code(ad)
-          if kind == 's'
-            flags = 0
-            flags |= 1 if @distinct_flag
-            flags |= 2 unless @select_cols.nil?
-            flags |= 4 unless columns.nil?
-            flags |= 8 unless extra_columns.nil?
-            flags |= 16 unless @from_clause.nil?
-            flags |= 32 unless @lock_clause.nil?
-            io.write_byte(flags.to_u8)
-            write_cache_int(io, @limit)
-            write_cache_int(io, @offset)
-            write_cache_int(io, limit_override)
-            write_cache_strings(io, @conditions)
-            write_cache_strings(io, @order)
-            write_cache_strings(io, @joins)
-            write_cache_strings(io, @group_cols)
-            write_cache_strings(io, @having)
-            write_cache_strings(io, @annotations)
-            if sc = @select_cols
-              write_cache_strings(io, sc)
-            end
-            if cols = columns
-              write_cache_strings(io, cols)
-            end
-            if extra = extra_columns
-              write_cache_strings(io, extra)
-            end
-            if from = @from_clause
-              write_cache_string(io, from)
-            end
-            if lock = @lock_clause
-              write_cache_string(io, lock)
-            end
-          elsif kind == 'c'
-            flags = @from_clause.nil? ? 0_u8 : 1_u8
-            io.write_byte(flags)
-            write_cache_strings(io, @conditions)
-            write_cache_strings(io, @joins)
-            write_cache_strings(io, @having)
-            write_cache_strings(io, @annotations)
-            if from = @from_clause
-              write_cache_string(io, from)
-            end
-          else
-            write_cache_strings(io, @conditions)
-          end
+        adapter_code = Record.adapter_cache_code(ad)
+        if kind == 's'
+          flags = 0_u8
+          flags |= 1_u8 if @distinct_flag
+          flags |= 2_u8 unless extras_select_cols.nil?
+          flags |= 4_u8 unless columns.nil?
+          flags |= 8_u8 unless extra_columns.nil?
+          flags |= 16_u8 unless extras_from_clause.nil?
+          flags |= 32_u8 unless extras_lock_clause.nil?
+          SqlCache::ShapeKey.new('s', adapter_code, flags, @limit, @offset, limit_override,
+            @conditions, @order, extras_joins, extras_group_cols, extras_having, extras_annotations,
+            extras_select_cols, columns, extra_columns, extras_from_clause, extras_lock_clause)
+        elsif kind == 't'
+          flags = 0_u8
+          flags |= 1_u8 if @distinct_flag
+          flags |= 2_u8 if distinct_projection
+          SqlCache::ShapeKey.new('t', adapter_code, flags, nil, @offset, limit_override,
+            @conditions, @order, extras_joins, extras_group_cols, extras_having, extras_annotations,
+            extras_select_cols, nil, nil, extras_from_clause, extras_lock_clause)
+        else
+          flags = extras_from_clause.nil? ? 0_u8 : 1_u8
+          SqlCache::ShapeKey.new('c', adapter_code, flags, nil, nil, nil,
+            @conditions, EMPTY_STRINGS, extras_joins, EMPTY_STRINGS, extras_having, extras_annotations,
+            nil, nil, nil, extras_from_clause, nil)
         end
       end
 
       # `columns` overrides the model's columns in the default select list
       # (STI loads add the columns subclasses declare).
       private def select_sql(ad : Adapter, columns : Array(String)? = nil, extra_columns : Array(String)? = nil, limit_override : Int32? = nil) : String
-        if key = sql_cache_key(ad, 's', columns, extra_columns, limit_override)
+        if key = sql_cache_shape(ad, 's', columns, extra_columns, limit_override)
           cache = @klass.__saci_sql_cache
-          if cached = cache.fetch(key)
+          if cached = cache.fetch_shape(key)
             return cached
           end
           sql = build_select_sql(ad, columns, extra_columns, limit_override)
-          cache.store(key, sql)
+          cache.store_shape(key, sql)
           sql
         else
           build_select_sql(ad, columns, extra_columns, limit_override)
@@ -2537,27 +2797,27 @@ module Saci
           io << "DISTINCT " if @distinct_flag
           write_select_columns(io, ad, columns, extra_columns)
           io << " FROM "
-          if from = @from_clause
+          if from = extras_from_clause
             io << from
           else
             Record.quote_into(io, @klass.table_name, ad)
           end
           write_joins_sql(io, ad)
           write_where_sql(io, ad)
-          unless @group_cols.empty?
+          unless extras_group_cols.empty?
             io << " GROUP BY "
-            write_joined(io, @group_cols, ", ")
+            write_joined(io, extras_group_cols, ", ")
           end
-          unless @having.empty?
+          unless extras_having.empty?
             io << " HAVING "
-            write_joined(io, @having, " AND ")
+            write_joined(io, extras_having, " AND ")
           end
           unless @order.empty?
             io << " ORDER BY "
             write_joined(io, @order, ", ")
           end
           write_limit_sql(io, ad, limit_override)
-          if clause = @lock_clause
+          if clause = extras_lock_clause
             if emitted = Record.locking_clause(ad, clause)
               io << ' ' << emitted
             end
@@ -2568,13 +2828,27 @@ module Saci
       # Lightweight existence/cardinality probe: selects a constant instead of
       # hydrating models (or preloading includes/eager associations).
       private def truthy_sql(ad : Adapter, limit_override : Int32, distinct_projection : Bool = true) : String
+        if shape = sql_cache_shape(ad, 't', nil, nil, limit_override, distinct_projection)
+          cache = @klass.__saci_sql_cache
+          if cached = cache.fetch_shape(shape)
+            return cached
+          end
+          sql = build_truthy_sql(ad, limit_override, distinct_projection)
+          cache.store_shape(shape, sql)
+          sql
+        else
+          build_truthy_sql(ad, limit_override, distinct_projection)
+        end
+      end
+
+      private def build_truthy_sql(ad : Adapter, limit_override : Int32, distinct_projection : Bool = true) : String
         String.build do |io|
           ann = annotation_sql
           io << ann unless ann.empty?
           io << "SELECT "
           if @distinct_flag && distinct_projection
             io << "DISTINCT "
-            if sc = @select_cols
+            if sc = extras_select_cols
               write_joined(io, sc, ", ")
             else
               first = true
@@ -2590,27 +2864,27 @@ module Saci
             io << '1'
           end
           io << " FROM "
-          if from = @from_clause
+          if from = extras_from_clause
             io << from
           else
             Record.quote_into(io, @klass.table_name, ad)
           end
           write_joins_sql(io, ad)
           write_where_sql(io, ad)
-          unless @group_cols.empty?
+          unless extras_group_cols.empty?
             io << " GROUP BY "
-            write_joined(io, @group_cols, ", ")
+            write_joined(io, extras_group_cols, ", ")
           end
-          unless @having.empty?
+          unless extras_having.empty?
             io << " HAVING "
-            write_joined(io, @having, " AND ")
+            write_joined(io, extras_having, " AND ")
           end
           unless @order.empty?
             io << " ORDER BY "
             write_joined(io, @order, ", ")
           end
           write_limit_sql(io, ad, limit_override)
-          if clause = @lock_clause
+          if clause = extras_lock_clause
             if emitted = Record.locking_clause(ad, clause)
               io << ' ' << emitted
             end
@@ -2631,13 +2905,13 @@ module Saci
       end
 
       private def count_sql(ad : Adapter) : String
-        if key = sql_cache_key(ad, 'c')
+        if key = sql_cache_shape(ad, 'c')
           cache = @klass.__saci_sql_cache
-          if cached = cache.fetch(key)
+          if cached = cache.fetch_shape(key)
             return cached
           end
           sql = build_count_sql(ad)
-          cache.store(key, sql)
+          cache.store_shape(key, sql)
           sql
         else
           build_count_sql(ad)
@@ -2649,16 +2923,16 @@ module Saci
           ann = annotation_sql
           io << ann unless ann.empty?
           io << "SELECT COUNT(*) FROM "
-          if from = @from_clause
+          if from = extras_from_clause
             io << from
           else
             Record.quote_into(io, @klass.table_name, ad)
           end
           write_joins_sql(io, ad)
           write_where_sql(io, ad)
-          unless @having.empty?
+          unless extras_having.empty?
             io << " HAVING "
-            write_joined(io, @having, " AND ")
+            write_joined(io, extras_having, " AND ")
           end
         end
       end

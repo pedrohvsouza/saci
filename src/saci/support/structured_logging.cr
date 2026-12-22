@@ -125,6 +125,363 @@ module Saci
   # Timestamp format of text log lines: `2026/11/14 03:15:02.494236`.
   LOG_TIME_FORMAT = "%Y/%m/%d %H:%M:%S.%6N"
 
+  # Derives Rails-style model/operation labels (for example
+  # `UserAccess Load` or `Sector Create`) from SQL statements for text query
+  # logs. Runs only when a query log entry is actually formatted, so paths
+  # that do not format SQL logs pay no cost.
+  # :nodoc:
+  module SqlQueryLabel
+    struct Token
+      getter value : String
+      getter kind : Symbol
+
+      def initialize(@value : String, @kind : Symbol)
+      end
+
+      def word?(keyword : String) : Bool
+        @kind == :word && @value.compare(keyword, case_insensitive: true) == 0
+      end
+
+      def punct?(char : String) : Bool
+        @kind == :punct && @value == char
+      end
+    end
+
+    # Returns the label prefix (`UserAccess Load`, `TRANSACTION`, ...) or nil
+    # when the statement is not recognizable (table-less `SELECT 1`, PRAGMA,
+    # DDL, ...), in which case the formatter falls back to `SQL`.
+    def self.for(sql : String) : String?
+      tokens = tokenize(sql)
+      return nil if tokens.empty?
+
+      ctes = {} of String => String?
+      i = 0
+      if tokens[0].word?("WITH")
+        i = parse_with(tokens, ctes)
+        return nil if i < 0 || i >= tokens.size
+      end
+
+      token = tokens[i]
+      return "TRANSACTION" if transaction_keyword?(token)
+
+      action : String? = nil
+      table : String? = nil
+      if token.word?("SELECT")
+        action = "Load"
+        table = scan_select_table(tokens, i + 1)
+      elsif token.word?("INSERT")
+        action = "Create"
+        table = scan_keyword_table(tokens, i + 1, "INTO")
+      elsif token.word?("UPDATE")
+        action = "Update"
+        table = scan_update_table(tokens, i + 1)
+      elsif token.word?("DELETE")
+        action = "Destroy"
+        table = scan_keyword_table(tokens, i + 1, "FROM")
+      end
+      return nil unless action && table
+
+      if resolved = ctes[table.downcase]?
+        table = resolved
+      end
+      "#{model_name_for(table)} #{action}"
+    end
+
+    private def self.transaction_keyword?(token : Token) : Bool
+      token.word?("BEGIN") || token.word?("COMMIT") || token.word?("ROLLBACK") ||
+        token.word?("SAVEPOINT") || token.word?("RELEASE")
+    end
+
+    private def self.parse_with(tokens : Array(Token), ctes : Hash(String, String?)) : Int32
+      i = 1
+      if recursive = token_at(tokens, i, tokens.size)
+        i += 1 if recursive.word?("RECURSIVE")
+      end
+      loop do
+        name_token = token_at(tokens, i, tokens.size)
+        return -1 unless name_token && table_identifier?(name_token)
+        cte_name = name_token.value.downcase
+        i += 1
+        if open = token_at(tokens, i, tokens.size)
+          if open.punct?("(")
+            close = matching_paren(tokens, i)
+            return -1 unless close
+            i = close + 1
+          end
+        end
+        as_token = token_at(tokens, i, tokens.size)
+        return -1 unless as_token && as_token.word?("AS")
+        i += 1
+        if not_token = token_at(tokens, i, tokens.size)
+          i += 1 if not_token.word?("NOT")
+        end
+        if mat_token = token_at(tokens, i, tokens.size)
+          i += 1 if mat_token.word?("MATERIALIZED")
+        end
+        open = token_at(tokens, i, tokens.size)
+        return -1 unless open && open.punct?("(")
+        close = matching_paren(tokens, i)
+        return -1 unless close
+        inner = parse_inner_table(tokens, i + 1, close)
+        if inner && (resolved = ctes[inner.downcase]?)
+          inner = resolved
+        end
+        ctes[cte_name] = inner
+        i = close + 1
+        if comma = token_at(tokens, i, tokens.size)
+          if comma.punct?(",")
+            i += 1
+            next
+          end
+        end
+        return i
+      end
+    end
+
+    private def self.parse_inner_table(tokens : Array(Token), start : Int32, finish : Int32) : String?
+      i = start
+      while i < finish
+        token = tokens[i]
+        if token.word?("SELECT")
+          return scan_select_table(tokens, i + 1, finish)
+        elsif token.word?("INSERT")
+          return scan_keyword_table(tokens, i + 1, "INTO", finish)
+        elsif token.word?("UPDATE")
+          return scan_update_table(tokens, i + 1, finish)
+        elsif token.word?("DELETE")
+          return scan_keyword_table(tokens, i + 1, "FROM", finish)
+        end
+        i += 1
+      end
+      nil
+    end
+
+    private def self.scan_select_table(tokens : Array(Token), start : Int32, finish : Int32 = tokens.size) : String?
+      depth = 0
+      i = start
+      while i < finish
+        token = tokens[i]
+        if token.punct?("(")
+          depth += 1
+        elsif token.punct?(")")
+          depth -= 1 if depth > 0
+        elsif depth == 0 && token.word?("FROM")
+          j = i + 1
+          while (skip = token_at(tokens, j, finish)) && (skip.word?("ONLY") || skip.word?("LATERAL"))
+            j += 1
+          end
+          return read_table_identifier(tokens, j, finish)
+        end
+        i += 1
+      end
+      nil
+    end
+
+    private def self.scan_keyword_table(tokens : Array(Token), start : Int32, keyword : String, finish : Int32 = tokens.size) : String?
+      depth = 0
+      i = start
+      while i < finish
+        token = tokens[i]
+        if token.punct?("(")
+          depth += 1
+        elsif token.punct?(")")
+          depth -= 1 if depth > 0
+        elsif depth == 0 && token.word?(keyword)
+          j = i + 1
+          if skip = token_at(tokens, j, finish)
+            j += 1 if skip.word?("ONLY")
+          end
+          return read_table_identifier(tokens, j, finish)
+        end
+        i += 1
+      end
+      nil
+    end
+
+    private def self.scan_update_table(tokens : Array(Token), start : Int32, finish : Int32 = tokens.size) : String?
+      i = start
+      while i < finish
+        token = tokens[i]
+        if token.word?("OR")
+          i += 2
+        elsif token.word?("LOW_PRIORITY") || token.word?("IGNORE") || token.word?("ONLY")
+          i += 1
+        else
+          break
+        end
+      end
+      read_table_identifier(tokens, i, finish)
+    end
+
+    private def self.read_table_identifier(tokens : Array(Token), index : Int32, finish : Int32) : String?
+      first = token_at(tokens, index, finish)
+      return nil unless first && table_identifier?(first)
+      segments = [first.value]
+      i = index + 1
+      while i + 1 < finish
+        dot = tokens[i]
+        next_token = tokens[i + 1]
+        break unless dot.punct?(".") && table_identifier?(next_token)
+        segments << next_token.value
+        i += 2
+      end
+      segments.join(".")
+    end
+
+    private def self.matching_paren(tokens : Array(Token), open_index : Int32) : Int32?
+      depth = 0
+      i = open_index
+      while i < tokens.size
+        token = tokens[i]
+        if token.punct?("(")
+          depth += 1
+        elsif token.punct?(")")
+          depth -= 1
+          return i if depth == 0
+        end
+        i += 1
+      end
+      nil
+    end
+
+    private def self.token_at(tokens : Array(Token), index : Int32, finish : Int32) : Token?
+      index >= 0 && index < finish ? tokens[index]? : nil
+    end
+
+    private def self.table_identifier?(token : Token) : Bool
+      token.kind == :word || token.kind == :quoted
+    end
+
+    private def self.model_name_for(table : String) : String
+      unqualified = table.split('.').last
+      unqualified = table if unqualified.empty?
+      exact : String? = nil
+      fuzzy : String? = nil
+      Saci::Record.models.each do |model|
+        model_table = model.table_name
+        if model_table.compare(table, case_insensitive: true) == 0
+          exact = model.name
+          break
+        elsif fuzzy.nil?
+          if model_table.compare(unqualified, case_insensitive: true) == 0 ||
+             model_table.split('.').last.compare(unqualified, case_insensitive: true) == 0
+            fuzzy = model.name
+          end
+        end
+      end
+      if name = exact || fuzzy
+        return name
+      end
+      Saci::Record::Inflector.classify(unqualified.downcase)
+    end
+
+    private def self.tokenize(sql : String) : Array(Token)
+      bytes = sql.to_slice
+      size = bytes.size
+      tokens = [] of Token
+      i = 0
+      while i < size
+        b = bytes[i]
+        if sql_space_byte?(b)
+          i += 1
+        elsif b == 45_u8 && i + 1 < size && bytes[i + 1] == 45_u8 # -- comment
+          i += 2
+          while i < size && bytes[i] != 10_u8 && bytes[i] != 13_u8
+            i += 1
+          end
+        elsif b == 47_u8 && i + 1 < size && bytes[i + 1] == 42_u8 # /* comment */
+          i += 2
+          closed = false
+          while i + 1 < size
+            if bytes[i] == 42_u8 && bytes[i + 1] == 47_u8
+              i += 2
+              closed = true
+              break
+            end
+            i += 1
+          end
+          i = size unless closed
+        elsif b == 39_u8 # 'string'
+          i += 1
+          while i < size
+            c = bytes[i]
+            i += 1
+            if c == 39_u8
+              if i < size && bytes[i] == 39_u8
+                i += 1
+              else
+                break
+              end
+            end
+          end
+          tokens << Token.new("", :string)
+        elsif b == 34_u8 || b == 96_u8 # "identifier" or `identifier`
+          quote = b
+          i += 1
+          value = String.build do |str|
+            while i < size
+              c = bytes[i]
+              i += 1
+              if c == quote
+                if i < size && bytes[i] == quote
+                  str.write_byte(quote)
+                  i += 1
+                else
+                  break
+                end
+              else
+                str.write_byte(c)
+              end
+            end
+          end
+          tokens << Token.new(value, :quoted)
+        elsif ident_start_byte?(b)
+          start = i
+          i += 1
+          while i < size && ident_continue_byte?(bytes[i])
+            i += 1
+          end
+          tokens << Token.new(String.new(bytes[start, i - start]), :word)
+        elsif b >= 48_u8 && b <= 57_u8
+          start = i
+          i += 1
+          while i < size && ident_continue_byte?(bytes[i])
+            i += 1
+          end
+          tokens << Token.new(String.new(bytes[start, i - start]), :number)
+        else
+          tokens << Token.new(punct_string(b), :punct)
+          i += 1
+        end
+      end
+      tokens
+    end
+
+    private def self.punct_string(byte : UInt8) : String
+      case byte
+      when 40_u8 then "("
+      when 41_u8 then ")"
+      when 44_u8 then ","
+      when 46_u8 then "."
+      when 59_u8 then ";"
+      else
+        String.build { |io| io.write_byte(byte) }
+      end
+    end
+
+    private def self.sql_space_byte?(byte : UInt8) : Bool
+      byte == 32_u8 || byte == 9_u8 || byte == 10_u8 || byte == 13_u8 || byte == 12_u8 || byte == 11_u8
+    end
+
+    private def self.ident_start_byte?(byte : UInt8) : Bool
+      (byte >= 65_u8 && byte <= 90_u8) || (byte >= 97_u8 && byte <= 122_u8) || byte == 95_u8 || byte >= 128_u8
+    end
+
+    private def self.ident_continue_byte?(byte : UInt8) : Bool
+      ident_start_byte?(byte) || (byte >= 48_u8 && byte <= 57_u8) || byte == 36_u8
+    end
+  end
+
   # Whether log lines written to `io` get ANSI colors: only on a terminal,
   # never with `NO_COLOR`. `SACI_LOG_COLOR=1`/`0` forces it on or off.
   def self.log_color?(io : IO = STDOUT) : Bool
@@ -177,8 +534,11 @@ module Saci
     end
 
     private def format_query(entry : ::Log::Entry, io : IO) : Nil
+      base = entry.data[:name]?.try(&.to_s)
+      base = SqlQueryLabel.for(entry.message) if base.nil? || base.empty?
+      base ||= "SQL"
       label = String.build do |str|
-        str << "SQL"
+        str << base
         if duration = entry.data[:duration_ms]?.try(&.raw)
           str << " (" << duration << "ms)"
         end
@@ -590,6 +950,10 @@ end
 # Query and slow-query logging listen to `sql.saci` (published by the ORM
 # instrumentation) so the ORM never has to know about logging.
 Saci::Notifications.subscribe("sql.saci") do |event|
+  fiber = Fiber.current
+  if fiber.__saci_tracking_request_sql?
+    fiber.__saci_record_request_sql(event.duration)
+  end
   if sql = (event["logged_sql"]? || event["sql"]?).try(&.to_s)
     Saci.log_query(sql, event.duration, event["adapter"]?.try(&.to_s))
     Saci.log_slow_query(sql, event.duration.milliseconds)

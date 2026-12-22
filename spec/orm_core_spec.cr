@@ -165,6 +165,25 @@ describe "Saci::Record ORM core gaps" do
       p.previously_persisted?.should be_true
     end
 
+    it "commits database-generated id and timestamps into previous_changes" do
+      p = CoreProduct.create!(name: "Generated", price: BigDecimal.new("1.00"))
+      prev = p.previous_changes
+      prev["id"][0].should be_nil
+      prev["id"][1].should eq(p.id)
+      prev["created_at"].should eq([nil, p.created_at])
+      prev["updated_at"].should eq([nil, p.updated_at])
+      p.changes.should be_empty
+    end
+
+    it "returns isolated change snapshots" do
+      p = CoreProduct.new(name: "Snapshot")
+      snap = p.changes
+      snap["name"][1] = "Mutated"
+      p.name.should eq("Snapshot")
+      p.changes["name"].should eq([nil, "Snapshot"])
+      p.previous_changes.should be_empty
+    end
+
     it "assigning an equal value stays clean, including explicit attribute=" do
       p = CoreProduct.create!(name: "Stable")
       p.name = p.name

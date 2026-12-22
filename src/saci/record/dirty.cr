@@ -207,7 +207,7 @@ module Saci
 
       def __saci_changes_reference : Hash(String, Array(Value))?
         if changes = dirty_changes
-          changes.empty? ? nil : changes.dup
+          changes.empty? ? nil : changes
         end
       end
 
@@ -224,19 +224,19 @@ module Saci
         @__saci_loading = false
       end
 
-      # Commits dirty state after a successful insert/update. `pre_values`
-      # is a full snapshot taken just before the SQL write; `pre_changes`
-      # is the dirty map at the same point (so pre-save mutations are
-      # included). Values changed by the database (autoincrement id,
-      # timestamps) are added from the diff.
-      def __saci_dirty_commit!(pre_values : Array(Value), pre_changes : Hash(String, Array(Value))?, was_new : Bool) : Nil
+      # Commits dirty state after a successful insert/update. `pre_changes`
+      # is the dirty map captured just before the SQL write; attribute writers
+      # used by the write itself (autoincrement id, timestamps, optimistic
+      # lock bump) append to that same map, so it becomes `previous_changes`
+      # directly without a full-column snapshot and copy.
+      def __saci_dirty_commit!(pre_changes : Hash(String, Array(Value))?, was_new : Bool) : Nil
+        state = @__saci_state
         previous = pre_changes
-        self.class.__saci_column_names.each_with_index do |(name, _), i|
-          old = pre_values[i]
-          new = __saci_get_attr(name)
-          unless __saci_values_equal?(old, new)
-            prev = (previous ||= {} of String => Array(Value))
-            prev[name] = [old, new] of Value unless prev.has_key?(name)
+        if state && (current = state.dirty_changes) && !current.empty?
+          if previous.nil?
+            previous = current
+          elsif !previous.same?(current)
+            current.each { |name, pair| previous[name] ||= pair }
           end
         end
         state = write_state

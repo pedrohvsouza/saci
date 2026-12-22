@@ -36,6 +36,18 @@ class RequestPipelinePagesController < Saci::Controller
   end
 end
 
+class DevErrorPagesController < Saci::Controller
+  def boom
+    raise "dev boom <script>alert('pwn')</script>"
+  end
+end
+
+def dev_error_page_router : Saci::Router
+  Saci::Router.new.draw do |r|
+    r.get "/dev-boom", DevErrorPagesController, :boom
+  end
+end
+
 def request_pipeline_pages_router : Saci::Router
   Saci::Router.new.draw do |r|
     r.get "/form", RequestPipelinePagesController, :form
@@ -210,5 +222,107 @@ describe "production error pages" do
     wire = io.to_s
     wire.should contain("HTTP/1.1 500 Internal Server Error")
     wire.should contain("custom 500 early boom")
+  end
+end
+
+describe "development error page" do
+  it "renders a rich local HTML page with source, traces, filtered params and redacted headers" do
+    Saci.show_detailed_exceptions = true
+    request_pipeline_with_env("APP_ENV", "development") do
+      Saci::TestSession.serve(dev_error_page_router, config: Saci::Configuration.new) do |app|
+        response = app.get(
+          "/dev-boom?name=Ada&password=supersecret&token=anothersecret",
+          HTTP::Headers{
+            "Accept"              => "text/html",
+            "Authorization"       => "Bearer auth-secret",
+            "Cookie"              => "session=cookie-secret",
+            "X-Api-Key"           => "api-secret",
+            "Proxy-Authorization" => "Basic proxy-secret",
+            "X-Custom"            => "visible-header",
+          }
+        )
+        response.status_code.should eq(500)
+        response.headers["Content-Type"].should contain("text/html")
+        body = response.body
+
+        body.should contain("500 Internal Server Error")
+        body.should contain("dev boom")
+        body.should contain("&lt;script&gt;")
+        body.should_not contain("<script>")
+        body.should contain("GET /dev-boom")
+
+        body.should contain("Source Code")
+        body.should contain("spec/production_error_pages_spec.cr")
+        body.should contain("def boom")
+        body.should contain("error-line")
+
+        body.should contain("Application Trace")
+        body.should contain("<summary>Full Trace</summary>")
+
+        body.should contain("Filtered Params")
+        body.should contain("Ada")
+        body.should contain("[FILTERED]")
+        body.should_not contain("supersecret")
+        body.should_not contain("anothersecret")
+
+        body.should contain("Request Headers")
+        body.should contain("visible-header")
+        body.should_not contain("auth-secret")
+        body.should_not contain("cookie-secret")
+        body.should_not contain("api-secret")
+        body.should_not contain("proxy-secret")
+
+        body.should contain("Request Metadata")
+        body.should contain("Remote IP")
+        body.should contain("development")
+        body.should contain(Saci::VERSION)
+        body.should_not contain("<link")
+      end
+    end
+  ensure
+    Saci.show_detailed_exceptions = nil
+  end
+
+  it "keeps JSON responses for non-HTML API requests in development" do
+    Saci.show_detailed_exceptions = true
+    request_pipeline_with_env("APP_ENV", "development") do
+      Saci::TestSession.serve(dev_error_page_router, config: Saci::Configuration.new) do |app|
+        api = app.get("/dev-boom?password=secret", HTTP::Headers{"Accept" => "application/json"})
+        api.status_code.should eq(500)
+        api.headers["Content-Type"].should contain("application/json")
+        JSON.parse(api.body)["error"].as_s.should eq("Internal Server Error")
+        api.body.should_not contain("dev boom")
+        api.body.should_not contain("Source Code")
+        api.body.should_not contain("secret")
+
+        plain = app.get("/dev-boom", HTTP::Headers{"Accept" => "text/plain"})
+        plain.status_code.should eq(500)
+        plain.headers["Content-Type"].should contain("application/json")
+        plain.body.should_not contain("dev boom")
+
+        remote = app.get("/dev-boom", HTTP::Headers{"Accept" => "text/html", "Host" => "example.com"})
+        remote.status_code.should eq(500)
+        remote.headers["Content-Type"].should contain("application/json")
+        remote.body.should_not contain("dev boom")
+      end
+    end
+  ensure
+    Saci.show_detailed_exceptions = nil
+  end
+
+  it "leaves the default production exceptions app untouched" do
+    ex = Exception.new("production detail <script>must not leak</script>")
+    io = IO::Memory.new
+    request = HTTP::Request.new("GET", "/boom", HTTP::Headers{"Accept" => "text/html"})
+    response = HTTP::Server::Response.new(io)
+    context = HTTP::Server::Context.new(request, response)
+    Saci::Exceptions.default_app.call(context, 500, ex)
+    response.close
+    wire = io.to_s
+    wire.should contain("500 Internal Server Error")
+    wire.should contain("Saci could not complete")
+    wire.should_not contain("production detail")
+    wire.should_not contain("Application Trace")
+    wire.should_not contain("Source Code")
   end
 end

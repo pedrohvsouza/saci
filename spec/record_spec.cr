@@ -758,6 +758,22 @@ describe "Saci::Record" do
     OrmPost.pluck(:title).map(&.to_s).sort.should contain("Ruby")
   end
 
+  it "find_by handles scalar, nil, array and range conditions" do
+    user = OrmUser.create!(name: "Finder", email: "finder@x.io")
+    a = OrmPost.create!(title: "FindA", views: 10, published: true, orm_user_id: user.id)
+    b = OrmPost.create!(title: "FindB", views: 20, published: false, orm_user_id: user.id)
+    OrmPost.create!(title: "FindNil", views: 30, published: false, orm_user_id: nil)
+    OrmPost.find_by(title: "FindA").not_nil!.id.should eq(a.id)
+    OrmPost.find_by(title: "FindB").not_nil!.id.should eq(b.id)
+    OrmPost.find_by(views: 10).not_nil!.id.should eq(a.id)
+    OrmPost.find_by(views: [10, 20]).not_nil!.id.should eq(a.id)
+    OrmPost.find_by(views: 10..15).not_nil!.id.should eq(a.id)
+    OrmPost.find_by(orm_user_id: nil).not_nil!.title.should eq("FindNil")
+    OrmPost.find_by(title: "Missing").should be_nil
+    OrmPost.find_by(views: 999).should be_nil
+    expect_raises(Saci::Record::RecordNotFound) { OrmPost.find_by!(title: "Missing") }
+  end
+
   it "supports update_all and delete_all" do
     OrmPost.create!(title: "Draft", views: 5, published: false)
     n = OrmPost.where(published: false).update_all({published: true})

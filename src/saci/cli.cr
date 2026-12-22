@@ -46,6 +46,29 @@ module Saci
   # :nodoc:
   # Command-line interface (`saci new/generate/serve/db:migrate/...`).
   module CLI
+    # `saci doctor [--strict] [--json]` — rich environment, toolchain, shard
+    # and opt-in feature diagnostics without compiling. Delegates the checks
+    # to `Saci::Deploy.doctor` (extended mode) so the framework CLI and the
+    # generated `bin/doctor` share one implementation.
+    module Doctor
+      def self.run(args : Array(String), io : IO = STDOUT, error : IO = STDERR) : Int32
+        strict = false
+        json = false
+        args.each do |arg|
+          case arg
+          when "--strict" then strict = true
+          when "--json"   then json = true
+          when "-h", "--help"
+            io.puts CLI.help_text("doctor")
+            return 0
+          else
+            raise Error.new("Unknown option '#{arg}'. See `saci help doctor`.")
+          end
+        end
+        Saci::Deploy.doctor(io, strict: strict, json: json, extended: true)
+      end
+    end
+
     def self.run(argv : Array(String), error : IO = STDERR) : Int32
       args = argv.dup
       cmd = args.shift?
@@ -129,6 +152,8 @@ module Saci
         CICommand.run(args)
       when "app:update"
         AppUpdate.run(args)
+      when "doctor"
+        Doctor.run(args, error: error)
       when "about"
         Info.about(args)
       when "stats"
@@ -278,6 +303,8 @@ module Saci
         CICommand.help
       when "app:update"
         AppUpdate.help
+      when "doctor"
+        "Usage: saci doctor [--strict] [--json]\n\nRuns environment, toolchain and project diagnostics without compiling:\n  SECRET_KEY_BASE / config/master.key + credentials (warning in dev, error in prod)\n  DATABASE_URL / config/database.yml validity and SQLite path writability\n  writable storage/, log/ and tmp/\n  Crystal and fast linker (ld.lld vs GNU ld)\n  shard.yml / shard.lock and the pinned Saci version\n  opt-in 0.14 features used in src/ without their require \"saci/...\" line\n\nExits 0 when everything passes (warnings are advisory); --strict exits 1 on\nwarnings too; --json prints a machine-readable report."
       when "db", "db:prepare", "db:setup", "db:reset", "db:version", "db:migrate:status",
            "db:fixtures:load", "db:seed:replant", "db:schema:cache:dump",
            "db:test:prepare", "db:create", "db:drop"
@@ -350,6 +377,8 @@ module Saci
           importmap:install|json    write/inspect the import map (pin, pin_all_from)
           assets:precompile|clobber fingerprint src/assets into public/assets (production)
           app:update                copy missing scaffold files (--force to overwrite)
+          doctor [--strict] [--json]
+                                    environment/toolchain/shard/feature diagnostics
           routes [--boot] [--expanded] [--grep PATTERN]
           views:check [PATH]         lint ECR templates (block helpers, nested tags, partials, layouts)
           about|stats|notes|middleware|initializers|dbconsole
