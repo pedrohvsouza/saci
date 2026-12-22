@@ -271,7 +271,7 @@ module Saci
           "authors:",
           "  - you",
           "",
-          "crystal: \">= 1.0.0\"",
+          "crystal: \">= 1.22.0\"",
           "",
           "dependencies:",
           "  saci:",

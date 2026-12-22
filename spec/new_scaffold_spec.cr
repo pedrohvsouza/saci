@@ -45,6 +45,7 @@ describe "saci new scaffold" do
         yaml = YAML.parse(read_file(dir, "shard.yml"))
         deps = yaml["dependencies"].as_h
 
+        yaml["crystal"].as_s.should eq(">= 1.22.0")
         deps["saci"]["github"].as_s.should eq("pedrohvsouza/saci")
         deps["saci"]["version"].as_s.should eq("~> #{Saci::VERSION}")
         deps["saci"]["path"]?.should be_nil
