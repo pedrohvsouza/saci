@@ -1,11 +1,9 @@
 require "http/server"
 require "http/web_socket"
 
-# Hooks that let a long-lived, mostly idle socket give back the buffers
-# HTTP request handling sized for throughput. A WebSocket connection keeps
-# its TCP socket (8 KiB read + 8 KiB write buffer), the upgrade response's
-# 8 KiB output buffer and a 4 KiB receive buffer for as long as it is open:
-# at tens of thousands of sockets that is most of the process's heap.
+# Hooks that let a long-lived, mostly idle socket give back buffers sized for
+# HTTP throughput (8 KiB read/write, response output and receive buffer), which
+# dominate the heap at tens of thousands of open WebSockets.
 module IO::Buffered
   # :nodoc:
   # Drops both buffers (they are allocated again, at *size* bytes, the next

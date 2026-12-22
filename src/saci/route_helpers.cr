@@ -2,24 +2,10 @@ require "uri"
 require "socket"
 
 module Saci
-  # URL/path building helpers shared by `Saci::Router`, controllers and views.
-  #
-  # Saci has **two** complementary URL-helper APIs:
-  #
-  # 1. **Runtime registry** (always available):
-  #    register a name with `as:`/`name:` on any route declaration, then build
-  #    paths with `router.path_for("post", 1)`, `router.url_for(...)`, or the
-  #    current router through controller/view instance helpers.
-  #
-  # 2. **Compile-time helpers** (`Saci::Routes.define`, see
-  #    `routes_macro.cr`): generates ordinary Crystal methods such as
-  #    `posts_path`, `post_path(id)`, `edit_post_path(post)` for use without a
-  #    router receiver. Crystal has no runtime `method_missing`, so this can
-  #    only be done by a macro that sees the route declarations at compile
-  #    time.
-  #
-  # Both APIs share the same name -> pattern registry on `Saci::Router`, so a
-  # route declared once feeds both.
+  # URL/path building helpers shared by `Router`, controllers and views.
+  # Runtime registry calls (`path_for`/`url_for` after `as:`/`name:`) and
+  # compile-time helpers (`Routes.define`, see `routes_macro.cr`) share the
+  # same name -> pattern registry on `Saci::Router`.
   module RouteHelpers
     class UnknownRoute < Saci::RoutingError
     end
@@ -27,13 +13,8 @@ module Saci
     class MissingRouteParam < Saci::RoutingError
     end
 
-    # Default host/protocol/etc. used by `full_url_for` / `*_url` helpers.
-    # Mutate this hash (or `router.default_url_options`) at boot:
-    #
-    # ```
-    # Saci::RouteHelpers.default_url_options["host"] = "example.com"
-    # Saci::RouteHelpers.default_url_options["protocol"] = "https"
-    # ```
+    # Default host/protocol/etc. used by `full_url_for` / `*_url` helpers;
+    # mutate at boot or set `router.default_url_options`.
     @@default_url_options = {} of String => String
 
     def self.default_url_options : Hash(String, String)
@@ -48,8 +29,7 @@ module Saci
       options.each { |key, value| @@default_url_options[key.to_s] = value.to_s }
     end
 
-    # Small Rails `ActiveModel::Name` equivalent. Only the naming surface
-    # used by routes/forms is implemented.
+    # Naming helper for routes/forms (conventional paths and route keys).
     struct ModelName
       getter name : String
       getter namespace : String?
@@ -122,8 +102,7 @@ module Saci
       ""
     end
 
-    # Rails `dom_id`: `post_12`, `new_post`, optionally prefixed:
-    # `dom_id(post, "edit")` -> `edit_post_12`.
+    # Builds dom ids: `post_12`, `new_post`; with a prefix, `edit_post_12`.
     def self.dom_id(record : Nil, prefix : String? = nil) : String
       ""
     end
@@ -141,10 +120,9 @@ module Saci
       prefix ? "#{prefix}_#{core}" : core
     end
 
-    # Replaces `:name` / `*name`, drops optional `(...)` groups whose params
-    # were not supplied, then appends extra params as a query string.
-    # `required` names are checked explicitly so missing ids raise a helpful
-    # error instead of leaking a literal `:id` into the URL.
+    # Replaces `:name`/`*name`, drops unsupplied optional groups, then appends
+    # extra params as a query string. Missing required ids raise instead of
+    # leaking a literal `:id`.
     def self.build_path(pattern : String, required : Array(String), path_params : Hash(String, String), extra) : String
       required.each do |name|
         unless path_params.has_key?(name)
@@ -211,10 +189,8 @@ module Saci
       end
     end
 
-    # Recursively resolves `(...)` groups. A group is kept when at least one
-    # `:param` inside it was supplied; otherwise it is dropped. This matches
-    # Rails' optional-segment behavior closely enough for `(.:format)` and
-    # `/top(/:length(/page/:page))`.
+    # Recursively resolves `(...)` groups: kept when at least one `:param`
+    # inside was supplied, otherwise dropped.
     def self.resolve_optional(pattern : String, params : Hash(String, String)) : String
       open = pattern.index('(')
       return pattern unless open
@@ -324,9 +300,8 @@ module Saci
       end
     end
 
-    # Converts positional route values to strings. Ids, slugs, and model
-    # objects work: `post_path(post)` uses `post.to_param` when defined,
-    # otherwise `post.id`, otherwise `to_s`.
+    # Converts positional route values to strings: `to_param` when defined,
+    # otherwise `id`, otherwise `to_s`.
     def self.param_string(value : Nil) : String
       raise MissingRouteParam.new("Nil route parameter")
     end
@@ -391,9 +366,9 @@ module Saci
       value.ends_with?("/") ? value[0...-1] : value
     end
 
-    # `polymorphic_path(post)` -> `post_path(post)` when named routes exist,
-    # otherwise `/posts/12` (Rails conventions). New records use
-    # `new_post_path` / `/posts/new`. `action: :edit` uses `edit_post_path`.
+    # `polymorphic_path(post)` -> `post_path(post)` when named, otherwise
+    # `/posts/12`; new records use `new_post_path`/`/posts/new` and
+    # `action: :edit` uses `edit_post_path`.
     def self.polymorphic_path(record, router : Router? = nil, action : Symbol? = nil, **params) : String
       model = model_name(record)
       persisted = if record.responds_to?(:persisted?)
@@ -414,7 +389,7 @@ module Saci
               else            model.new_route_key
               end
             end
-      # Rails `resolve("Article") { :post }` overrides the model-name key.
+      # Explicit `resolve` overrides the model-name key.
       if router
         class_name = record.class.name
         resolved = router.resolved_route_key(class_name) || router.resolved_route_key(class_name.split("::").last)
@@ -453,8 +428,7 @@ module Saci
     end
 
     # Nested polymorphic path: `[post, comment]` -> `post_comments_path`
-    # (`post_comment_path` for a persisted comment). Intermediate records
-    # become `post_id` path params.
+    # (or `post_comment_path` when persisted).
     def self.polymorphic_path(records : Array, router : Router? = nil, action : Symbol? = nil, **params) : String
       raise MissingRouteParam.new("polymorphic_path cannot be called with an empty array") if records.empty?
       namespace = [] of String
@@ -631,10 +605,8 @@ module Saci
       end
     end
 
-    # Router-bound convenience wrapper returned by `Router#url_helpers`.
-    # (`method_missing` does not exist in Crystal, hence `path_for("post")`
-    # instead of dynamic `post_path`; use `Saci::Routes.define` for static
-    # generated helpers.)
+    # Router-bound convenience wrapper returned by `Router#url_helpers`;
+    # use `Routes.define` for static generated helpers.
     class UrlHelpers
       getter router : Router
 
@@ -707,10 +679,8 @@ module Saci
     end
   end
 
-  # `Saci::Routes` is both the macro namespace and a tiny global accessor
-  # for the most recently drawn router. Controllers/views use it only when
-  # no explicit router is supplied; request dispatch resets it to the router
-  # handling the request.
+  # Macro namespace and accessor for the current router; request dispatch
+  # resets it to the router handling the request.
   module Routes
     @@current_router : Router?
 
@@ -800,24 +770,20 @@ module Saci
     end
   end
 
-  # Controller instance helpers (`path_for`, `url_for`, `polymorphic_path`,
-  # `dom_id`, ...). They use the current router, which `Router#draw` and
-  # request dispatch keep in sync; for explicit control call
-  # `Saci::Routes.current_router = router`.
+  # Controller URL helpers using the current router (kept in sync by
+  # `Router#draw` and request dispatch).
   class Controller
     def routes : Router
       Saci::Routes.current_router!
     end
 
-    # Overridable defaults for `full_url_for` (Rails `default_url_options`).
-    # The default delegates to `RouteHelpers.default_url_options`; missing
-    # host/protocol fall back to the current request.
+    # Overridable defaults for `full_url_for`; defaults to
+    # `RouteHelpers.default_url_options`.
     def default_url_options : Hash(String, String)
       RouteHelpers.default_url_options
     end
 
-    # Router defaults merged with the controller's `default_url_options`
-    # (subclasses may override it, Rails-style).
+    # Router defaults merged with `default_url_options`.
     def url_options : Hash(String, String)
       merged = routes.default_url_options.dup
       default_url_options.each { |k, v| merged[k] = v }
@@ -883,9 +849,8 @@ module Saci
     end
   end
 
-  # Module-level view helpers. ECR templates rendered by `render_template`
-  # run in the controller instance, so the instance methods above are the
-  # primary surface; these are for code shared outside a controller.
+  # View-module helpers for code shared outside a controller (ECR templates
+  # run in the controller instance and use the instance methods).
   module Views
     def self.path_for(route_name : String | Symbol, *args, **params) : String
       Saci::Routes.path_for(route_name, *args, **params)
@@ -921,10 +886,8 @@ module Saci
   end
 end
 
-# `request.script_name` is the only request helper that lives here; the
-# host/domain/port/ssl helpers are defined in `http_request_ext.cr` (loaded by
-# `controller.cr`) and must not be duplicated: a later redefinition with a
-# different signature would hide the `tld_length:` overload.
+# Only `request.script_name` lives here; host/domain/port/ssl helpers come from
+# `http_request_ext.cr` (duplicating them would hide the `tld_length:` overload).
 class HTTP::Request
   def script_name : String
     Saci::RouteHelpers.normalize_script_name(headers["X-Script-Name"]? || "")

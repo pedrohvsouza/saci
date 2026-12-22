@@ -6,29 +6,13 @@ module Saci
 
   # Cookie/`SessionStore`-backed session (`session[:user_id]`).
   #
-  # The default store is `SessionStore::CookieStore`: the whole payload lives
-  # in `_saci_session`, HMAC-signed with the app secret (AES-256-GCM encrypted
-  # when `Session.encrypt = true`). Loaded lazily; written back only when
-  # mutated. Enabling encryption invalidates previously signed sessions (no
-  # downgrade fallback) — turn it on before launch (generated production envs
-  # do).
+  # Default `CookieStore` keeps the whole payload in `_saci_session`, HMAC-signed
+  # (AES-256-GCM encrypted when `Session.encrypt = true`). Enabling encryption
+  # invalidates previously signed sessions; turn it on before launch. Other
+  # stores keep only a signed session id in the cookie.
   #
-  # Server-side stores (`SessionStore::CacheStore`, `MemoryStore`,
-  # `DatabaseStore`) keep only a signed session id in the cookie:
-  #
-  # ```
-  # Saci::Session.store = Saci::SessionStore::CacheStore.new(expire_after: 2.hours)
-  # # from a boot initializer:
-  # # Saci::Session.store = Saci::SessionStore::DatabaseStore.new
-  # ```
-  #
-  # # Session fixation
-  #
-  # `clear` rotates the session id and deletes the old server-side record.
-  # `Controller#reset_session` calls it, and `Controller#login` already calls
-  # `reset_session` before writing the user id — so logging in never reuses a
-  # pre-authentication id. Call `session.rotate_id` explicitly in custom
-  # authentication flows that do not use `Saci::Auth#login`.
+  # `clear` rotates the session id and deletes the old server-side record,
+  # defending against session fixation; `Controller#login` calls `reset_session`.
   class Session
     COOKIE_KEY = "_saci_session"
     MAX_BYTES  = 4096
@@ -49,8 +33,7 @@ module Saci
       @@encrypt_mutex.synchronize { @@encrypt = value }
     end
 
-    # Active session backend. Defaults to the historical encrypted/signed
-    # cookie store; assign once during boot (before serving requests).
+    # Active session backend (defaults to `CookieStore`); assign during boot.
     def self.store : SessionStore
       @@store_mutex.synchronize { @@store }
     end
@@ -205,9 +188,8 @@ module Saci
       @dirty
     end
 
-    # Persists the session when mutated. Called by dispatch; the cookie
-    # store raises `CookieOverflow` past the 4KB cookie limit (like Rails),
-    # while server-side stores only put a short signed id in the cookie.
+    # Persists the session when mutated. Cookie store raises `CookieOverflow`
+    # past 4KB; server-side stores keep a short signed id in the cookie.
     def commit! : Nil
       return unless @dirty
       data = load_data
@@ -230,7 +212,7 @@ module Saci
       @dirty = false
     end
 
-    # Rails-style alias used by integrations that persist explicitly.
+    # Alias for `commit!`.
     def persist! : Nil
       commit!
     end
@@ -264,8 +246,8 @@ module Saci
     end
   end
 
-  # Rails-like flash: `flash[:notice] = "x"` survives one redirect,
-  # `flash.now` is visible only in the current request.
+  # Flash: `flash[:notice] = "x"` survives one redirect; `flash.now` is visible
+  # only in the current request.
   class Flash
     def initialize(@session : Session)
       @now = {} of String => JSON::Any

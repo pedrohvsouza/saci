@@ -54,19 +54,14 @@ module Saci
     @locale_stack = [] of Array(String)
     @route_locales = {} of String => Array(String)
 
-    # Routes under a `/:locale` prefix restricted to *locales*. Each request
-    # runs with `I18n.locale` set from the prefix, `path_for` fills
-    # `:locale` from the current locale, and `/` redirects to the
-    # negotiated locale (the `locale` cookie, then `Accept-Language`, then
-    # *default*) unless `redirect_root: false`.
+    # Routes under a `/:locale` prefix restricted to `locales`. Requests run
+    # with `I18n.locale` set from the prefix, `path_for` fills `:locale` from
+    # the current locale, and `/` redirects to the negotiated locale unless
+    # `redirect_root: false`.
     #
     # ```
-    # r.locales(:pt, :en, default: :pt, hreflang: {"pt" => "pt-BR"}) do |l|
-    #   l.get "/", HomeController, :index, as: :home # /pt, /en
-    #   l.get "/password-generator", ToolsController, :password
-    #   l.only_locales(:pt) do |pt|
-    #     pt.get "/cpf-generator", ToolsController, :cpf # /pt only
-    #   end
+    # r.locales(:pt, :en, default: :pt) do |l|
+    #   l.get "/", HomeController, :index, as: :home
     # end
     # ```
     def locales(*locales : String | Symbol, default : String | Symbol, param : String = "locale",
@@ -95,8 +90,7 @@ module Saci
       end
     end
 
-    # Narrows the routes inside the block to *locales* (a subset of the
-    # enclosing `locales` call); other locales answer 404 for them.
+    # Narrows routes inside the block to `locales`; other locales 404.
     def only_locales(*locales : String | Symbol, &block : self ->) : Nil
       config = @locale_config
       outer = @locale_stack.last?
@@ -112,21 +106,19 @@ module Saci
       end
     end
 
-    # Locales a localized route pattern is available in (nil for routes
-    # outside `locales`).
+    # Locales a localized route pattern is available in (nil outside `locales`).
     def locales_for_pattern(pattern : String) : Array(String)?
       @route_locales[pattern]?
     end
 
-    # Locales the page at *path* exists in, from the GET route it matches.
-    # Empty for paths outside `locales`.
+    # Locales the page at `path` exists in (empty outside `locales`).
     def available_locales_for(path : String) : Array(String)
       found = find("GET", path)
       return [] of String unless found
       @route_locales[found[0].pattern]? || [] of String
     end
 
-    # *path* with its locale prefix replaced by *locale* (query kept).
+    # `path` with its locale prefix replaced by `locale` (query kept).
     def localized_path(path : String, locale : String | Symbol) : String
       config = @locale_config || raise ArgumentError.new("No locales configured on this router")
       base, sep, query = path.partition('?')

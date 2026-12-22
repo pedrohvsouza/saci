@@ -1,14 +1,12 @@
 module Saci
-  # Rails `Permissions-Policy` serialization/merging.
+  # `Permissions-Policy` serialization/merging.
   #
   # ```
-  # Saci::PermissionsPolicy.serialize({"camera"      => [] of String,
-  #                                    "geolocation" => ["self"]})
+  # Saci::PermissionsPolicy.serialize({"camera" => [] of String, "geolocation" => ["self"]})
   # # => "camera=(), geolocation=(self)"
   # ```
   #
-  # Allowlists follow the structured-header syntax: `self`, `*` and origins
-  # are emitted as-is (origins quoted), an empty array denies the feature.
+  # Allowlists follow structured-header syntax; an empty array denies the feature.
   module PermissionsPolicy
     def self.serialize(policy : Hash(String, Array(String))) : String
       policy.map { |feature, allowlist| "#{feature}=#{serialize_allowlist(allowlist)}" }.join(", ")
@@ -38,16 +36,7 @@ module Saci
     @@permissions_policy = {} of String => Array(String)
     @@permissions_snapshot = {} of String => Array(String)
 
-    # Global policy, e.g. in a boot initializer:
-    #
-    # ```
-    # Saci::SecureHeaders.permissions_policy(
-    #   camera: [] of String,
-    #   geolocation: ["self"],
-    #   payment: [] of String)
-    # ```
-    #
-    # An empty policy (the default) emits no `Permissions-Policy` header.
+    # Sets the global policy (e.g. at boot). An empty policy emits no header.
     def self.permissions_policy(policy : Hash(String, Array(String))) : Nil
       @@mutex.synchronize do
         @@permissions_policy = policy.dup

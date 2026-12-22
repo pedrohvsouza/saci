@@ -1,5 +1,5 @@
 module Saci
-  # File-backed page cache (Lobsters `caches_page` equivalent).
+  # File-backed page cache.
   #
   # ```
   # Saci::PageCache.write("/stories", rendered_html)
@@ -8,10 +8,8 @@ module Saci
   # Saci::PageCache.expire_dir("/stories") # => Int32 (files removed)
   # ```
   #
-  # Designed for a `CachePageJob` to call: render a path, `write` the body,
-  # and serve `read` hits without rendering. `fetch` is the write-through
-  # variant. Everything lives under `root` (`tmp/page_cache` by default —
-  # gitignored, ephemeral). Paths with `..` are rejected (`ArgumentError`).
+  # `fetch` is the write-through variant. Everything lives under `root`
+  # (`tmp/page_cache` by default). Paths with `..` are rejected.
   module PageCache
     DEFAULT_ROOT = "tmp/page_cache"
 
@@ -151,7 +149,6 @@ module Saci
       parts
     end
 
-    # Removes `dir` and its parents while they are empty, stopping at root.
     private def self.prune_empty_dirs(dir : String) : Nil
       r = root
       current = dir

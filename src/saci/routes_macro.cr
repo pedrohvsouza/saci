@@ -1,52 +1,26 @@
-# Compile-time named route helpers (G4).
-#
-# Crystal has no runtime `method_missing`, so `posts_path` cannot be produced
-# from a runtime `Router#draw` block. `Saci::Routes.define` reads the route
-# declarations with macros and generates ordinary Crystal methods:
+# Compile-time named route helpers. Crystal has no runtime `method_missing`, so
+# `Saci::Routes.define` reads route declarations with macros and generates
+# ordinary methods:
 #
 # ```
 # Saci::Routes.define AppRoutes do |r|
 #   r.root HomeController, :index
 #   r.resources "posts", PostsController do |s|
-#     s.member { |m| m.post :upvote }    # upvote_post_path
-#     s.collection { |c| c.get :search } # search_posts_path
+#     s.member { |m| m.post :upvote } # upvote_post_path
 #     s.resources "comments", CommentsController
-#   end
-#   r.namespace :admin do |a|
-#     a.resources "posts", Admin::PostsController
 #   end
 # end
 #
-# AppRoutes.posts_path                   # "/posts"
-# AppRoutes.post_path(12)                # "/posts/12"
-# AppRoutes.post_path(id: 12)            # "/posts/12"
-# AppRoutes.post_comments_path(3)        # "/posts/3/comments"
-# AppRoutes.new_post_comment_path(3)     # "/posts/3/comments/new"
-# AppRoutes.edit_post_comment_path(3, 9) # "/posts/3/comments/9/edit"
-# AppRoutes.admin_posts_path             # "/admin/posts"
-# AppRoutes.upvote_post_path(4)          # "/posts/4/upvote"
-# AppRoutes.search_posts_path            # "/posts/search"
+# AppRoutes.posts_path    # "/posts"
+# AppRoutes.post_path(12) # "/posts/12"
 # ```
 #
-# `AppRoutes.router` builds (and memoizes) the real `Saci::Router`; route
-# dispatch is still the runtime router. `AppRoutes.draw(router)` adds the
-# same routes to an existing router, and `AppRoutes.activate!` makes it the
-# current router for controller/view helpers.
-#
-# Supported inside `define`:
-# * `root`, all verb routes (`as:` required for a helper name),
-# * `resources` (with `only:`, `except:`, `as:`, `path:`),
-# * nested `resources` and singular `resource`,
-# * `member`/`collection` (default Rails names + custom `as:`),
-# * `shallow do ... end` / `resources ..., shallow: true` (member helpers
-#   drop the parent prefix, matching the runtime routes),
-# * `namespace` (name prefix) and `scope` with `as:`.
-#
-# `direct` names get a generated helper, but the custom path block is still
-# evaluated by the runtime router. Not expanded by the macro (runtime
-# `path_for` still works for them): `concern`/`concerns`, `resolve`, `mount`,
-# and routes produced by arbitrary Ruby-style runtime code. Use
-# `AppRoutes.path_for("name")` for those.
+# `AppRoutes.router` builds and memoizes the real `Saci::Router`;
+# `draw(router)` adds routes to an existing router; `activate!` makes it
+# current. Supports `root`, verb routes, `resources`/`resource`, nesting,
+# `member`/`collection`, `shallow`, `namespace` and `scope`. Custom `direct`
+# paths get helpers; `concern`/`mount`/runtime routes are not expanded (use
+# `AppRoutes.path_for`).
 module Saci
   module Routes
     # Defines a module with compile-time `*_path` helpers plus a memoized
@@ -129,8 +103,7 @@ module Saci
       end
     end
 
-    # Routes the macro does not understand are ignored here; the runtime
-    # router still sees them through `block.body`.
+    # Unhandled routes are ignored here; the runtime router still sees them.
     macro __emit_route(call, name_prefix = nil)
       {% prefix = name_prefix || "" %}
       {% name = call.name.id.stringify %}
@@ -165,9 +138,8 @@ module Saci
       {% end %}
     end
 
-    # Emits one `def self.<helper>(*args, **params)` delegating to the
-    # router registry. `@type.has_method?` keeps repeated declarations from
-    # redefining the same method.
+    # Emits a helper method delegating to the router registry; repeated
+    # declarations do not redefine it.
     macro __emit_helper(helper, route_name = nil)
       {% route = route_name || helper %}
       {% route_literal = "#{route.id}" %}

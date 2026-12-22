@@ -2,30 +2,20 @@ require "http/server"
 require "http/server/handler"
 
 module Saci
-  # HTTP middleware (the ActionDispatch / Rack-middleware equivalent).
-  #
-  # A middleware is a normal Crystal `HTTP::Handler`: it can inspect/modify the
-  # request and response and must either finish the response itself or call
-  # `call_next(context)` to continue down the chain. The terminal handler is
-  # always the router (`Saci::Handler`).
+  # HTTP middleware. A middleware is a normal Crystal `HTTP::Handler`; call
+  # `call_next(context)` to continue down the chain (the terminal handler is the
+  # router, `Saci::Handler`).
   #
   # ```
   # Saci.configure do |config|
   #   config.middleware.use MyAuthHandler.new(secret: ENV["SECRET"])
-  #   config.middleware.use TimingHandler, header: "X-Timing"
   #   config.middleware.insert_before Saci::Middleware::Static, RequestId.new
   #   config.middleware.swap Saci::Middleware::Compression, MyCompressor.new
-  #   config.middleware.delete Saci::Middleware::HostAuthorization
   # end
   # ```
   #
-  # `use Class, **options` is compiled into `Class.new(**options)`, so every
-  # option is a normal Crystal named argument. Crystal cannot splat a runtime
-  # `Hash` into keyword arguments; `use Class, options_hash` instead calls
-  # `Class.new(options_hash)` and works with a matching
-  # `initialize(options : Hash(K, V))`. The contract is: pass an `HTTP::Handler`
-  # instance, or a class with an `initialize(**options)` /
-  # `initialize(options : Hash(K, V))` matching the call site.
+  # `use Class, **options` compiles to `Class.new(**options)`; `use Class,
+  # options_hash` calls `Class.new(options_hash)`.
   module Middleware
     # Built-in middleware that can be disabled at runtime include this module.
     # `Saci::Middleware::Stack#build(terminal, skip_disabled: true)` omits
@@ -58,9 +48,8 @@ module Saci
         self
       end
 
-      # Appends `klass.new(options)` for middleware whose constructor takes a
-      # runtime options hash. The hash keeps its concrete type, so this works
-      # whenever the constructor accepts that exact hash type.
+      # Appends `klass.new(options)` for runtime options hashes (must match the
+      # constructor's exact hash type).
       def use(klass : T.class, options : Hash(K, V)) : self forall T, K, V
         @entries << klass.new(options).as(HTTP::Handler)
         self
@@ -214,8 +203,7 @@ module Saci
       {"localhost", "127.0.0.1", "::1", "0.0.0.0"}.includes?(host.downcase)
     end
 
-    # Small response helper shared by middleware. Sets the status, content type
-    # and body; callers do not need to remember the `Content-Length` dance.
+    # Sets status, content type and body on the response.
     def self.respond_text(response : HTTP::Server::Response, status : Int32, body : String,
                           content_type : String = "text/plain; charset=utf-8") : Nil
       response.status_code = status
@@ -225,9 +213,8 @@ module Saci
     end
 
     # True only when the client explicitly accepts HTML (`text/html` or
-    # `application/xhtml+xml`), as browser navigations do. Unlike
-    # `wants_html?`, `*/*` and a missing `Accept` (curl, API clients) do not
-    # count. The router uses it to pick an HTML 404 over its JSON body.
+    # `application/xhtml+xml`); unlike `wants_html?`, `*/*` and a missing
+    # `Accept` do not count. Used to pick an HTML 404 over a JSON body.
     def self.accepts_html?(request : HTTP::Request) : Bool
       accept = request.headers["Accept"]?
       return false unless accept

@@ -5,42 +5,20 @@ require "./record"
 
 module Saci
   module Throttle
-    # Database-backed fixed windows, shared by every process that points at
-    # the same database (web + worker, several app servers) without Redis.
+    # Database-backed fixed windows shared by every process pointing at the
+    # same database (web + workers, no Redis).
     #
     # ```
-    # # The primary database (resolved on every hit, like `:db` jobs):
     # Saci::Throttle.store = :db
-    #
-    # # A dedicated database, or a named one registered with
-    # # `Saci::Record.establish_connection`:
     # Saci::Throttle.store = Saci::Throttle::DbStore.new(url: ENV["THROTTLE_DATABASE_URL"])
     # Saci::Throttle.store = Saci::Throttle::DbStore.new(database: "cache")
     # ```
     #
-    # Every hit is one statement: an upsert that inserts the bucket or
-    # bumps its counter and returns the new count (`RETURNING` on
-    # SQLite/PostgreSQL, `LAST_INSERT_ID(expr)` on MySQL). Buckets carry
-    # their window, so counters never need resetting; rows whose window
-    # has ended are deleted by `prune`, which the store also runs by itself
-    # at most once per `prune_interval` per process.
-    #
-    # Schema (created by `ensure_schema!`, or from a migration with
-    # `Saci::Throttle::DbStore.create_table(self)`):
-    #
-    # ```sql
-    # CREATE TABLE saci_throttle_counters (
-    #   bucket     VARCHAR(255) PRIMARY KEY,
-    #   hits       BIGINT NOT NULL,
-    #   expires_at BIGINT NOT NULL -- epoch seconds
-    # );
-    # CREATE INDEX idx_saci_throttle_counters_expires_at ON saci_throttle_counters (expires_at);
-    # ```
-    #
-    # Hits use the database handle directly, never the caller's open
-    # transaction, so a rolled-back request still counts. On SQLite, avoid
-    # hitting the throttle while the same process holds a write
-    # transaction on that database: the hit waits for the busy timeout.
+    # Every hit is one upsert returning the new count; buckets carry their
+    # window and expired rows are pruned periodically. Uses the database handle
+    # directly, never the caller's transaction, so rolled-back requests still
+    # count. On SQLite avoid throttling while holding a write transaction on
+    # that database (the hit waits for busy_timeout).
     class DbStore < Store
       TABLE             = "saci_throttle_counters"
       MAX_BUCKET_BYTES  = 255
@@ -117,8 +95,7 @@ module Saci
         ensure_schema! if auto_schema
       end
 
-      # Creates the counters table on a handle (boot, specs, `db:prepare`
-      # hooks). Rerunnable.
+      # Creates the counters table on a handle. Rerunnable.
       def self.ensure_schema!(db : DB::Database | DB::Connection = Record.connection,
                               *,
                               table : String = TABLE,
@@ -126,15 +103,7 @@ module Saci
         new(db, table: table, adapter: adapter, auto_schema: false).ensure_schema!
       end
 
-      # Migration helper:
-      #
-      # ```
-      # class CreateSaciThrottleCounters < Saci::Record::Migration
-      #   def change
-      #     Saci::Throttle::DbStore.create_table(self)
-      #   end
-      # end
-      # ```
+      # Migration helper creating the counters table.
       def self.create_table(migration : Record::Migration, table : String = TABLE) : Nil
         migration.create_table(table, id: false) do |t|
           t.column :bucket, :string, null: false, primary_key: true

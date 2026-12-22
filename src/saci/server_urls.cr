@@ -1,17 +1,10 @@
 require "socket"
 
-# The "Local / Network" banner printed when the server starts, in the
-# spirit of Vite's dev server:
+# The "Local / Network" banner printed when the server starts.
 #
-# ```text
-# Saci listening on:
-#   Local:   http://localhost:3000/
-#   Network: http://192.168.15.10:3000/
-# ```
-#
-# Bound to every interface (`0.0.0.0` / `::`, e.g. `saci serve --host`), it
-# lists this machine's IPv4 addresses, so another device on the local network
-# can open the app. Bound to loopback, it says how to expose it.
+# Bound to every interface (`0.0.0.0` / `::`), it lists this machine's IPv4
+# addresses so another device on the local network can open the app; bound to
+# loopback, it says how to expose it.
 module Saci::ServerUrls
   {% unless flag?(:win32) %}
     lib LibSaciIfaddrs

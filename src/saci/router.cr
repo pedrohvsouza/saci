@@ -3,70 +3,26 @@ require "./routes_macro"
 require "./tenant"
 
 module Saci
-  # Rails-like router (ActionDispatch equivalent).
+  # Router mapping routes to `ControllerClass, :action`. Dispatch is static:
+  # the router stores controller class and action name, instantiates per
+  # request and calls `call_action`.
   #
   # ```
   # router = Saci::Router.new
   # router.draw do |r|
   #   r.get "/hello", HelloController, :index
-  #   r.post "/users", UsersController, :create
   #   r.resources "posts", PostsController
-  #   r.resources "stories", StoriesController do |s|
-  #     s.member do |m|
-  #       m.post :upvote # POST /stories/:id/upvote -> #upvote
-  #       m.post :flag
-  #     end
-  #     s.collection do |c|
-  #       c.get :search # GET /stories/search -> #search
-  #     end
-  #   end
-  #   r.get "/t/:tag", HomeController, :tag, constraints: {"tag" => /[^,.\/]+/}
-  #   r.redirect("/u/:username", to: "/~%{username}", status: 301)
   #   r.get "/top(/:length(/page/:page))", HomeController, :top
-  #   r.get "/domains/:id(.:format)", HomeController, :for_domain
+  #   r.redirect("/u/:username", to: "/~%{username}", status: 301)
   #   r.root HomeController, :index
-  #   r.resources "posts", PostsController, as: :articles
-  #   r.get "/health", HealthController, :show, as: :health
-  #   r.namespace(:mod, mod: "Mod") do |m|
-  #     m.get "/stats", Mod::StatsController, :index
-  #   end
-  #   r.get("/ping") { |ctx, params| ctx.response.print("pong") }
-  #   r.websocket("/live") { |ws, ctx, params| ws.send("hi") }
-  #   r.cable "/cable", ChatChannel
-  #   r.fallback ErrorsController, :not_found
   # end
   # ```
   #
-  # Routes map to `ControllerClass, :action`. Dispatch itself is fully
-  # static (see `Saci::Controller`): the router stores the controller
-  # *class* and the action *name*, instantiates the controller per
-  # request, runs before filters, then calls `call_action`, which every
-  # controller subclass implements via compiler-generated code.
-  #
-  # Segment notes:
-  # * `:name` matches one path segment (`[^/]+`); it may sit inside a
-  #   larger segment with static prefix/suffix literals anywhere in the
-  #   segment (`/~:username`, `/@:username`, `/avatars/:username_size.png`
-  #   where `.png` is a literal suffix, `/:name.json`, `:a_:b` multi-param).
-  #   The parser splits each segment on `:` keeping prefix/suffix literals
-  #   (escaped) around each `(?<name>[^/]+)` capture.
-  # * `*name` matches the rest of the path (wildcard).
-  # * `(...)` groups are optional: each route expands to every combination
-  #   (most specific first), so `/top(/:length(/page/:page))` serves `/top`,
-  #   `/top/3`, and `/top/3/page/2`. `(.:format)` fills `params["format"]`
-  #   (`?format=` works everywhere too).
-  # * `constraints:` (per route) and the `constraints` block scope segments
-  #   to a Regex, e.g. `{"tag" => /[^,.\/]+/}`.
-  # * `defaults:` fills params unconditionally, e.g. `{"format" => "rss"}`.
-  #
-  # Named routes: every declaration accepts `as:` and registers a name in
-  # the runtime registry (`router.path_for("post", 1)`). `resources`,
-  # `resource`, `namespace`, `root`, `member` and `collection` generate
-  # Rails-style names (`posts_path`, `new_post_path`, `edit_post_path`,
-  # `post_comments_path`, `admin_posts_path`, `search_posts_path`, ...).
-  # Compile-time `posts_path` methods are generated separately by
-  # `Saci::Routes.define` (see `routes_macro.cr`); Crystal cannot create
-  # methods from a runtime `draw` block.
+  # `:name` matches one segment (may sit inside a larger segment with literal
+  # prefix/suffix), `*name` matches the rest, `(...)` expands optional groups
+  # to combinations, `constraints:` scopes segments to Regexes, and `defaults:`
+  # fills params. Named routes (`as:`) feed `path_for`/`url_for`;
+  # `Routes.define` generates compile-time helpers.
   class Router
     alias Handler = Proc(HTTP::Server::Context, Params, Nil)
     alias WsHandler = Proc(HTTP::WebSocket, HTTP::Server::Context, Params, Nil)
@@ -177,11 +133,8 @@ module Saci
     end
 
     # Scope for the `resources ... do |s|` block: `member`/`collection`
-    # route builders plus nested `resources` (`/stories/:story_id/...`).
-    #
-    # Naming state is carried separately from the path so nested routes get
-    # Rails names (`post_comments_path`, `post_comment_path`) even though
-    # the path is `/posts/:post_id/comments`.
+    # builders plus nested resources. Naming state is separate from the path
+    # so nested helpers get conventional names.
     class ResourceScope
       def initialize(@router : Router, @path_name : String, @base : String, @controller : Controller.class,
                      @constraints : Hash(String, Regex)?, @defaults : Hash(String, String)?,
@@ -196,8 +149,7 @@ module Saci
         yield CollectionScope.new(@router, @base, @controller, @constraints, @defaults, @name_base)
       end
 
-      # Rails `shallow do ... end`: member routes of descendants lose the
-      # parent prefix (`/comments/:id` instead of `/posts/:post_id/comments/:id`).
+      # `shallow` member routes of descendants lose the parent prefix.
       def shallow(& : ResourceScope ->) : Nil
         yield ResourceScope.new(@router, @path_name, @base, @controller, @constraints, @defaults,
           @name_base, @singular_base, true)
@@ -263,9 +215,8 @@ module Saci
       end
     end
 
-    # `POST /base/:id/upvote`-style member routes (`m.post :upvote` maps to
-    # `#upvote` on the resource's controller). `as:` overrides the generated
-    # helper name; the Rails default is `upvote_post` (nested: `upvote_post`).
+    # Member routes (`m.post :upvote` -> `POST /base/:id/upvote` -> `#upvote`).
+    # `as:` overrides the generated helper name.
     class MemberScope
       def initialize(@router : Router, @base : String, @controller : Controller.class,
                      @constraints : Hash(String, Regex)?, @defaults : Hash(String, String)?,
@@ -292,8 +243,7 @@ module Saci
         add("DELETE", name, action || name, name_as)
       end
 
-      # Custom member paths (`m.post("preview", OtherController, :show)`
-      # -> `POST base/:id/preview`).
+      # Custom member paths (`m.post("preview", OtherController, :show)`).
       def get(path : String, controller : Controller.class, action : Symbol, as name_as : String | Symbol? = nil) : Nil
         add_custom("GET", path, controller, action, name_as)
       end
@@ -329,7 +279,7 @@ module Saci
       end
     end
 
-    # `GET /base/search`-style collection routes (Rails name: `search_posts`).
+    # Collection routes (`GET /base/search`).
     class CollectionScope
       def initialize(@router : Router, @base : String, @controller : Controller.class,
                      @constraints : Hash(String, Regex)?, @defaults : Hash(String, String)?,
@@ -416,15 +366,13 @@ module Saci
     def draw(&block : self ->) : self
       yield self
       # Controllers/views resolve helpers through the most recently drawn
-      # router. Explicit `Saci::Routes.current_router = router` always wins.
+      # router.
       Saci::Routes.current_router = self
       self
     end
 
-    # Low-level registration. Also powers plain block routes:
-    #   r.add("GET", "/ping") { |ctx, params| ctx.response.print("pong") }
-    # Patterns with `(...)` optional groups expand to one route per
-    # combination (most specific first).
+    # Low-level registration (also powers plain block routes). Optional groups
+    # expand to one route per combination, most specific first.
     def add(http_method : String, pattern : String, constraints : Hash(String, Regex)? = nil, defaults : Hash(String, String)? = nil,
             name : String? = nil, controller : (Controller.class | Nil) = nil, action : Symbol? = nil,
             &handler : HTTP::Server::Context, Params ->) : Nil
@@ -441,8 +389,7 @@ module Saci
       register_named(name, full_pattern, http_method, controller, action, ds) if name
     end
 
-    # Controller route with a name, for scopes (member/collection) that do
-    # not want to repeat the dispatch block.
+    # Controller route with a name for member/collection scopes.
     def add_controller_route(http_method : String, pattern : String, controller : Controller.class, action : Symbol,
                              constraints : Hash(String, Regex)? = nil, defaults : Hash(String, String)? = nil,
                              name : String? = nil) : Nil
@@ -451,8 +398,7 @@ module Saci
       end
     end
 
-    # Adds a route and registers its helper name in one call. Public route
-    # methods below use `as:`; this lower-level form is for custom scopes.
+    # Adds a route and registers its helper name; for custom scopes.
     def add_named(http_method : String, pattern : String, name : String | Symbol,
                   controller : (Controller.class | Nil) = nil, action : Symbol? = nil,
                   constraints : Hash(String, Regex)? = nil, defaults : Hash(String, String)? = nil,
@@ -521,7 +467,7 @@ module Saci
       add("DELETE", path, constraints, defaults, name: normalize_name(name_as), &handler)
     end
 
-    # `root` is always named `root` (`admin_root` inside a namespace).
+    # `root` is named `root` (`admin_root` inside a namespace).
     def root(controller : Controller.class, action : Symbol, as name_as : String | Symbol? = nil) : Nil
       helper = name_as ? normalize_name(name_as) : prefixed_name("root")
       get("/", controller, action, as: helper)
@@ -533,24 +479,20 @@ module Saci
       get("/", constraints, defaults, as: helper, &handler)
     end
 
-    # Rails-style `resources`. Generates:
-    #   GET    /name          -> index
-    #   GET    /name/new      -> new
-    #   GET    /name/:id      -> show
-    #   POST   /name          -> create
-    #   PUT    /name/:id      -> update
-    #   PATCH  /name/:id      -> update
-    #   DELETE /name/:id      -> destroy
-    #   GET    /name/:id/edit -> edit
-    # (`new` registers before `show` so `/name/new` wins over `/:id`.)
-    # With a block, `member`/`collection` routes and nested resources:
-    #   r.resources "stories", StoriesController do |s|
-    #     s.member { |m| m.post :upvote }
-    #     s.collection { |c| c.get :search }
-    #     s.resources "suggestions", SuggestionsController, only: [:new, :create]
-    #   end
-    # `name_base:`/`singular_base:`/`path_name:` are internal hooks used by
-    # nested `ResourceScope`; application code normally only passes `as:`.
+    # `resources` generating index/new/show/create/update/destroy/edit routes
+    # (`new` registers before `show` so `/name/new` wins). With a block,
+    # `member`/`collection` routes and nested resources:
+    #
+    # ```
+    # r.resources "stories", StoriesController do |s|
+    #   s.member { |m| m.post :upvote }
+    #   s.collection { |c| c.get :search }
+    #   s.resources "suggestions", SuggestionsController, only: [:new, :create]
+    # end
+    # ```
+    #
+    # `name_base:`/`singular_base:`/`path_name:` are internal hooks; app code
+    # normally passes `as:`.
     def resources(name : String, controller : Controller.class, only : Array(Symbol)? = nil, except : Array(Symbol)? = nil,
                   as name_as : String | Symbol? = nil, constraints : Hash(String, Regex)? = nil,
                   defaults : Hash(String, String)? = nil, shallow : Bool = false, path : String? = nil,
@@ -565,7 +507,7 @@ module Saci
                   name_base : String? = nil, singular_base : String? = nil, path_name : String? = nil,
                   &block : ResourceScope ->) : Nil
       # Member/collection routes register first so e.g. GET /base/search
-      # wins over GET /base/:id (Rails order).
+      # wins over GET /base/:id.
       base = normalized_base(path || name)
       key_name = path_name || name
       plural_key = name_base || prefixed_name(name_as ? name_as.to_s : Router.route_key(key_name))
@@ -577,7 +519,7 @@ module Saci
     end
 
     # Singular resource: `/profile` (show/create/update/destroy),
-    # `/profile/new`, `/profile/edit`. No `:id`, no index.
+    # `/profile/new`, `/profile/edit`.
     def resource(name : String, controller : Controller.class, only : Array(Symbol)? = nil, except : Array(Symbol)? = nil,
                  as name_as : String | Symbol? = nil, constraints : Hash(String, Regex)? = nil,
                  defaults : Hash(String, String)? = nil, path : String? = nil,
@@ -610,8 +552,7 @@ module Saci
       singular_key = singular_base || prefixed_name(name_as ? Router.singularize(name_as.to_s) : Router.singularize(Router.route_key(key_name)))
       segment = last_segment(key_name)
 
-      # Shallow member routes live outside the nested parent path. Keep the
-      # namespace prefix (`/admin/comments/:id`) but drop `/posts/:post_id`.
+      # Shallow member routes keep the namespace prefix but not the parent.
       member_base = if shallow
                       "#{current_prefix}/#{segment}/:id"
                     else
@@ -674,15 +615,9 @@ module Saci
       base
     end
 
-    # Prefix all routes inside the block (like Rails `namespace`/`scope`).
-    # `mod:` records the Crystal module holding the controllers
-    # (documentation for readers; pass fully-qualified classes explicitly).
-    # Route helper names are prefixed (`admin_posts_path`) and a namespace
-    # root becomes `admin_root_path`.
-    #
-    #   r.namespace(:admin, mod: "Admin") do |a|
-    #     a.resources "posts", Admin::PostsController   # /admin/posts
-    #   end
+    # Prefixes routes inside the block. `mod:` records the Crystal module
+    # (documentation only; pass fully-qualified classes). Helper names are
+    # prefixed (`admin_posts_path`) and a namespace root becomes `admin_root_path`.
     def namespace(prefix : String | Symbol, mod : String? = nil, as name_as : String | Symbol? = nil,
                   path : String? = nil, constraints : Hash(String, Regex)? = nil,
                   defaults : Hash(String, String)? = nil, &block : self ->) : Nil
@@ -702,11 +637,8 @@ module Saci
       @defaults_stack.pop if defaults
     end
 
-    # Rails `scope`: path prefix only by default; `as:` adds a route-name
-    # prefix. `module:` is metadata (Crystal resolves constants at compile
-    # time, so pass fully-qualified controller classes).
-    #
-    #   r.scope(path: "admin", module: "Admin", as: :admin) { |s| ... }
+    # `scope`: path prefix only by default; `as:` adds a route-name prefix.
+    # `module:` is metadata (pass fully-qualified controller classes).
     def scope(prefix : String | Symbol, *, module mod : String? = nil, as name_as : String | Symbol? = nil,
               constraints : Hash(String, Regex)? = nil, defaults : Hash(String, String)? = nil,
               &block : self ->) : Nil
@@ -738,12 +670,8 @@ module Saci
       @defaults_stack.pop if defaults
     end
 
-    # Block-scoped default segment constraints
-    # (Rails `constraints id: /.../ do`):
-    #   r.constraints({"id" => /[^\/]+/}) do |c|
-    #     c.get "/domains/:id", HomeController, :for_domain
-    #   end
-    # Per-route `constraints:` override block defaults per segment.
+    # Block-scoped default segment constraints; per-route `constraints:`
+    # override block defaults per segment.
     def constraints(mapping : Hash(String, Regex), &block : self ->) : Nil
       @constraints_stack << mapping
       yield self
@@ -772,13 +700,7 @@ module Saci
       defaults(hash, &block)
     end
 
-    # Rails `concern`:
-    #   r.concern(:commentable) do |s|
-    #     s.member { |m| m.post :comment }
-    #   end
-    #   r.resources "posts", PostsController do |s|
-    #     s.concerns :commentable
-    #   end
+    # Reusable member/collection block applied with `s.concerns :name`.
     def concern(name : String | Symbol, &block : ResourceScope ->) : Nil
       @concerns[name.to_s] = block
     end
@@ -788,12 +710,8 @@ module Saci
       concern.call(scope)
     end
 
-    # Custom path generator. The block receives the named params hash; the
-    # generated helper name goes through `path_for`/`url_for` like any
-    # other route.
-    #
-    #   r.direct(:home) { |_params| "/" }
-    #   r.direct(:browse, required: ["category"]) { |p| "/c/#{p["category"]}" }
+    # Custom path generator: block receives named params; the helper goes
+    # through `path_for`/`url_for` like any other route.
     def direct(name : String | Symbol, path : String) : Nil
       helper = qualify_name(name.to_s)
       builder = Proc(Hash(String, String), String).new do |_params|
@@ -810,10 +728,8 @@ module Saci
         {} of String => String, block, required)
     end
 
-    # Rails `resolve`: map a model/type name to a route key for
-    # `polymorphic_path`.
-    #
-    #   r.resolve("Article", as: :post)     # Article -> post_path
+    # Maps a model/type name to a route key for `polymorphic_path`:
+    # `r.resolve("Article", as: :post)`.
     def resolve(type : String | Symbol, as route_name : String | Symbol) : Nil
       @resolved[type.to_s] = route_name.to_s
     end
@@ -826,13 +742,8 @@ module Saci
       @resolved[type.to_s]?
     end
 
-    # Mount another router at a path prefix. Routes (and their helper
-    # names, prefixed with `as:`) are copied into this router; the mounted
-    # router remains usable on its own.
-    #
-    #   blog = Saci::Router.new.draw { |r| r.resources "posts", PostsController }
-    #   app.mount blog, at: "/blog", as: :blog
-    #   app.path_for("blog_posts") # => "/blog/posts"
+    # Mounts another router at a path prefix. Routes (helpers prefixed with
+    # `as:`) are copied; the mounted router remains usable on its own.
     def mount(router : Router, at path : String, as name_as : String | Symbol? = nil) : Nil
       prefix = normalize_prefix(path)
       name_prefix = name_as ? name_as.to_s : (last_segment(path).presence || "")
@@ -841,8 +752,7 @@ module Saci
         regex, names = self.class.compile(new_pattern)
         mounted_router = router
         handler = Handler.new do |ctx, params|
-          # Controllers inside the mounted router should see its own helper
-          # names (`posts_path`), not the parent's `blog_posts`.
+          # Mounted controllers see their own helper names, not the parent's.
           Saci::Routes.current_router = mounted_router
           route.handler.call(ctx, params)
           nil
@@ -869,10 +779,8 @@ module Saci
       @mounted_routers << {prefix, router}
     end
 
-    # Redirect route (Rails `to: redirect(...)` as a first-class DSL).
-    # Placeholders take path params in both `:name` and `%{name}` styles:
-    #   r.redirect("/upvoted", to: "/upvoted/stories")
-    #   r.redirect("/u/:username", to: "/~%{username}", status: 301)
+    # Redirect route; placeholders take path params in `:name` and `%{name}`
+    # styles.
     def redirect(from : String, *, to : String, status : Int32 | Symbol = 302, constraints : Hash(String, Regex)? = nil) : Nil
       code = status.is_a?(Symbol) ? Controller.status_code_for(status) : status
       get(from, constraints: constraints) do |ctx, params|
@@ -894,11 +802,8 @@ module Saci
       @fallback = Handler.new { |ctx, p| handler.call(ctx, p); nil }
     end
 
-    # Raw socket route (escape hatch):
-    #   r.websocket("/live") { |ws, ctx, params| ws.send("hi") }
-    #
-    # ActionCable-style multiplexed endpoint:
-    #   r.cable "/cable", ChatChannel, NotificationsChannel
+    # Raw socket route; `r.cable "/cable", ChatChannel` is the multiplexed
+    # endpoint.
     def websocket(path : String, &handler : HTTP::WebSocket, HTTP::Server::Context, Params ->) : Nil
       full = normalize_pattern(path)
       regex, names = self.class.compile(full)
@@ -940,8 +845,8 @@ module Saci
       nil
     end
 
-    # Rails-style `Rack::MethodOverride`: POST forms tunnel PUT/PATCH/DELETE
-    # through a hidden `_method` param (also what `form_with`/`link_to` emit).
+    # POST forms tunnel PUT/PATCH/DELETE through a hidden `_method` param (what
+    # `form_with`/`link_to` emit).
     def override_method(request : HTTP::Request, params : Params) : String?
       return nil unless request.method == "POST"
       return nil unless raw = params["_method"]?
@@ -980,7 +885,7 @@ module Saci
 
     private def dispatch_action(controller : Controller.class, action : Symbol, ctx : HTTP::Server::Context, params : Params) : Nil
       ctrl = controller.new(ctx, params, action)
-      # Secure defaults first so filters/actions can still override them.
+      # Secure defaults first so filters/actions can override them.
       SecureHeaders.apply!(ctx.response)
       begin
         if ctrl.run_before_filters(action)
@@ -998,8 +903,7 @@ module Saci
         raise ex unless ctrl.run_rescue(ex)
       end
       ctrl.run_after_filters(action)
-      # Persist session/flash (headers flush lazily at close, so this is
-      # safe even after the action rendered).
+      # Persist session/flash (headers flush lazily at close, safe after render).
       ctrl.persist_session!
       unless ctrl.performed?
         ctx.saci_error_response = true
@@ -1009,10 +913,9 @@ module Saci
       end
     end
 
-    # Segment trie per HTTP method plus one combined by declaration order.
-    # Literal segments are exact matches; unconstrained dynamic segments share
-    # a single branch; constrained/glob routes are checked by regex at the
-    # node reached by their safe prefix.
+    # Segment trie per HTTP method plus one combined in declaration order.
+    # Literal segments match exactly; constrained/glob routes are checked by
+    # regex at the node reached by their safe prefix.
     private enum TrieMode
       Static
       Direct
@@ -1172,9 +1075,7 @@ module Saci
       dynamic ? :dynamic : :literal
     end
 
-    # The literal text a route's pattern starts with, but only when its
-    # regex provably begins with exactly that text (otherwise "", i.e. no
-    # pre-filter).
+    # Literal prefix a route's regex provably starts with ("" otherwise).
     def self.literal_prefix(route : Route) : String
       pattern = route.pattern
       cut = pattern.each_char_with_index { |c, i| break i if c == ':' || c == '*' || c == '(' } || pattern.size
@@ -1182,7 +1083,7 @@ module Saci
       route.regex.source.starts_with?("^" + Regex.escape(prefix)) ? prefix : ""
     end
 
-    # A `HEAD` with no route of its own uses the `GET` route (as Rails does);
+    # A `HEAD` with no route of its own uses the `GET` route;
     # `Middleware::Head` drops the body.
     def find(method : String, path : String) : {Route, Hash(String, String)}?
       verb = upcase_method(method)
@@ -1379,17 +1280,13 @@ module Saci
     end
 
     # Runtime named-route builder. Positional arguments fill required path
-    # params in declaration order; named params fill by name. Extra params
-    # become a query string (arrays repeat keys):
+    # params in declaration order; named params fill by name; extras become a
+    # query string (arrays repeat keys):
     #
     # ```
-    # router.path_for("post", 12)                  # /posts/12
-    # router.path_for(:post, id: 12, page: 2)      # /posts/12?page=2
-    # router.path_for(:post, 12, tags: ["a", "b"]) # /posts/12?tags[]=a&tags[]=b
+    # router.path_for("post", 12)             # /posts/12
+    # router.path_for(:post, id: 12, page: 2) # /posts/12?page=2
     # ```
-    #
-    # `*_path`/`*_url` methods with compile-time names come from
-    # `Saci::Routes.define` (see `routes_macro.cr`).
     def path_for(route_name : String | Symbol, *args, **params) : String
       key = route_name.to_s
       if direct = @direct_routes[key]?
@@ -1437,9 +1334,8 @@ module Saci
       apply_script_name(RouteHelpers.build_path(route.pattern, required, path_params, params))
     end
 
-    # Hash-based form used by polymorphic helpers (Crystal cannot construct
-    # a dynamic NamedTuple for `**`). Path params are positional-ordered by
-    # the pattern; `extra` becomes the query string.
+    # Hash-based form used by polymorphic helpers (path params ordered by the
+    # pattern; `extra` becomes the query string).
     def path_for_params(route_name : String | Symbol, path_params : Hash(String, String),
                         extra : Hash(String, String) = {} of String => String) : String
       key = route_name.to_s
@@ -1466,13 +1362,9 @@ module Saci
       apply_script_name(RouteHelpers.build_path(route.pattern, required, values, extra))
     end
 
-    # Path (relative) from a controller/action pair using the route table.
-    # This is a static lookup, not a Ruby-style `send`.
-    #
-    # ```
-    # router.url_for(controller: PostsController, action: :show, id: 12)
-    # # => "/posts/12"
-    # ```
+    # Path from a controller/action pair using the route table:
+    # `router.url_for(controller: PostsController, action: :show, id: 12)`
+    # => `"/posts/12"`.
     def url_for(route_name : String | Symbol, *args, **params) : String
       if route_name.is_a?(String) && (route_name.starts_with?("/") || route_name.starts_with?("http://") || route_name.starts_with?("https://"))
         return append_query(route_name, params)
@@ -1548,8 +1440,7 @@ module Saci
         end
       end
       return nil if candidates.empty?
-      # Prefer GET for read actions and PATCH for update (same path either
-      # way, but a deterministic choice makes introspection stable).
+      # Prefer GET for reads and PATCH for update for stable introspection.
       preferred = action == :update ? "PATCH" : "GET"
       candidates.find { |route| route.http_method == preferred } || candidates.first
     end
@@ -1578,9 +1469,8 @@ module Saci
       "#{script_name}#{path}"
     end
 
-    # Shared, never mutated: request logging reads it only when logging, and
-    # `Params.build` only iterates path params. Callers of `find`/`find_path`
-    # must treat the returned hash as read-only.
+    # Shared and never mutated; callers of `find`/`find_path` must treat the
+    # returned hash as read-only.
     EMPTY_PATH_PARAMS   = {} of String => String
     EMPTY_LOGGED_PARAMS = {} of String => String
 
@@ -1632,7 +1522,7 @@ module Saci
             logged_path_params = path_params
           end
           method = override_method(request, params) || request.method
-          # Reuse the first lookup unless `_method` changed the verb.
+          # Reuse lookup unless `_method` changed the verb.
           found = same_method?(path_match[0].http_method, method) ? path_match : find(method, path)
           if found
             route, _ = found
@@ -1663,9 +1553,8 @@ module Saci
       end
     end
 
-    # Unmatched route (no `fallback`). Browsers (`Accept: text/html`) get
-    # the app's `public/404.html` (or a built-in page); everyone else keeps
-    # the JSON body. `r.fallback Controller, :action` takes over entirely.
+    # Unmatched route: browsers get `public/404.html` (or a built-in page);
+    # others get the JSON body. `r.fallback` takes over entirely.
     private def render_not_found(context : HTTP::Server::Context, method : String, path : String) : Nil
       context.saci_error_response = true
       response = context.response
@@ -1680,14 +1569,12 @@ module Saci
     end
 
     private def handle_handler_error(context : HTTP::Server::Context, request : HTTP::Request, path : String, ex : Exception) : Nil
-      # The client went away mid-response: there is nobody to answer, and a
-      # lost client is routine, not a server error.
+      # Client went away mid-response; a lost client is routine, not a 500.
       if ex.is_a?(HTTP::Server::ClientError) || context.response.closed?
         Saci.logger.debug { "client gone during #{request.method} #{path}: #{ex.message}" }
         return
       end
-      # Too late for an error page (the status line is already out): only
-      # report it. Setting a status now would raise and hide this error.
+      # Too late for an error page (status line already out): only report it.
       if context.response.@wrote_headers
         render_server_error(context, request, path, ex)
         return
@@ -1709,8 +1596,7 @@ module Saci
         context.response.content_type = "application/json"
         context.response.print({error: ex.message}.to_json)
       when RoutingError
-        # Rails renders `ActionController::RoutingError` (and the common
-        # `not_found!` helper built on it) as 404, not 500.
+        # `RoutingError` (and `not_found!`) renders as 404, not 500.
         context.saci_exception = ex
         context.response.status_code = 404
         context.response.content_type = "application/json"
@@ -1724,8 +1610,8 @@ module Saci
       end
     end
 
-    # Status from `rescue_responses`. Server errors (5xx) keep the
-    # exception message out of the body, like `render_server_error`.
+    # Status from `rescue_responses`. 5xx responses keep the exception message
+    # out of the body.
     private def render_rescue_response(context : HTTP::Server::Context, status : Int32, ex : Exception) : Nil
       context.saci_exception = ex
       Saci.logger.error(exception: ex) { "#{ex.class} rendered as #{status}" } if status >= 500
@@ -1782,8 +1668,7 @@ module Saci
       Saci.logger.info { Saci.request_log_line(request.method, path, context.response.status_code, elapsed, params, request_id, path_params, sql_count, sql_ms) }
     end
 
-    # Human/CLI-oriented table. Helper names are appended when registered so
-    # `saci routes --expanded` can do plain string matching on this output.
+    # Human/CLI table; helper names are appended when registered.
     def routes_table : Array(String)
       @routes.map do |route|
         line = "#{route.http_method.ljust(6)} #{route.pattern}"
@@ -1792,8 +1677,7 @@ module Saci
       end
     end
 
-    # `{verb, path, "Controller#action"}` for every route, websocket route
-    # and the fallback, as `saci routes --boot` prints them.
+    # `{verb, path, "Controller#action"}` for every route and the fallback.
     def route_rows : Array(Tuple(String, String, String))
       rows = @routes.map do |route|
         target = if controller = route.controller
@@ -1808,7 +1692,7 @@ module Saci
       rows
     end
 
-    # Structured, one-line-per-route view for CLI consumers.
+    # One-line-per-route view for CLI consumers.
     def routes_table_expanded : Array(String)
       @routes.map do |route|
         controller = route.controller.try(&.name) || "(block)"
@@ -1852,16 +1736,13 @@ module Saci
       name.try { |value| qualify_name(value.to_s) }
     end
 
-    # Applies the namespace/scope name prefix unless the caller already
-    # supplied a fully-qualified name (resources compute theirs with the
-    # prefix included).
     private def qualify_name(name : String) : String
       prefix = @name_prefix_stack.join("_")
       return name if prefix.empty? || name == prefix || name.starts_with?("#{prefix}_")
       "#{prefix}_#{name}"
     end
 
-    # `new_admin_post`, `edit_admin_post` (action prefix first, Rails order).
+    # `new_admin_post`, `edit_admin_post` (action prefix first).
     private def action_name(action : String, base : String) : String
       "#{action}_#{base}"
     end
@@ -1889,8 +1770,7 @@ module Saci
       return unless name
       key = name
       if existing = @named_routes[key]?
-        # Same name/path for multiple verbs (index/create, show/update/destroy)
-        # shares one helper entry.
+        # Same name/path for multiple verbs shares one helper entry.
         unless existing.http_methods.includes?(http_method.upcase)
           existing.http_methods << http_method.upcase
         end
@@ -1907,8 +1787,7 @@ module Saci
       RouteHelpers.pluralize(word)
     end
 
-    # `resources` name key. Accepts a path-ish string; only the last segment
-    # matters. `posts` -> `posts`, `categories` stays plural.
+    # Resources name key from the last path segment (`categories` stays plural).
     def self.route_key(name : String) : String
       last = name.split('/').reject(&.empty?).last? || name
       last = last.split(':').last if last.includes?(':')
@@ -1921,15 +1800,9 @@ module Saci
       Router.join_path(current_prefix, pattern)
     end
 
-    # Joins a scope/namespace/mount prefix and a route path. As in Rails,
-    # `"/"` (or `""`) inside a scope is the scope's own path: `get "/"`
-    # under `scope(":locale")` registers `/:locale`, not `/:locale/`, and
-    # `root` inside `namespace :admin` is `/admin`. A top-level `"/"`
-    # stays `/`. Requests are matched exactly, so `/pt/` does not match
-    # `/:locale` (no route matches a trailing slash it does not declare).
-    # A relative path gets its separator (`"posts"` under `/admin` is
-    # `/admin/posts`); one starting with `(` or `.` attaches directly, so
-    # `"(/:page)"` and `".:format"` still extend the prefix.
+    # Joins scope/namespace/mount prefix and route path. Inside a scope,
+    # `"/"`/`""` is the scope's own path; relative paths gain a separator, paths
+    # starting with `(` or `.` attach directly.
     def self.join_path(prefix : String, pattern : String) : String
       first = pattern[0]?
       separator = first && (first.alphanumeric? || first.in?(':', '*', '_', '-', '~')) ? "/" : ""
@@ -1947,9 +1820,7 @@ module Saci
       p.ends_with?("/") ? p[0...-1] : p
     end
 
-    # Expands `(...)` optional groups to every combination, most specific
-    # first (so `/d/:id(.:format)` registers the `:format` route before the
-    # bare one — first match wins).
+    # Expands `(...)` optional groups to every combination, most specific first.
     def self.expand_optional(pattern : String) : Array(String)
       m = pattern.match(/\(([^()]+)\)/)
       return [pattern] unless m
@@ -1959,8 +1830,7 @@ module Saci
       (expand_optional(with_inner) + expand_optional(without)).sort_by!(&.size).reverse!
     end
 
-    # Fills `:name` and `%{name}` placeholders from params (missing keys
-    # keep their literal text).
+    # Fills `:name` and `%{name}` placeholders from params.
     def self.interpolate(target : String, params : Params) : String
       interpolate_colons(interpolate_percents(target, params), params)
     end
@@ -2004,10 +1874,8 @@ module Saci
     end
 
     private def self.compile_segment(seg : String, names : Array(String), constraints : Hash(String, Regex)?) : String
-      # Generalized: static prefix/suffix literals may appear anywhere
-      # around/between params in one segment. Split on ':' keeping
-      # literals (e.g. "~:username" -> "~" + param, ":a.png" -> param +
-      # ".png", ":a_:b.png" -> param + "_" + param + ".png").
+      # Static prefix/suffix literals may appear around/between params in one
+      # segment (e.g. "~:username", ":a.png", ":a_:b.png").
       return Regex.escape(seg) unless seg.includes?(':') || seg.includes?('*')
       return Regex.escape(seg) unless seg.includes?(':') || seg.includes?('*')
       io = IO::Memory.new
@@ -2045,10 +1913,8 @@ module Saci
     end
   end
 
-  # Multidb test helper (defined here so `saci`-requiring apps get it
-  # without touching `record/` in this task): truncates every table on
-  # every connected database (primary + named). Call in `before_each`
-  # for multidb apps; single-DB apps keep using `clean_database!`.
+  # Multidb test helper: truncates every table on every connected database
+  # (primary + named). Call in `before_each`; single-DB apps use `clean_database!`.
   module Record
     def self.clean_all! : Nil
       configuration_names.each do |name|

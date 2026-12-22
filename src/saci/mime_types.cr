@@ -2,12 +2,11 @@ require "mime"
 
 module Saci
   # Content types by file extension for files Saci serves (static files and
-  # `send_file`). Extends Crystal's `MIME` registry with types it lacks;
-  # `register` adds or overrides one for the app.
+  # `send_file`). Extends Crystal's `MIME` registry; `register` adds or
+  # overrides one for the app.
   #
   # ```
   # Saci::MimeTypes.register(".fgb", "application/vnd.flatgeobuf")
-  # Saci::MimeTypes.from_filename("city.pmtiles") # => "application/vnd.pmtiles"
   # ```
   module MimeTypes
     DEFAULTS = {

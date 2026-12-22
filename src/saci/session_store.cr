@@ -15,27 +15,18 @@ module Saci
 
   # Pluggable session backend (`Saci::Session.store = ...`).
   #
-  # The default is `CookieStore` — the historical Saci behavior (signed, or
-  # AES-256-GCM encrypted when `Session.encrypt = true`, JSON payload in
-  # `_saci_session`). `CacheStore` keeps only a signed session id in the
-  # cookie and stores data in `Saci::Cache` (memory or Redis). `MemoryStore`
-  # is a self-contained in-process store with lazy expiry/GC. `DatabaseStore`
-  # uses a `saci_sessions` table (`id`, `data`, `updated_at` epoch milliseconds)
-  # and works on SQLite/PostgreSQL/MySQL through `Saci::Record`'s adapter-aware
-  # execution helpers.
+  # `CookieStore` stores the signed/encrypted payload in the cookie;
+  # `CacheStore` keeps data in `Saci::Cache`, `MemoryStore` in-process, and
+  # `DatabaseStore` in a `saci_sessions` table.
   #
   # ```
-  # Saci::Session.store = Saci::SessionStore::CookieStore.new(
-  #   expire_after: 2.hours, secure: true, httponly: true,
-  #   same_site: :lax, path: "/", domain: nil)
-  #
+  # Saci::Session.store = Saci::SessionStore::CookieStore.new(expire_after: 2.hours, secure: true)
   # Saci::Session.store = Saci::SessionStore::CacheStore.new(expire_after: 30.minutes)
-  # Saci::Session.store = Saci::SessionStore::DatabaseStore.new # Saci::Record.connection
+  # Saci::Session.store = Saci::SessionStore::DatabaseStore.new
   # ```
   #
-  # Cookie attributes (`secure`, `httponly`, `same_site`, `path`, `domain`)
-  # apply to every store. `expire_after` sets both the server-side TTL and
-  # the cookie expiry.
+  # Cookie attributes apply to every store; `expire_after` sets server TTL and
+  # cookie expiry.
   abstract class SessionStore
     property expire_after : Time::Span?
     property secure : Bool
@@ -99,8 +90,8 @@ module Saci
       end
     end
 
-    # Historical cookie store: the payload is the session itself, signed or
-    # (when `Session.encrypt` is on) AES-GCM encrypted.
+    # Cookie store: the payload is the session itself, signed or AES-GCM
+    # encrypted when `Session.encrypt` is on.
     class CookieStore < SessionStore
       MAX_BYTES = 4096
 
@@ -390,20 +381,9 @@ module Saci
       end
     end
 
-    # Database-backed sessions. Table shape (created lazily):
-    #
-    # ```sql
-    # CREATE TABLE saci_sessions (
-    #   id VARCHAR(255) PRIMARY KEY,
-    #   data TEXT NOT NULL,
-    #   updated_at BIGINT NOT NULL   -- epoch milliseconds
-    # )
-    # ```
-    #
-    # Pass a connection explicitly, or let the store use
-    # `Saci::Record.connection`; `url:` opens (and owns) a raw `DB` handle
-    # when the ORM is not configured. SQL identifiers are quoted per adapter
-    # and placeholders are rewritten for PostgreSQL by `Saci::Record`.
+    # Database-backed sessions in `saci_sessions` (`id`, `data`, `updated_at`
+    # epoch ms), created lazily. Pass a connection or use
+    # `Saci::Record.connection`; `url:` opens an owned raw `DB` handle.
     class DatabaseStore < SessionStore
       DEFAULT_TABLE = "saci_sessions"
 
