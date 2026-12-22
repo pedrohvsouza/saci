@@ -26,13 +26,6 @@ module Saci
       Saci.raise_on_open_redirects = value
     end
 
-    # Overridable defaults for `full_url_for` (Rails `default_url_options`).
-    # Return `{"protocol" => ..., "host" => ...}`; the default reflects the
-    # current request.
-    def default_url_options : Hash(String, String)
-      {"protocol" => request.protocol, "host" => request.host_with_port}
-    end
-
     # Absolute URL for a relative path (Rails `url_for`-lite; named routes
     # live in the router/URL-helpers layer). Absolute URLs pass through.
     #

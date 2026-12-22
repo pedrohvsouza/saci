@@ -41,6 +41,7 @@ class ExtrasSecurityController < Saci::Controller
     render json: {
       nonce:  csp_nonce,
       meta:   csp_meta_tag,
+      named:  csp_meta_tag("custom-nonce"),
       header: response.headers["Content-Security-Policy"]?,
     }
   end
@@ -513,6 +514,7 @@ describe "CSP nonces" do
       first["nonce"].as_s.should_not be_empty
       first["header"].as_s.should contain("'nonce-#{first["nonce"].as_s}'")
       first["meta"].as_s.should contain(%(content="#{first["nonce"].as_s}"))
+      first["named"].as_s.should contain(%(<meta name="custom-nonce" content="#{first["nonce"].as_s}">))
       first["nonce"].as_s.should_not eq(second["nonce"].as_s)
     end
   end

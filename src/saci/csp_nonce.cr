@@ -128,8 +128,12 @@ module Saci
       SecureHeaders.set_csp_directives(response, directives)
     end
 
-    def csp_meta_tag(name : String = "csp-nonce") : String
-      SecureHeaders.csp_meta_tag(response, name)
+    def csp_meta_tag(name : String = "csp-nonce", *, nonce : String? = nil, policy : String? = nil) : String
+      if nonce || policy
+        Views.csp_meta_tag(nonce: nonce, policy: policy, name: name)
+      else
+        SecureHeaders.csp_meta_tag(response, name)
+      end
     end
 
     # Per-response Permissions-Policy override. Features not listed keep the

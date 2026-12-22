@@ -1026,6 +1026,17 @@ describe "controller extras (integration)" do
 
     resp = session.not_nil!.get("/request/override")
     JSON.parse(resp.body)["full_url"].should eq("https://cdn.example.com/path")
+
+    defaults = Saci::RouteHelpers.default_url_options
+    defaults["host"] = "assets.example.com"
+    defaults["protocol"] = "https"
+    begin
+      resp = session.not_nil!.get("/request/info")
+      JSON.parse(resp.body)["full_url"].should eq("https://assets.example.com/x?y=1")
+    ensure
+      defaults.delete("host")
+      defaults.delete("protocol")
+    end
   end
 
   it "gates browsers with allow_browser (modern/allowlist/blocklist)" do
