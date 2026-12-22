@@ -33,7 +33,6 @@ module Saci
       end
     end
 
-    # Rails `content_security_policy_nonce` equivalent.
     def self.content_security_policy_nonce(response : HTTP::Server::Response) : String
       nonce_for(response)
     end
@@ -84,8 +83,8 @@ module Saci
       set_csp_header(response, policy)
     end
 
-    # `<meta name="csp-nonce" content="...">` for view layouts (Rails
-    # `csp_meta_tag`). Uses the same nonce as the CSP header.
+    # `<meta name="csp-nonce" content="...">` for view layouts.
+    # Uses the same nonce as the CSP header.
     def self.csp_meta_tag(response : HTTP::Server::Response, name : String = "csp-nonce") : String
       %(<meta name="#{name}" content="#{nonce_for(response)}">)
     end

@@ -4,7 +4,7 @@ require "./cable_wake"
 
 module Saci
   module Cable
-    # SQL layer for the DB-backed pub/sub adapter (G93/G164).
+    # SQL layer for the DB-backed pub/sub adapter.
     #
     # Schema (portable across SQLite/PostgreSQL/MySQL):
     #
@@ -191,7 +191,7 @@ module Saci
       end
     end
 
-    # DB-backed pub/sub (Solid Cable equivalent, G93/G164).
+    # DB-backed pub/sub.
     #
     # ```
     # db = DB.open("sqlite3://./app.db") # or postgres://…
@@ -474,7 +474,7 @@ module Saci
 
     alias SolidCable = DbServer
 
-    # PostgreSQL entry point (G282).
+    # PostgreSQL entry point.
     #
     # Without `listen_notify`, this works exactly like `DbServer`
     # (`adapter: :postgres`): every server polls the messages table every

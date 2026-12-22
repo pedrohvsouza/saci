@@ -14,7 +14,7 @@ class HTTP::Server::Context
 end
 
 module Saci
-  # Rails-like application boot (config.ru / `rails server` equivalent).
+  # Application boot: initializer lifecycle, handler chain and server startup.
   #
   # ```
   # router = Saci::Router.new.draw do |r|
@@ -127,8 +127,7 @@ module Saci
       Initializers.run_to_prepare!
     end
 
-    # Full handler chain as an array. Kept as a class method for backward
-    # compatibility with code that did `HTTP::Server.new(Application.handlers(router))`.
+    # Full handler chain as an array.
     def self.handlers(router : Router) : Array(HTTP::Handler)
       new(router).handlers
     end
@@ -206,9 +205,8 @@ module Saci
     end
   end
 
-  # Hook the optional error reporter into the router's existing server-error
-  # path without changing its response contract. `previous_def` preserves the
-  # development detail page / JSON fallback exactly as before.
+  # Hooks the optional error reporter into the router's server-error path and
+  # stores the exception on the context for `ShowExceptions`.
   class Router
     private def render_server_error(context : HTTP::Server::Context, request : HTTP::Request, path : String, ex : Exception) : Nil
       # Make the exception available to `ShowExceptions` (which only sees the

@@ -1,8 +1,8 @@
 require "yaml"
 
 module Saci
-  # Encrypted credentials (`config/credentials.yml.enc` + `config/master.key`),
-  # Rails-style. Values are nested YAML; `dig` reads dot paths:
+  # Encrypted credentials (`config/credentials.yml.enc` + `config/master.key`).
+  # Values are nested YAML; `dig` reads dot paths:
   #
   # ```
   # Saci::Credentials.dig("aws.access_key") # => "AKIA..." or nil
@@ -123,7 +123,6 @@ module Saci
       YAML::Any.new(hash)
     end
 
-    # Copy of *node* without the nested key, or nil when it is absent.
     private def self.remove(node : YAML::Any, keys : Array(String)) : YAML::Any?
       hash = node.as_h?.try(&.dup)
       return nil unless hash

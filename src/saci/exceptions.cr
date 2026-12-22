@@ -441,7 +441,7 @@ module Saci
     end
   end
 
-  # Optional global error reporter (`Rails.error` / Sentry hook equivalent).
+  # Optional global error reporter.
   # The router calls this for unhandled server errors. Reporting failures are
   # swallowed so a broken reporter cannot break the response.
   @@error_reporter : Proc(Exception, Nil)? = nil

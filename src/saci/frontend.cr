@@ -9,10 +9,8 @@ require "./pwa"
 require "./framework_assets"
 
 module Saci
-  # Additional Turbo tag helpers (G73). `turbo_frame_tag` already lives on
-  # `Saci::Turbo` and `Saci::Controller`; this file only adds the missing
-  # `Views` wrapper plus `turbo_stream_from` / generic `turbo_stream` tags, so
-  # there is still exactly one implementation of each helper.
+  # Additional Turbo tag helpers. `turbo_frame_tag` lives on
+  # `Saci::Turbo` and `Saci::Controller`.
   module Turbo
     # `<turbo-cable-stream-source>` for a Saci Cable stream. Unlike Rails
     # there is no signed stream name: the cable consumer reads `stream`.
@@ -68,7 +66,7 @@ module Saci
       Importmap.importmap_tags(manifest, preload: preload, groups: groups, nonce: nonce)
     end
 
-    # Rails-compatible alias for `importmap_tags`.
+    # Alias for `importmap_tags`.
     def self.javascript_importmap_tags(manifest : Importmap::Manifest = Importmap.default, preload : Bool = true, *, groups : Enumerable(Symbol) = Importmap::EMPTY_GROUPS, nonce : String? = nil) : String
       Importmap.importmap_tags(manifest, preload: preload, groups: groups, nonce: nonce)
     end
@@ -108,9 +106,7 @@ module Saci
     end
   end
 
-  # Controller wrappers so ECR templates can call the helpers directly. The
-  # existing `turbo_frame_tag` lives in turbo.cr and is intentionally not
-  # redefined here.
+  # Controller wrappers so ECR templates can call the helpers directly.
   #
   # Script tags get this request's CSP nonce when the response's policy
   # uses one (`'nonce'` in `script-src`, see `SecureHeaders.policy_nonce`)

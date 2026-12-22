@@ -6,7 +6,7 @@ require "uri"
 require "./socket_compaction"
 
 module Saci
-  # ActionCable-style WebSocket support (in-process pub/sub by default,
+  # WebSocket pub/sub support (in-process by default,
   # Redis fan-out across processes with `Cable::RedisServer`).
   #
   # ```
@@ -43,7 +43,7 @@ module Saci
     @@server : Server? = nil
     @@server_mutex = Mutex.new
 
-    # Connection identification hook (G203). Runs once per websocket
+    # Connection identification hook. Runs once per websocket
     # connection, before the `welcome` frame and before any subscription.
     # Call `connection.reject_unauthorized_connection` (or raise
     # `RejectedError`) to close the socket.
@@ -67,7 +67,7 @@ module Saci
       server.broadcast(stream, payload)
     end
 
-    # Process-local remote-connection registry (G96).
+    # Process-local remote-connection registry.
     def self.remote_connections : RemoteConnections
       server.remote_connections
     end
@@ -170,7 +170,7 @@ module Saci
     class RejectedError < Exception
     end
 
-    # Values storable as connection identifiers (G203). Deliberately a
+    # Values storable as connection identifiers. Deliberately a
     # closed union: Crystal cannot store `Object` in collections, and these
     # cover wire scalars plus the dominant `current_user` model case.
     # `Saci::Record::Base` is resolved at semantic-analysis time; the ORM is
@@ -180,7 +180,7 @@ module Saci
     # One per websocket connection. Owns the outbound message buffer and
     # tracks the connection's subscriptions for cleanup on close.
     #
-    # Concurrency model (G281): each connection has one reader (the
+    # Concurrency model: each connection has one reader (the
     # `HTTP::WebSocket` pump that calls `#handle_frame`) and one dedicated
     # writer fiber draining a *bounded* queue. Producers (broadcasts) only
     # enqueue; a slow client whose queue fills is disconnected instead of
@@ -201,7 +201,7 @@ module Saci
       getter message_buffer_size : Int32
       # The HTTP upgrade request/context (nil for connections built outside
       # a router, e.g. unit specs). Lets `Cable.identify` read cookies,
-      # the session and the `Origin` header like Rails' `request`/`cookies`.
+      # the session and the `Origin` header.
       getter request : HTTP::Request?
       getter context : HTTP::Server::Context?
 
@@ -393,16 +393,14 @@ module Saci
         @server.unregister(self)
       end
 
-      # Rails connection API (G203). Marks the connection unauthorized,
-      # closes it, and aborts the current hook/subscription.
+      # Marks the connection unauthorized, closes it, and aborts the current
+      # hook/subscription.
       def reject_unauthorized_connection : NoReturn
         @rejected.set(true)
         disconnect
         raise RejectedError.new
       end
 
-      # -- identifiers ------------------------------------------------------
-      #
       # Identifiers are connection-scoped values resolved once by the
       # `Cable.identify` hook (or by a channel `connect` hook) and readable
       # from every channel on the connection. `IdentifierValue` is a closed
@@ -606,10 +604,9 @@ module Saci
     end
 
     # Minimal pure-socket Redis wire client (RESP2, no shard dependency,
-    # no OpenSSL linkage — plain `TCPSocket` only, so default SQLite builds
-    # link exactly as before). Shared by `Cable::RedisServer` and
-    # `Throttle::RedisStore` (`throttle.cr` reuses it as
-    # `Saci::Cable::RedisWire` since `saci.cr` requires cable first).
+    # no OpenSSL linkage — plain `TCPSocket` only). Shared by
+    # `Cable::RedisServer` and `Throttle::RedisStore` (`throttle.cr` reuses
+    # it as `Saci::Cable::RedisWire` since `saci.cr` requires cable first).
     module RedisWire
       alias RedisValue = String | Int64 | Array(RedisValue) | Nil
 
@@ -820,8 +817,6 @@ module Saci
         end
       end
 
-      # Sends a command and discards the reply unless it is an error
-      # (errors raise `RedisDown` via `read_reply`).
       protected def self.read_reply_expect_ok(sock : TCPSocket, args : Array(String)) : Nil
         io = IO::Memory.new
         write_command(io, args)
@@ -835,8 +830,8 @@ module Saci
     # connections/channels; all mutations are mutex-guarded.
     #
     # It also owns the live connection registry used by
-    # `remote_connections` (G96) and the optional broadcast recorder used by
-    # the test helpers (G97).
+    # `remote_connections` and the optional broadcast recorder used by the
+    # test helpers.
     class Server
       getter max_connections : Int32
       getter message_buffer_size : Int32
@@ -878,7 +873,7 @@ module Saci
         @connections_mutex.synchronize { @connections.values.dup }
       end
 
-      # Alias matching Rails' `server.connections`.
+      # Alias for open connections.
       def connections : Array(Connection)
         open_connections
       end
@@ -1019,8 +1014,8 @@ module Saci
         if json = message_json
           fan_out_encoded(subs, json) { payload }
         else
-          # Unencodable payload: legacy per-subscriber path (each `deliver`
-          # raises and the subscription is dropped, exactly as before).
+          # Unencodable payload: per-subscriber path so each `deliver` raises
+          # and the subscription is dropped.
           subs.each do |sub|
             begin
               sub.channel.deliver(sub.identifier, payload)
@@ -1235,7 +1230,7 @@ module Saci
       end
     end
 
-    # A filtered view over one server's live connections (G96).
+    # A filtered view over one server's live connections.
     #
     # ```
     # Saci::Cable.server.remote_connections
@@ -1463,8 +1458,7 @@ module Saci
       end
 
       # Queues the PUBLISH for the publisher fiber and waits for Redis to
-      # accept it (so callers keep the old synchronous semantics), sharing
-      # the round trip with every publish queued meanwhile.
+      # accept it, sharing the round trip with every publish queued meanwhile.
       private def publish_envelope(channel : String, envelope : String) : Nil
         raise RedisDown.new("redis: server closed") if @closed.get
         done = ::Channel(Exception?).new(1)
@@ -1626,8 +1620,6 @@ module Saci
         end
       end
 
-      # String value of an envelope field; non-strings are skipped (nil),
-      # matching the old `env[key]?.try(&.as_s?)`.
       private def remote_string(pull : JSON::PullParser) : String?
         if pull.kind.string?
           pull.read_string
@@ -1649,7 +1641,7 @@ module Saci
       end
     end
 
-    # Per-subscription timer fiber (G95). Wakes on `interval`, invokes the
+    # Per-subscription timer fiber. Wakes on `interval`, invokes the
     # handler, and isolates handler exceptions (reported, timer continues).
     # `stop` closes the wake channel and waits briefly for the fiber to
     # finish; calling `stop` from the timer's own handler never deadlocks.
@@ -1776,7 +1768,7 @@ module Saci
         connection.disconnect
       end
 
-      # Rails connection API, available from channels for convenience.
+      # Marks the connection unauthorized and closes it.
       def reject_unauthorized_connection : NoReturn
         stop_periodic_timers
         connection.reject_unauthorized_connection
@@ -1808,10 +1800,10 @@ module Saci
         connection.server.add_stream(connection, stream, identifier, self)
       end
 
-      # Subscribes to the record-derived stream (G94). The default name is
+      # Subscribes to the record-derived stream. The default name is
       # `saci:<Model>:<id>`; a model declaring `broadcasts_for :posts`
-      # (or an explicit `prefix:`) yields Rails-like `posts:<id>`.
-      # Collections sort their constituent names and join with `:`.
+      # (or an explicit `prefix:`) yields `posts:<id>`. Collections sort
+      # their constituent names and join with `:`.
       def stream_for(broadcastable, prefix : String? = nil) : String
         stream = Cable.broadcasting_for(broadcastable, prefix)
         stream_from(stream)
@@ -1822,8 +1814,7 @@ module Saci
         stop_stream(Cable.broadcasting_for(broadcastable, prefix))
       end
 
-      # `stream_for` when present, otherwise reject (Rails'
-      # `stream_or_reject_for`).
+      # `stream_for` when present, otherwise reject.
       def stream_or_reject_for(broadcastable, prefix : String? = nil)
         if broadcastable
           stream_for(broadcastable, prefix)
@@ -1857,12 +1848,12 @@ module Saci
         server.broadcast(Cable.broadcasting_for(broadcastable, prefix), payload)
       end
 
-      # Class-level stream-name derivation used by `stream_for` (G94).
+      # Class-level stream-name derivation used by `stream_for`.
       def self.broadcasts_for(broadcastable, prefix : String? = nil) : String
         Cable.broadcasting_for(broadcastable, prefix)
       end
 
-      # Rails-compatible alias.
+      # Alias for `Cable.broadcasting_for`.
       def self.broadcasting_for(broadcastable, prefix : String? = nil) : String
         Cable.broadcasting_for(broadcastable, prefix)
       end
@@ -1986,7 +1977,7 @@ module Saci
       end
 
       # Authentication/origin hook runs before the welcome frame and before
-      # any subscribe frame can be processed (G203). Rejection closes the
+      # any subscribe frame can be processed. Rejection closes the
       # socket; no welcome is sent.
       if (timeout = Cable.write_timeout) && (raw_io = socket.@ws.@io) && raw_io.responds_to?(:write_timeout=)
         raw_io.write_timeout = timeout
@@ -2376,7 +2367,7 @@ module Saci
       end
     end
 
-    # Test adapter (G97): a normal `Server` that records every published
+    # Test adapter: a normal `Server` that records every published
     # payload in memory. Use it in place of the default server:
     #
     # ```
@@ -2474,12 +2465,12 @@ module Saci
   end
 end
 
-# Record-derived stream names (G94) and the model-level `broadcasts_for`
+# Record-derived stream names and the model-level `broadcasts_for`
 # macro are kept in a separate file so the core cable implementation stays
 # usable without the ORM.
 require "./cable_record"
 
-# DB-backed pub/sub (G93/G164) + PostgreSQL adapter entry point (G282).
+# DB-backed pub/sub + PostgreSQL adapter entry point.
 require "./cable_solid"
 
 # Existing `TestSession` users get the assertions automatically when cable

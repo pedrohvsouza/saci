@@ -1,9 +1,9 @@
 require "html"
 
 module Saci
-  # Asset tag helpers (Rails `AssetTagHelper` equivalent). Sources resolve
-  # through `Saci::Assets` (manifest fingerprinting with a documented
-  # `/assets/<logical>` fallback for missing assets). Attributes are escaped.
+  # Asset tag helpers. Sources resolve through `Saci::Assets` (manifest
+  # fingerprinting with a documented `/assets/<logical>` fallback for missing
+  # assets). Attributes are escaped.
   #
   # ```
   # <%= stylesheet_link_tag "app.css", media: "screen" %>

@@ -4,7 +4,7 @@ require "./config_file"
 require "./deploy"
 
 module Saci
-  # Central application configuration (`Rails.application.config` equivalent).
+  # Central application configuration.
   #
   # ```
   # Saci.configure do |config|
@@ -21,9 +21,9 @@ module Saci
   # `Saci.force_ssl = true` and `Saci.config.force_ssl = true` are equivalent.
   # `Saci.configure` is the preferred place for new settings.
   class Configuration
-    # HTTP host allowlist. Empty means "allow every host" (historical Saci
-    # behaviour). Setting `host_authorization = false` disables the middleware
-    # even when hosts are present.
+    # HTTP host allowlist. Empty means "allow every host". Setting
+    # `host_authorization = false` disables the middleware even when hosts
+    # are present.
     property hosts : Array(String) = [] of String
     property host_authorization : Bool = true
 
@@ -105,9 +105,6 @@ module Saci
       @middleware.use(Middleware::Compression.new(self))
       @middleware.use(Middleware::FrameworkAssets.new(self))
     end
-
-    # These delegate so `Saci.force_ssl = ...` and `config.force_ssl = ...`
-    # cannot drift apart.
 
     def log_level : Symbol
       Saci.log_level
@@ -330,7 +327,6 @@ module Saci
     config.middleware
   end
 
-  # Rails-like `Rails.application.config_for(:database)` convenience.
   def self.config_for(name : String | Symbol, env : String = Saci.env, dir : String = "config", path : String? = nil) : ConfigFile::Section
     config.config_for(name, env: env, dir: dir, path: path)
   end

@@ -5,37 +5,23 @@ require "json"
 require "set"
 
 module Saci
-  # Minimal asset pipeline (Propshaft/Sprockets equivalent).
+  # Minimal asset pipeline.
   #
-  # Sources live in `src/assets/`. In development there is no manifest:
-  # `asset_path("app.css")` falls back to the logical URL `/assets/app.css`
-  # (documented fallback — a missing asset never raises, so templates keep
-  # rendering), which `Middleware::DevAssets` serves straight from
-  # `src/assets/`. For production, `saci assets:precompile` (also run by
-  # the generated Dockerfile) copies them into `public/assets/` (build
-  # output, gitignored) under fingerprinted names plus a manifest;
-  # `saci assets:clobber` removes that output again. The underlying call:
+  # Sources live in `src/assets/`. In development `asset_path("app.css")`
+  # falls back to `/assets/app.css` for `Middleware::DevAssets`. In
+  # production, `saci assets:precompile` copies them into `public/assets/`
+  # under fingerprinted names plus a manifest; `saci assets:clobber`
+  # removes that output.
   #
   # ```
-  # Saci::Assets.build_manifest("src/assets", "public/assets")
-  # # writes public/assets/.manifest.json:
-  # # {"app.css" => "app-<64 hex>.css", "images/logo.png" => "images/logo-<64 hex>.png"}
-  #
-  # Saci::Assets.configure(root: Dir.current) # or manifest_path: "..."
-  # Saci::Assets.asset_path("app.css")        # => "/assets/app-<digest>.css"
+  # Saci::Assets.asset_path("app.css") # => "/assets/app-<digest>.css"
   # Saci::Assets.asset_url("app.css", host: "cdn.example.com")
   # # => "http://cdn.example.com/assets/app-<digest>.css"
   # ```
   #
-  # Manifest discovery (first existing wins):
-  # `public/assets/.manifest.json`, `public/assets/manifest.json`,
-  # `manifest.json`. Values may be plain path strings or objects with a
-  # `"path"` / `"digest"` key. The manifest is reloaded automatically when
-  # the file's mtime changes.
-  #
-  # Absolute URLs (`http://`, `https://`, `//cdn/...`) and `data:` URIs
-  # pass through unchanged. Rooted paths (`/foo`) pass through unchanged
-  # too; a missing logical asset gets the `/assets/` prefix.
+  # Manifest discovery checks `public/assets/.manifest.json`,
+  # `public/assets/manifest.json`, then `manifest.json`, reloading when its
+  # mtime changes. Absolute URLs and rooted paths pass through unchanged.
   module Assets
     MANIFEST_NAMES          = [".manifest.json", "manifest.json"]
     DEFAULT_PREFIX          = "/assets"

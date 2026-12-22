@@ -2,7 +2,7 @@ require "json"
 require "./record"
 
 module Saci
-  # Lightweight audit trail (G305).
+  # Lightweight audit trail.
   #
   # `include Saci::Auditable` + `audited only: [...]` records create/update/
   # destroy snapshots into the `saci_audits` table. The framework does not

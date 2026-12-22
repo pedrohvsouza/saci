@@ -1,7 +1,7 @@
 require "./cable"
 require "./test_session"
 
-# Explicit TestSession integration for the cable test helpers (G97).
+# Explicit TestSession integration for the cable test helpers.
 #
 # `src/saci/cable.cr` already includes the helpers when it is loaded after
 # `test_session` (the order used by `src/saci.cr`); requiring this file is

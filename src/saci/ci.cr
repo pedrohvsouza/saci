@@ -1,7 +1,7 @@
 require "file_utils"
 
 module Saci
-  # Local CI runner DSL (G121, Rails 8.1 `config/ci.rb` + `bin/ci`).
+  # Local CI runner DSL for `config/ci.rb` + `bin/ci`.
   #
   # The app convention is `config/ci.cr` (`.rb` is also accepted for
   # familiarity, but it must contain Crystal code):

@@ -3,57 +3,32 @@ require "uuid"
 require "./jwt"
 
 module Saci
-  # Controller authentication helpers (devise-lite conventions every app
-  # hand-rolls). `Controller` is reopened here so `controller.cr` itself
-  # stays untouched (same pattern as `SecureHeaders`' `skip_csp`/`csp`).
+  # Controller authentication helpers: `login`/`logout`, session-backed
+  # `current_user`, guards and named scopes.
   #
   # ```
   # class ApplicationController < Saci::Controller
   #   before_action :require_login
-  #
   #   memoize_current_user User
   #
   #   private def find_current_user(id : Int64) : User?
   #     User.find?(id)
   #   end
   # end
-  #
-  # class SessionsController < ApplicationController
-  #   allow_unauthenticated_access only: [:new, :create]
-  #   before_action :require_no_login, only: [:new]
-  #
-  #   def create
-  #     if user = User.find_by?(email: params["email"]?)
-  #       login(user)
-  #       redirect_to after_authentication_url
-  #     else
-  #       render plain: "nope", status: :unauthorized
-  #     end
-  #   end
-  # end
   # ```
   #
-  # Framework-agnostic about the User class: `login` duck-types `id` (plus
-  # `session_token` when the record has one), and the lookup side resolves
-  # through `find_current_user` / `find_user` / `load_user` overrides, so
-  # any class — `Saci::Record` models, plain classes — works.
+  # The User class is duck-typed: `login` uses `id` (and `session_token`
+  # when the record has one), and lookups resolve through `find_current_user`
+  # / `find_user` / `load_user` overrides. The session stores the id as a
+  # String; finders may take `Int64`, `Int32`, `UUID` or `String`.
   #
-  # The session stores the id as a String. Finders declare the type they
-  # want (`id : Int64`, `id : Int32`, `id : UUID` or `id : String`) and the
-  # stored id is converted to it; ids that do not parse never reach the
-  # finder.
+  # Named scopes (`Saci::Auth.scope`) keep separate session keys, login path,
+  # finder and return-to target, so several identities can be signed in at
+  # once.
   #
-  # Several identities can be signed in at once through named scopes
-  # (see `Saci::Auth.scope`): each scope has its own session keys, login
-  # path, finder and return-to target.
-  #
-  # A note on types (why `memoize_current_user` exists): Crystal resolves
-  # every instance variable to one concrete type per program. A
-  # framework-level `@current_user` slot cannot name an app's `User`
-  # class, so the memoized slot is generated *in your controller* by
-  # `memoize_current_user`, where the type is spellable. The base
-  # `current_user` (correct, resolves on every call) stays available for
-  # controllers that skip the macro.
+  # `memoize_current_user` generates the typed slot in your controller because
+  # Crystal resolves every instance variable to one concrete type per program;
+  # the base `current_user` resolves on every call.
   module Auth
     # The scope behind the unscoped API (`login(user)`, `current_user`,
     # `require_login`, `Saci::Auth.configure`).
@@ -71,7 +46,7 @@ module Saci
       # Where `require_no_login` sends already-logged-in visitors.
       property already_logged_in_path : String = "/"
       # Where `after_authentication_url` sends users when no pre-login
-      # target was remembered (Rails' `root_url` equivalent).
+      # target was remembered.
       property after_authentication_path : String = "/"
       # Session key holding the logged-in record's id.
       property session_key : Key
@@ -83,10 +58,10 @@ module Saci
       # `?return_to=...` when redirecting anonymous visitors.
       property return_to_param : Bool = false
 
-      # The default scope keeps the historical keys (`:user_id`,
-      # `:redirect_to`, `:session_token`, `/login`); a named scope gets
-      # `"<scope>_id"`, `"<scope>_redirect_to"`, `"<scope>_session_token"`
-      # and `/<scope>/login`.
+      # The default scope uses `:user_id`, `:redirect_to`, `:session_token`
+      # and `/login`; a named scope gets `"<scope>_id"`,
+      # `"<scope>_redirect_to"`, `"<scope>_session_token"` and
+      # `/<scope>/login`.
       def initialize(@scope : Symbol = DEFAULT_SCOPE)
         if @scope == DEFAULT_SCOPE
           @login_path = "/login"
@@ -335,22 +310,13 @@ module Saci
     end
   end
 
-  # Stable facade for the `saci g authentication` generator and for apps
-  # that prefer one documented entry point over `Saci::Auth` internals.
-  # These are deliberately plain methods (no macro magic) so generated
-  # controllers can call them directly:
+  # Stable facade for the `saci g authentication` generator and apps that
+  # prefer one documented entry point over `Saci::Auth` internals.
   #
   # ```
   # user = Saci::Authentication.find_by_credentials(
   #   User, email: params["email"]?, password: params["password"]?)
-  #
-  # redirect_to Saci::Auth.login_path unless user
   # ```
-  #
-  # `require_authentication`, `redirect_unauthenticated` and
-  # `after_authentication_url` live on `Saci::Controller` (they need the
-  # request/session); the module exposes the session key names the
-  # generator stamps into views/controllers.
   module Authentication
     def self.configure(& : Auth::Config ->) : Nil
       Auth.configure { |config| yield config }
@@ -403,8 +369,7 @@ module Saci
       model.authenticate_by(**attrs)
     end
 
-    # Alias used by the Rails authentication generator's vocabulary. Same
-    # contract as `authenticate_by`.
+    # Alias for `authenticate_by`.
     def self.find_by_credentials(model, **credentials)
       authenticate_by(model, **credentials)
     end
@@ -509,7 +474,7 @@ module Saci
       Saci::Auth.find_with_user_finder(id)
     end
 
-    # Fallback finder hooks (same contract as `find_current_user`).
+    # Fallback finder hook (same contract as `find_current_user`).
     def find_user(id : Int64)
       Saci::Auth.find_with_user_finder(id.to_s)
     end
@@ -518,7 +483,7 @@ module Saci
       Saci::Auth.find_with_user_finder(id)
     end
 
-    # Fallback finder hooks (same contract as `find_current_user`).
+    # Fallback finder hook (same contract as `find_current_user`).
     def load_user(id : Int64)
       Saci::Auth.find_with_user_finder(id.to_s)
     end
@@ -694,7 +659,6 @@ module Saci
       {% end %}
     end
 
-    # Emits the login + role/predicate guard statements for `require_login`.
     macro __saci_login_guard_body(scope, condition, roles)
       %__saci_guard_user = current_user({{scope}})
       if %__saci_guard_user.nil?
@@ -756,7 +720,7 @@ module Saci
       path == "/api" || path.starts_with?("/api/")
     end
 
-    # Rails 8 authentication-generator name for `require_login`.
+    # Alias for `require_login`.
     #
     # ```
     # class ApplicationController < Saci::Controller
@@ -801,20 +765,8 @@ module Saci
     # `return_to` query parameter (when `return_to_param` is enabled on the
     # scope), the target saved by `require_login`/`redirect_unauthenticated`,
     # or `Saci::Auth.after_authentication_path` (`/` by default). Absolute
-    # and protocol-relative targets are ignored. The saved target is
-    # deleted so it can't be replayed. Each scope has its own target
-    # (`after_authentication_url(:staff)`).
-    #
-    # ```
-    # def create
-    #   if user = authenticate_by(User, email: params["email"]?, password: params["password"]?)
-    #     login(user)
-    #     redirect_to after_authentication_url
-    #   else
-    #     render plain: "Invalid credentials", status: :unauthorized
-    #   end
-    # end
-    # ```
+    # and protocol-relative targets are ignored. The saved target is deleted
+    # so it can't be replayed.
     def after_authentication_url(scope : Symbol = Saci::Auth::DEFAULT_SCOPE) : String
       config = Saci::Auth.config(scope)
       target = session.string(config.redirect_key)
@@ -833,7 +785,7 @@ module Saci
       Saci::Authentication.authenticate_by(model, **attrs)
     end
 
-    # Alias matching the Rails authentication generator vocabulary.
+    # Alias for `Saci::Authentication.find_by_credentials`.
     def find_by_credentials(model, **credentials)
       Saci::Authentication.find_by_credentials(model, **credentials)
     end
