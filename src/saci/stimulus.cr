@@ -3,41 +3,22 @@ require "html"
 require "./framework_assets"
 
 module Saci
-  # Minimal Stimulus-compatible controller layer (G71), vendored without npm.
+  # Stimulus-compatible controller layer, vendored without npm.
   #
   # ```
   # Saci::Stimulus.draw do |map|
   #   map.controller "hello", path: "controllers/hello_controller"
   # end
-  #
-  # # layout
   # <%= stimulus_tags %>
-  # # data-controller="hello"
-  # # data-action="click->hello#greet"
-  # # data-hello-target="name"
-  # # data-hello-url-value="/greet"
   # ```
   #
-  # The loader resolves unregistered identifiers through
-  # `window.__SACI_STIMULUS_MODULES__` using dynamic `import()` (so it works
-  # with `Saci::Importmap`), or explicit classes registered with
-  # `window.SaciStimulus.register("hello", class extends SaciStimulus.Controller {...})`.
-  #
-  # The loader is an external, fingerprinted file served by Saci
-  # (`/saci/stimulus-<sha256>.js`, see `Saci::FrameworkAssets`); the module
-  # manifest travels in a `<script type="application/json"
-  # data-stimulus-modules>` data block, which CSP does not treat as a
-  # script. Module scripts run in document order, so app modules placed
-  # after `stimulus_tags` see `window.SaciStimulus`. `inline: true` embeds
-  # the loader and manifest in one inline module script instead; `nonce:`
-  # adds a CSP nonce to the script tag (the controller helper passes the
-  # request's nonce whenever the response's policy uses one).
-  #
-  # Implemented subset: `data-controller` scanning, `data-action` event
-  # binding (including `.prevent`/`.stop`/`.self`/`.once`/`.capture` and
-  # basic key filters), `this.targets.find/findAll/has`, and
-  # `this.values.get/has/set`. Morphing, outlets, classes and CSS classes
-  # APIs are intentionally out of scope.
+  # The loader resolves identifiers through dynamic `import()` (works with
+  # `Saci::Importmap`) or `window.SaciStimulus.register`. It is an external
+  # fingerprinted file; the manifest travels in a non-script JSON block.
+  # `inline: true` embeds both, and `nonce:` adds a CSP nonce. Implemented
+  # subset: `data-controller`, `data-action` (`.prevent`/`.stop`/`.self`/`.once`/
+  # `.capture`, key filters), targets and values; morphing/outlets/classes are
+  # out of scope.
   module Stimulus
     JS = {{ read_file("#{__DIR__}/assets/stimulus.js") }}
 

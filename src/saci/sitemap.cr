@@ -103,8 +103,6 @@ module Saci
       io.to_slice
     end
 
-    # Renders each entry once while splitting into complete urlset XML
-    # documents (past @max_urls or @max_bytes).
     private def chunks : Array(String)
       result = [] of String
       io = IO::Memory.new
@@ -173,18 +171,16 @@ module Saci
   end
 
   # Builds a `robots.txt` body: per-user-agent groups and `Sitemap:` lines
-  # resolved against *base_url* like `Sitemap#url`.
+  # resolved against `base_url`.
   #
   # ```
   # robots = Saci::RobotsTxt.new("https://tools.example")
   # robots.disallow("/admin")
-  # robots.to_s # => "User-agent: *\nAllow: /\nDisallow: /admin\nSitemap: https://tools.example/sitemap.xml\n"
   # ```
   #
-  # Without an explicit `user_agent`, rules go under `User-agent: *` with
-  # `Allow: /`. The constructor's default sitemap (`"/sitemap.xml"`) is
-  # replaced by the first explicit `#sitemap` call; pass `sitemap: nil` to
-  # omit it.
+  # Without explicit `user_agent`, rules go under `User-agent: *` with
+  # `Allow: /`. The default sitemap (`"/sitemap.xml"`) is replaced by the first
+  # explicit `#sitemap` call; pass `sitemap: nil` to omit it.
   class RobotsTxt
     class Group
       getter agents : Array(String)
@@ -376,10 +372,8 @@ module Saci
       end
     end
 
-    # Serves a `robots.txt` pointing at the sitemap (default
-    # `"/sitemap.xml"`; `nil` omits the line) with `User-agent: *` rules
-    # from *allow* / *disallow*. The base URL is `base_url`,
-    # `Saci::SEO.base_url`, or the request's scheme and host.
+    # Serves a `robots.txt` pointing at the sitemap (default `"/sitemap.xml"`;
+    # `nil` omits the line) with `User-agent: *` rules from `allow`/`disallow`.
     def robots_txt(path : String = "/robots.txt", sitemap : String | Array(String) | Nil = "/sitemap.xml",
                    allow : Array(String) = ["/"], disallow : Array(String) = [] of String,
                    base_url : String? = nil, cache_control : String = "public, max-age=3600") : Nil

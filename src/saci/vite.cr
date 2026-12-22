@@ -4,35 +4,18 @@ require "./controller"
 require "./csp_nonce"
 
 module Saci
-  # Tags for a Vite build (islands or any other front-end entry).
+  # Tags for a Vite build (islands or any front-end entry).
   #
   # ```
-  # # layout <head>, after stimulus_tags
-  # <%= vite_tags %>                       # entry "src/islands.ts"
-  #
-  # # a page
+  # <%= vite_tags %> # layout, after stimulus_tags
   # <%= island_tag("counter", {start: 3}) %>
   # ```
   #
-  # In production the tags come from `<root>/.vite/manifest.json` (Vite's
-  # `build.manifest`): the entry script, `modulepreload` links for its
-  # static imports and its CSS. With `SACI_VITE_DEV_SERVER` set (for
-  # example `http://localhost:5173`), they point at the Vite dev server.
-  #
-  # `saci serve --vite` starts `npm run dev` in `frontend/` (installing
-  # dependencies when needed), detects its URL, sets `SACI_VITE_DEV_SERVER`
-  # for the app process and stops Vite when Saci exits. `--watch` uses Vite
-  # automatically when `frontend/package.json` has a `dev` script
-  # (`--no-vite` disables that, `--vite-port` sets the fallback port,
-  # default 5173).
-  #
-  # In development, when `dev_server` is set, Saci's CSP automatically
-  # allows that origin in `script-src`, `style-src` (when the policy has
-  # that directive), `connect-src`, and its `ws://`/`wss://` origin in
-  # `connect-src`. The nonce placeholder and custom policies keep working.
-  # Set `Saci::Vite.csp_auto = false` to opt out; `true` forces the behavior
-  # outside development (for example in test). The default `nil` follows
-  # the environment: enabled only in development.
+  # Production reads `<root>/.vite/manifest.json` (entry script, modulepreload
+  # links, CSS); `SACI_VITE_DEV_SERVER` points tags at the dev server.
+  # `saci serve --vite` starts `npm run dev` in `frontend/`. In development,
+  # Saci's CSP allows the dev origin; set `Saci::Vite.csp_auto = false` to opt
+  # out (default follows the environment).
   module Vite
     class_property root : String = "public/islands"
     class_property base : String = "/islands/"

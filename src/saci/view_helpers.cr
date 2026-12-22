@@ -2,29 +2,22 @@ require "html"
 require "uri"
 
 module Saci
-  # General Action View-style helpers. Everything lives on `Saci::Views` as
-  # module functions (easy to test without a request) and the stateful or
-  # token-dependent ones are also exposed as `Saci::Controller` instance
-  # methods so ECR templates can call them directly.
+  # General view helpers on `Saci::Views` (stateful ones also on `Controller`).
   #
-  # Output convention: helper-generated markup is returned as a String and
-  # is *not* re-escaped by ECR (`<%= helper %>` writes it verbatim). Text
-  # arguments to tag/link helpers are escaped; a block's return value is
-  # treated as already-built HTML (same idea as Rails' safe buffers, but
-  # explicit rather than tracked).
+  # Helper markup is returned as a String and written verbatim by ECR
+  # (`<%= helper %>`); text arguments are escaped, while a block's return value
+  # is treated as already-built HTML.
   module Views
     # Builds an HTML tag:
     #
     # ```
-    # tag("br") # => "<br>"
-    # tag("input", {"type" => "text", "name" => "q"})
-    # tag("div", {class: "card", data: {id: 3}}, "Hi") # => ... data-id="3">Hi</div>
-    # tag("div", class: "card") { "Hi" }               # block content is raw HTML
+    # tag("br")
+    # tag("div", {class: "card", data: {id: 3}}, "Hi")
+    # tag("div", class: "card") { "Hi" } # block content is raw HTML
     # ```
     #
-    # `nil`/`false` attributes are omitted, `true` renders a boolean
-    # attribute (`defer`, `checked`, ...), arrays join with spaces and nested
-    # hashes/named tuples become `data-*` / `aria-*` attributes.
+    # `nil`/`false` attributes are omitted, `true` renders the boolean
+    # attribute, arrays join with spaces, nested hashes become `data-*`/`aria-*`.
     def self.tag(name : String | Symbol, options : Hash, content : String? = nil) : String
       build_tag(name.to_s, options, content, escape_content: true)
     end
@@ -78,8 +71,7 @@ module Saci
       build_tag(name.to_s, options, block.call, escape_content: false)
     end
 
-    # `<button>` with `type="submit"` by default. String content is escaped;
-    # block content is raw HTML.
+    # `<button>` with `type="submit"` default; block content is raw HTML.
     BUTTON_DEFAULT_ATTRIBUTES = {"type" => "submit"} of String => String
 
     def self.button_tag(content : String? = nil, **attributes) : String
@@ -90,10 +82,8 @@ module Saci
       build_tag("button", attributes, block.call, escape_content: false, defaults: BUTTON_DEFAULT_ATTRIBUTES)
     end
 
-    # `<form>` mini-form containing a submit button. Non-GET/POST methods are
-    # sent as POST with a hidden `_method` override; `authenticity_token`
-    # includes the CSRF token when one is supplied (the controller method
-    # supplies it automatically).
+    # Mini-form with a submit button; non-GET/POST methods use a hidden
+    # `_method` override.
     def self.button_to(text : String, url : String, method : String | Symbol = "post", authenticity_token : String? = nil, **attributes) : String
       button_to_form(text, url, method, authenticity_token, attributes)
     end
@@ -129,8 +119,7 @@ module Saci
       end
     end
 
-    # Escapes each part and joins them. `nil` entries render empty (Rails
-    # `safe_join` without the hidden `html_safe` marker).
+    # Escapes each part and joins them; `nil` entries render empty.
     def self.safe_join(parts : Array, separator : String = "") : String
       parts.map { |part| part.nil? ? "" : HTML.escape(part.to_s) }.join(separator)
     end
@@ -226,11 +215,9 @@ module Saci
       end.join("\n")
     end
 
-    # Rails-like allowlist sanitizer. Text is escaped; only allowlisted tags
-    # and attributes are re-emitted. Scripts/styles/iframes/forms are
-    # dropped (their inner text is kept), and unsafe `href`/`src` schemes
-    # are removed. Pass `tags:`/`attributes:` to narrow or extend the
-    # defaults.
+    # Allowlist sanitizer: text is escaped and only allowlisted tags/attributes
+    # are re-emitted; scripts/styles/iframes/forms are dropped (text kept) and
+    # unsafe `href`/`src` schemes removed.
     DEFAULT_SANITIZE_TAGS       = %w(a b blockquote br code dd del div dl dt em h1 h2 h3 h4 h5 h6 hr i img ins li ol p pre s span strong sub sup table tbody td th thead tr u ul)
     DEFAULT_SANITIZE_ATTRIBUTES = %w(alt class colspan height href id name rel rowspan src title width)
     SANITIZE_VOID_TAGS          = %w(br hr img)
@@ -322,8 +309,7 @@ module Saci
       number.to_s
     end
 
-    # Rounds to `precision` significant digits without scientific notation
-    # (Rails `significant: true`).
+    # Rounds to `precision` significant digits without scientific notation.
     private def self.significant_digits(value : Float64, precision : Int32) : String
       digits = precision < 1 ? 1 : precision
       return "0" if value == 0
@@ -439,8 +425,7 @@ module Saci
     end
 
     # Localizes a Time/String through `Saci::I18n` (`time.formats.*`,
-    # `date.formats.*`), falling back to strftime defaults when the
-    # translation is missing. `l()` is the Rails-style short name.
+    # `date.formats.*`), falling back to strftime defaults.
     def self.l(value : Time, format : String | Symbol | Nil = nil, locale : String | Symbol | Nil = nil) : String
       fmt = format.try(&.to_s)
       key = "time.formats.#{fmt || "default"}"
@@ -558,8 +543,7 @@ module Saci
       tag("a", attrs, &block)
     end
 
-    # `post_12` / `new_post` (Rails `dom_id`). `prefix` may be a String or
-    # Symbol (`dom_id(post, :edit)` -> `edit_post_12`).
+    # `post_12` / `new_post`; `prefix` may be String/Symbol (`edit_post_12`).
     def self.dom_id(record : Saci::Record::Base, prefix : String | Symbol | Nil = nil) : String
       base = dom_class(record)
       pre = prefix.try(&.to_s)
@@ -584,9 +568,8 @@ module Saci
         %(<meta name="csrf-token" content="#{HTML.escape(authenticity_token)}">)
     end
 
-    # Emits the CSP nonce meta tag when a nonce is available (explicit
-    # `nonce:` or a `'nonce-...'` source in the configured policy). Returns
-    # "" when no nonce is configured — safe to call unconditionally.
+    # Emits the CSP nonce meta tag when a nonce is available (explicit `nonce:`
+    # or from the configured policy); "" otherwise.
     def self.csp_meta_tag(nonce : String? = nil, policy : String? = nil, name : String = "csp-nonce") : String
       value = nonce
       unless value
@@ -598,10 +581,8 @@ module Saci
       value ? %(<meta name="#{HTML.escape(name)}" content="#{HTML.escape(value)}">) : ""
     end
 
-    # Normalizes a named-tuple/hash of HTML attributes into an explicitly
-    # typed mutable hash (an empty NamedTuple otherwise infers `NoReturn`
-    # values, which cannot be assigned to later). Nested hashes/named tuples
-    # (e.g. `data: {controller: "x"}`) stay nested for `data-*` expansion.
+    # Typed mutable HTML attributes hash (an empty NamedTuple otherwise infers
+    # `NoReturn` values); nested hashes stay nested for `data-*` expansion.
     alias AttributeValue = String | Bool | Int64 | Float64 | Hash(String, String | Bool | Int64 | Float64)
 
     def self.attributes_hash(attributes) : Hash(String, AttributeValue)
@@ -743,9 +724,8 @@ module Saci
       end
     end
 
-    # Stack-allocated writers used to compute the exact output size first and
-    # then fill a String buffer of that exact size, avoiding the intermediate
-    # reallocations and shrinking of a growing builder on every tag.
+    # Stack-allocated writers compute exact output size first, avoiding builder
+    # reallocations on every tag.
     # :nodoc:
     struct SizeWriter
       def initialize(@pos : Pointer(Int32))
@@ -913,7 +893,6 @@ module Saci
       when Bool
         write_text(w, value ? "true" : "false")
       when Nil
-        # empty
       when Symbol
         write_escaped(w, value.to_s)
       when ScopedFieldName
@@ -1178,25 +1157,15 @@ module Saci
     end
   end
 
-  # Stateful view helpers (slots, capture, cache predicates, meta tags) and
-  # controller conveniences. `content` stays in views.cr for backward
-  # compatibility; `content_for` is the named-slot API:
+  # Stateful view helpers (slots, capture, cache predicates, meta tags):
   #
   # ```
   # <% content_for(:head) { "<meta name=\"x\" content=\"y\">" } %>
-  # <% content_for(:head) do %>
-  #   <link rel="stylesheet" href="/page.css">
-  # <% end %>
-  # <%= content_for(:head) %>  <!-- in layouts/application.ecr -->
+  # <%= content_for(:head) %>
   # ```
   #
-  # Both block forms work in ECR: markup written inside a `do ... end`
-  # block is captured (see `Views::OutputBuffer`) instead of leaking into
-  # the template at the call site.
-  #
-  # ECR has no `yield(:name)` (templates compile into controller methods),
-  # so `yield(:head)` is spelled `content_for(:head)`; `yield_content(:head)`
-  # is provided as a reading alias.
+  # Block markup written in ECR is captured (see `Views::OutputBuffer`) instead
+  # of leaking into the template. `yield(:head)` is spelled `content_for(:head)`.
   class Controller
     def content_for(name : String | Symbol, value : String) : String
       slots = (@__content_for ||= {} of String => String)
@@ -1224,8 +1193,7 @@ module Saci
       content_for(name)
     end
 
-    # The markup a block renders: ECR written inside
-    # `<% html = capture do %>…<% end %>`, or the block's String value.
+    # The markup a block renders (ECR block writes or its String return value).
     def capture(& : -> _) : String
       __saci_capture { yield }
     end

@@ -8,19 +8,14 @@ module Saci
   # Head tags for search engines and link previews.
   #
   # ```
-  # # controller action
-  # seo.title = "Gerador de CPF"
-  # seo.description = "Gera CPFs válidos para testes."
-  # seo.image = "/og/cpf.png"
-  # seo.json_ld({"@context" => "https://schema.org", "@type" => "WebApplication", "name" => "Gerador de CPF"})
-  #
-  # # layout <head>
+  # seo.title = "My App"
+  # seo.description = "Description"
+  # seo.image = "/og.png"
   # <%= seo_tags %>
   # ```
   #
-  # `seo_tags` writes the title, description, canonical URL, `hreflang`
-  # alternates (taken from `Router#locales` when the app uses it), Open
-  # Graph and Twitter card tags, and each JSON-LD block with the CSP nonce.
+  # `seo_tags` writes title, description, canonical URL, `hreflang` alternates
+  # (from `Router#locales`), Open Graph/Twitter tags, and JSON-LD with CSP nonce.
   module SEO
     class_property base_url : String? = nil
     class_property site_name : String? = nil

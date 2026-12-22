@@ -3,35 +3,19 @@ require "./configuration"
 require "./framework_assets"
 
 module Saci
-  # Turbo Drive addition on top of `Saci::Turbo` (frames/streams).
-  #
-  # The vendored script is a dependency-free subset: same-origin link and
-  # form interception, `<body>`/`<title>` swapping through `DOMParser`,
-  # `pushState`/`replaceState` + `popstate`, per-entry scroll restoration,
-  # and `turbo:before-fetch-request` / `turbo:before-render` / `turbo:render`
-  # / `turbo:load` CustomEvents. Any failure (network, non-HTML response,
-  # disabled support) falls back to ordinary browser navigation.
+  # Turbo Drive addition on top of `Saci::Turbo`: same-origin link/form
+  # interception, body/title swapping, history + scroll restoration and
+  # `turbo:*` CustomEvents; failures fall back to normal navigation.
   #
   # ```
-  # # in a layout (rendered only when enabled):
-  # <%= turbo_drive_tags %>
-  #
-  # # config/application.cr
-  # Saci.configure { |config| config.turbo_drive = false } # opt out globally
+  # <%= turbo_drive_tags %> # layout
+  # Saci.configure { |config| config.turbo_drive = false } # opt out
   # ```
   #
-  # `data-turbo="false"` on a link/form (or any ancestor) opts that element
-  # out. The script honours `data-turbo="false"` on `<html>` too.
-  #
-  # The script is an external, fingerprinted file served by Saci
-  # (`/saci/turbo_drive-<sha256>.js`, see `Saci::FrameworkAssets`), cached
-  # by the browser and allowed by the default `default-src 'self'` policy.
-  # `inline: true` embeds it in the page instead (the earlier output).
-  # `nonce:` adds a CSP nonce to the tag; the controller helper passes the
-  # request's nonce whenever the response's policy uses one. Inline
-  # `<script>` tags inside a swapped `<body>` are re-run with the nonce from
-  # `<meta name="csp-nonce">` (`csp_meta_tag`), so render that in the
-  # layout's `<head>` when such scripts need a nonce.
+  # `data-turbo="false"` opts out per element. The script is an external
+  # fingerprinted file (`inline: true` embeds it); `nonce:` adds a CSP nonce.
+  # Inline scripts in a swapped body re-run with the nonce from
+  # `<meta name="csp-nonce">`.
   module TurboDrive
     JS = {{ read_file("#{__DIR__}/assets/turbo_drive.js") }}
 

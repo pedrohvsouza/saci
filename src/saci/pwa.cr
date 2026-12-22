@@ -2,22 +2,18 @@ require "json"
 require "html"
 
 module Saci
-  # Progressive Web App helpers (G219): a `manifest.json` model/serializer,
-  # a versioned cache-first service-worker template, and head tags.
+  # Progressive Web App helpers: a `manifest.json` model/serializer, a
+  # versioned cache-first service-worker template, and head tags.
   #
   # ```
-  # # app entrypoint / initializer
   # Saci::PWA.write_manifest("public/manifest.json", name: "My App")
   # Saci::PWA.write_service_worker("public/service-worker.js", version: "v1")
-  #
-  # # layout head
   # <%= pwa_tags(theme_color: "#0f172a") %>
   # ```
   #
   # The service worker is cache-first for same-origin GETs, removes old
   # `saci-pwa-*` caches on activate, and serves the offline URL for failed
-  # navigation requests. It is deliberately dependency-free; there is no
-  # Workbox/npm integration.
+  # navigations.
   module PWA
     SW_TEMPLATE = {{ read_file("#{__DIR__}/assets/service_worker.js") }}
 
@@ -153,10 +149,8 @@ module Saci
 
     # `<link rel="manifest">`, optional theme-color/apple-touch-icon, and the
     # service-worker registration script. Pass `service_worker: nil` (or
-    # `register: false`) to omit registration. The registration script is
-    # inline: `nonce:` lets it run under a `script-src 'self' 'nonce'`
-    # policy (the controller helper passes the request's nonce when the
-    # policy uses one).
+    # `register: false`) to omit registration. The inline script honors
+    # `nonce:` for CSP.
     def self.pwa_tags(manifest_path : String = "/manifest.json",
                       service_worker : String? = "/service-worker.js",
                       theme_color : String? = nil,

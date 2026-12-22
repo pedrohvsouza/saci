@@ -12,13 +12,10 @@ module Saci
   # templates can call `markdown(...)`, `page_numbers(...)`, `rss_feed(...)`
   # directly).
   module Views
-    # Minimal XSS-safe markdown: the input is HTML-escaped FIRST, then a
-    # small subset is rendered — fenced code blocks, inline code, **bold**,
-    # *italic*, [links](url) (http/https/relative only), `#` headings, and
-    # blank-line-separated paragraphs. Anything else stays escaped text.
+    # Minimal XSS-safe markdown: HTML is escaped first, then only fenced/inline
+    # code, bold/italic, safe links, headings and paragraphs are rendered.
     def self.markdown(text : String) : String
-      # Split out fenced code blocks first so their contents are never
-      # formatted (only escaped).
+      # Split fenced code blocks first so contents are only escaped.
       segments = [] of Tuple(Bool, String)
       pos = 0
       text.scan(/(?ms)^```(\w*)\n(.*?)^```[ \t]*$/) do |m|
@@ -66,11 +63,9 @@ module Saci
       end.reject(&.empty?).join("\n")
     end
 
-    # Page-number navigation (`/stories`, `/stories/page/2`, ...). `base`
-    # may contain a `:page` (or `%{page}`) placeholder; otherwise page 1
-    # links to `base` itself and the rest to `base/page/N` (or `?page=N`
-    # when `base` already has a query string). Returns `""` for one page.
-    # Link texts are translated like `Saci::Pagination.paginate_nav`.
+    # Page-number navigation (`/stories`, `/stories/page/2`, ...). `base` may
+    # contain `:page`/`%{page}`; otherwise page 1 links to `base` and the rest
+    # to `base/page/N` (or `?page=N`). Returns "" for one page.
     def self.page_numbers(current : Int32, total : Int32, base : String, window : Int32 = 2) : String
       return "" if total <= 1
       current = current.clamp(1, total)
@@ -152,26 +147,13 @@ module Saci
       end
     end
 
-    # ```
-    # # In an ECR template (controller instance context):
-    # <%= cache(cache_key(@post)) { render_partial("posts/post", post: @post) } %>
-    # <%= cache("sidebar", expires_in: 5.minutes) { render_partial("shared/sidebar") } %>
-    # ```
+    # Fragment cache: hit returns stored HTML; miss renders the block and stores
+    # it in `Saci::Cache`. Fail-open when the cache is down (renders uncached,
+    # serves without storing on write failure); block runs at most once.
     #
-    # Miss renders the block and stores the String in `Saci::Cache`; hit
-    # returns the stored String without running the block. Fail-open: a
-    # `Saci::Cache::RedisDown` on read renders uncached (and on write serves
-    # the rendered fragment without storing it), so a cache outage never
-    # breaks pages. The block runs at most once per call.
-    #
-    # Russian-doll invalidation: nest `cache` calls for inner/outer fragments.
-    # An inner hit is reused when the outer misses (the outer re-renders
-    # around it). Deleting an inner key does NOT expire an outer entry that
-    # already embedded the old inner HTML — bust the outer entry explicitly
-    # (`Saci::Cache.delete(outer_key)`), bump `version:`, or couple the keys
-    # by embedding the inner key in the outer one
-    # (`cache("page/#{cache_key(@post)}") { ... }`), so touching the record
-    # changes the outer key too.
+    # Russian-doll invalidation: deleting an inner key does not expire an outer
+    # entry embedding the old HTML — bust the outer key explicitly, bump
+    # `version:`, or embed the inner key in the outer key.
     def self.cache(key, expires_in : Time::Span? = nil, version : Int? = nil, &block : -> String) : String
       full = expand_fragment_key(key, version)
       begin
@@ -190,9 +172,7 @@ module Saci
       rendered
     end
 
-    # Plain keys pass through (`"sidebar"`); `version:` appends a `:vN`
-    # suffix (`cache_key("sidebar", version: 2) # => "sidebar:v2"`), so a
-    # deploy-time bump expires the entry without a `delete`.
+    # Plain keys pass through; `version:` appends `:vN` (`"sidebar:v2"`).
     def self.cache_key(key : String, version : Int? = nil) : String
       version ? "#{key}:v#{version}" : key
     end
@@ -201,9 +181,8 @@ module Saci
       cache_key(key.to_s, version: version)
     end
 
-    # Record key (`table/id-updated_at`), mirroring the `stale?(record)` etag
-    # logic: touching the record (bumps `updated_at`) changes the key.
-    # Records without an `updated_at` value key as `table/id`.
+    # Record key (`table/id-updated_at`) mirroring the `stale?(record)` etag;
+    # records without `updated_at` key as `table/id`.
     def self.cache_key(record : Record::Base, version : Int? = nil) : String
       pk = record.class.primary_key_name
       id_value = record.__saci_get_attr(pk)
@@ -212,9 +191,8 @@ module Saci
       version ? "#{base}:v#{version}" : base
     end
 
-    # Collection key (table/count + max `updated_at`, same second resolution
-    # as record keys): adding/removing rows or touching any row changes it.
-    # Empty collections key as `"collection/empty"`.
+    # Collection key (`table/count` + max `updated_at`); empty collections key
+    # as `"collection/empty"`.
     def self.cache_key(collection : Array, version : Int? = nil) : String
       count = collection.size
       if count == 0
@@ -239,10 +217,9 @@ module Saci
       version ? "#{base}:v#{version}" : base
     end
 
-    # Normalizes anything `cache` accepts into a store key: Strings/Symbols
-    # pass through, records use `cache_key(record)`, all-record Arrays use
-    # the aggregate `cache_key(collection)`, and mixed Arrays join per-part
-    # keys (`["v1", post]` → `"v1/posts/5-123"`). `version:` appends `:vN`.
+    # Normalizes anything `cache` accepts into a store key: Strings/Symbols,
+    # records, all-record arrays or mixed arrays joined per part; `version:`
+    # appends `:vN`.
     def self.expand_fragment_key(key, version : Int? = nil) : String
       base = case key
              when String, Symbol
@@ -262,18 +239,12 @@ module Saci
     end
   end
 
-  # Form builder used by `Controller#form_with` (plain string building —
-  # usable anywhere, no template capture needed). With `model:` + `scope:`,
-  # fields default their values from the model and names scope to
-  # `scope[field]` (Rails `form_with model:` equivalent):
+  # Form builder used by `Controller#form_with`. With `model:` + `scope:`,
+  # fields default values from the model and names scope to `scope[field]`:
   #
   # ```
   # form_with("/stories", model: @story, scope: "story") do |f|
-  #   f.error_messages +
-  #     f.text_field("title") +
-  #     f.check_box("user_is_author") +
-  #     f.select("category", ["tech", "news"]) +
-  #     f.submit
+  #   f.text_field("title") + f.submit
   # end
   # ```
   class FormBuilder
@@ -346,8 +317,7 @@ module Saci
       }, content)
     end
 
-    # Rails-style checkbox (hidden `0` + `1` box, checked from the model
-    # when `checked` is nil).
+    # Checkbox with hidden `0` + `1` box, checked from the model when nil.
     def check_box(name : String, checked : Bool? = nil, **attributes) : String
       is_checked = checked.nil? ? model_truthy?(name) : checked
       id_override = Views.has_attribute?(attributes, "id") ? nil : Views::ScopedFieldId.new(@scope, name)
@@ -498,8 +468,8 @@ module Saci
       end
     end
 
-    # Appends ` class="field-with-errors"` when the model has errors on the
-    # field (leading space included, so it slots into a tag).
+    # Returns ` class="field-with-errors"` (leading space) when the field has
+    # errors.
     private def error_class(name : String) : String
       model = @model
       return "" unless model
@@ -541,18 +511,13 @@ module Saci
   end
 
   class Controller
-    # Compiled templates, keyed by "path|io": `ecr/process` forks a child
-    # process, and the render macros expand once per call site and per
-    # controller that types them, so without this the same template is
-    # processed dozens of times per build. The macro interpreter mutates
-    # this literal in place, so it caches across expansions.
+    # Compiled templates keyed by "path|io": `ecr/process` forks a child process
+    # and render macros expand per call site, so this caches across expansions.
     # :nodoc:
     ECR_CACHE = {} of Nil => Nil
 
-    # `ECR.embed` that runs `ecr_process` once per template and build; the
-    # expansion is the same code (locals and blocks work as before).
-    # `ecr_process` is `ecr/process` plus one fix: whitespace between
-    # `<% case %>` and the first `<% when %>` is not emitted as output.
+    # `ECR.embed` running `ecr_process` once per template/build; `ecr_process`
+    # also suppresses whitespace between `<% case %>` and the first `<% when %>`.
     # :nodoc:
     macro __saci_embed(path, io_name)
       {% key = path + "|" + io_name %}
@@ -562,27 +527,18 @@ module Saci
       {{ ::Saci::Controller::ECR_CACHE[key] }}
     end
 
-    # Declares view-facing instance variables with a typed default, so
-    # Crystal does not make them nilable just because an action assigns
-    # them:
+    # Declares view-facing instance variables with typed defaults so Crystal
+    # does not make them nilable:
     #
     # ```
     # class PostsController < ApplicationController
     #   assigns posts: [] of Post, post: Post.new
-    #
-    #   def index
-    #     @posts = Post.all.to_a
-    #     render_template :index
-    #   end
     # end
     # ```
     #
-    # A nilable slot may omit the value: `assigns current_user : User?`
-    # declares `@current_user : User? = nil`. The `name = value` and
-    # `name : Type = value` forms also work. Assignments from an action
-    # (`assigns post: Post.find(...)`) only set a slot declared here; they
-    # do not establish its type, because Crystal guesses types outside
-    # method bodies.
+    # Nilable slots may omit the value (`assigns current_user : User?`);
+    # `name = value` and `name : Type = value` also work. Action assignments only
+    # set slots declared here.
     macro assigns(*declarations, **values)
       {% for declaration in declarations %}
         {% if declaration.is_a?(Assign) %}
@@ -611,17 +567,11 @@ module Saci
       @__content ||= ""
     end
 
-    # Renders `views/<path>.ecr` (Symbol = relative to this controller's
-    # view dir, e.g. `render_template(:show)` in PostsController renders
-    # `views/posts/show.ecr`; a name with a slash, `:"admin/posts/index"`
-    # or `"admin/posts/index"`, is a path from `views/`) inside
-    # `views/layouts/<layout>.ecr`
-    # (`layout: false` skips the layout). `status:` sets the response code
-    # (e.g. `render_template :new, status: 422`). Templates see controller
-    # instance variables (`@post`) and helpers — escape output with `h()`.
-    # Views resolve from `src/views`, relative to the compile-time working
-    # directory (shard resolution already requires building from the
-    # project root, so this holds for apps and specs alike).
+    # Renders `views/<path>.ecr` inside `views/layouts/<layout>.ecr`
+    # (`layout: false` skips it). A Symbol resolves relative to the controller's
+    # view dir (e.g. `:show` -> `views/posts/show.ecr`); a name with a slash is
+    # relative to `views/`. `status:` sets the response code. Escape output
+    # with `h()`.
     macro render_template(name, layout = "application", status = 200)
       {% views_root = "src/views" %}
       {% ctrl_path = @type.name.stringify.split("::").map { |p| p.gsub(/Controller$/, "").underscore }.join("/") %}
@@ -646,16 +596,10 @@ module Saci
       {% end %}
     end
 
-    # Renders a partial (`views/<path>.ecr`) to a String, for `<%= %>`.
-    # Locals become template variables:
-    #   render_partial("comments/comment", comment: comment)
-    # With `collection:`, the partial renders once per item (joined); the
-    # item variable defaults to the partial's singular basename (`as:`
-    # overrides it):
-    #   render_partial("comments/comment", collection: comments)
-    #   render_partial("shared/row", collection: rows, as: "row")
-    # Buffers are block-scoped (`__saci_buffered`) so a partial that renders
-    # another partial can never rebind/clobber the caller's buffer.
+    # Renders a partial to a String; locals become template variables:
+    # `render_partial("comments/comment", comment: comment)`. With
+    # `collection:`, renders once per item (`as:` overrides item name). Buffers
+    # are block-scoped so nested partials cannot clobber the caller's buffer.
     macro render_partial(path, **locals)
       {% views_root = "src/views" %}
       {% if locals.keys.map(&.id.stringify).includes?("collection") %}
@@ -682,23 +626,17 @@ module Saci
       {% end %}
     end
 
-    # Builds an HTML form (POST + `_method` override + CSRF token included).
-    # With `model:` + `scope:`, fields bind to the model and scope their
-    # names (`story[title]`); `multipart: true` sets the upload encoding.
-    # All values are escaped.
+    # Builds an HTML form (POST + `_method` override + CSRF token). With
+    # `model:`/`scope:`, fields bind to the model; `multipart: true` sets upload
+    # encoding. In ECR, write fields inside the block:
     #
-    # In ECR, write the fields inside the block and the form goes straight
-    # into the template (ECR has no `<%= helper do %>`):
-    #
-    # ```text
+    # ```
     # <% form_with("/login") do |f| %>
     #   <%= f.email_field("email") %>
-    #   <%= f.submit("Sign in") %>
     # <% end %>
     # ```
     #
-    # A block that returns the fields as a String gets the form back
-    # instead: `<%= form_with("/q", method: :get) { |f| f.text_field("q") } %>`.
+    # A block returning a String gets the form back instead.
     def form_with(url : String, method : String | Symbol = "post", authenticity_token : String? = nil, model : Saci::Record::Base? = nil, scope : String? = nil, multipart : Bool = false, & : FormBuilder -> _) : String
       verb = method.to_s.downcase
       token = authenticity_token.nil? && verb != "get" ? form_authenticity_token : authenticity_token
@@ -708,7 +646,7 @@ module Saci
       captured = buffer ? buffer.capture { result = yield builder } : (result = yield builder; "")
       value = result
       return builder.build(value) if value.is_a?(String) && captured.empty?
-      # ECR block: its markup went to the template buffer, so the form does too.
+      # ECR block: markup went to the template buffer, so the form does too.
       html = builder.build(captured)
       if buffer
         buffer << html
@@ -718,8 +656,7 @@ module Saci
       end
     end
 
-    # Standalone link, or a self-contained mini-form for non-GET methods
-    # (includes the CSRF token — no JavaScript needed).
+    # Standalone link, or a self-contained mini-form for non-GET methods.
     def link_to(text : String, url : String, method : Symbol? = nil, **attributes) : String
       if verb = method
         token = form_authenticity_token
@@ -761,18 +698,12 @@ module Saci
       Views.rss_feed(title: title, link: link, description: description, items: items)
     end
 
-    # Fragment-caches a template section (see `Saci::Views.cache`): hit
-    # returns the stored HTML, miss renders the block and stores it
-    # (`expires_in:` TTLs, fail-open when the store is down). Composes with
-    # `render_partial` (locals and collections alike):
-    #   <%= cache(cache_key(@post)) { render_partial("posts/post", post: @post) } %>
+    # Fragment-caches a template section (see `Saci::Views.cache`).
     def cache(key, expires_in : Time::Span? = nil, version : Int? = nil, &block : -> String) : String
       Views.cache(key, expires_in, version, &block)
     end
 
-    # Key helpers for `cache` (see `Saci::Views.cache_key`): plain
-    # Strings/Symbols, records (`table/id-updated_at`) and collections
-    # (count + max `updated_at`), each with optional `version:` (`:vN`).
+    # Key helpers for `cache` (see `Saci::Views.cache_key`).
     def cache_key(key : String, version : Int? = nil) : String
       Views.cache_key(key, version: version)
     end
@@ -789,13 +720,10 @@ module Saci
       Views.cache_key(collection, version: version)
     end
 
-    # Streams a file as a download (or inline). The content type defaults
-    # to the one registered for the file's extension (`Saci::MimeTypes`).
-    # Sets a strong `ETag` and `Last-Modified` unless the action already did,
-    # and answers single byte ranges (`Range` / `If-Range`) with `206` or
-    # `416` (see `Saci::HTTPRange`). Pass `filename: false` to send a bare
-    # disposition (for example `Content-Disposition: inline`), or
-    # `disposition: nil` to omit the header entirely.
+    # Streams a file as a download or inline. Content type defaults from the
+    # extension; sets strong `ETag`/`Last-Modified` unless already set and
+    # handles `Range`/`If-Range` with 206/416. `filename: false` sends a bare
+    # disposition; `disposition: nil` omits the header.
     def send_file(path : String, filename : String | Bool | Nil = nil, content_type : String? = nil, disposition : String? = "attachment") : Nil
       inferred_name = File.basename(path)
       explicit_name = filename.is_a?(String) ? filename : nil
@@ -842,10 +770,8 @@ module Saci
     # end
     # ```
     #
-    # Sets validators, replies 304 when the client copy is fresh, and returns
-    # false in that case (so the `return unless` idiom skips rendering).
-    # The ETag is weak by default; pass `strong: true` for a SHA-256
-    # `"<hash>"`. `If-None-Match` is compared weakly for GET/HEAD either way.
+    # Sets validators, replies 304 and returns false when the client copy is
+    # fresh. Weak ETag by default; pass `strong: true` for SHA-256.
     def stale?(etag : String? = nil, last_modified : Time? = nil, strong : Bool = false) : Bool
       validator = etag.try { |tag| strong ? strong_etag(tag) : weak_etag(tag) }
       response.headers["ETag"] = validator if validator
@@ -860,8 +786,8 @@ module Saci
       end
     end
 
-    # Record overload: etag from table/id/updated_at, last-modified from
-    # `updated_at` when the column exists.
+    # Record overload: ETag from table/id/updated_at, last-modified from
+    # `updated_at` when present.
     def stale?(record : Saci::Record::Base, strong : Bool = false) : Bool
       pk = record.class.primary_key_name
       id_value = record.__saci_get_attr(pk)
@@ -870,7 +796,7 @@ module Saci
       stale?(etag: tag, last_modified: updated.is_a?(Time) ? updated : nil, strong: strong)
     end
 
-    # Same as `stale?` without the boolean (use, then render unconditionally).
+    # Same as `stale?` without the boolean; render unconditionally.
     def fresh_when(etag : String? = nil, last_modified : Time? = nil, strong : Bool = false) : Nil
       stale?(etag: etag, last_modified: last_modified, strong: strong)
     end
@@ -885,15 +811,14 @@ module Saci
       response.headers["Cache-Control"] = "max-age=#{duration.total_seconds.to_i}, #{scope}"
     end
 
-    # Formats `fragment` as a weak ETag (`W/"<hash>"`); an ETag passed in
-    # already is returned unchanged.
+    # Formats `fragment` as a weak ETag; an existing ETag passes through.
     def weak_etag(fragment : String) : String
       return fragment if fragment.starts_with?("W/") || (fragment.starts_with?("\"") && fragment.ends_with?("\""))
       "W/\"#{Saci.etag_digest(fragment)}\""
     end
 
-    # Formats `fragment` as a strong ETag (`"<hash>"`), dropping `W/` from
-    # an ETag passed in already. The hash is SHA-256 based.
+    # Formats `fragment` as a SHA-256 strong ETag, dropping `W/` from an
+    # existing ETag.
     def strong_etag(fragment : String) : String
       fragment = fragment[2..] if fragment.starts_with?("W/")
       return fragment if fragment.starts_with?("\"") && fragment.ends_with?("\"")
