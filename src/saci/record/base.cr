@@ -141,6 +141,14 @@ module Saci
         Record.connection
       end
 
+      # Adapter of this model's database; falls back to the adapter recorded
+      # for its database name before a connection is opened.
+      def self.__saci_adapter : Adapter
+        Record.adapter_of(connection)
+      rescue
+        Record.adapter_for_name(__saci_database_name)
+      end
+
       @@__saci_sql_cache : Saci::Record::SqlCache? = nil
 
       def self.__saci_sql_cache : Saci::Record::SqlCache
@@ -578,21 +586,28 @@ module Saci
             end
           {% end %}
         {% end %}
-        @{{decl.var.id}} : {{ptype.id}}?
+        {% if custom %}
+          @{{decl.var.id}} : Saci::Record::Value = nil
+        {% else %}
+          @{{decl.var.id}} : {{ptype.id}}?
+        {% end %}
 
         def {{decl.var.id}} : {{ptype.id}}?
-          @{{decl.var.id}}
+          {% if custom %}
+            Saci::Record.cast_custom({{ptype.id}}, @{{decl.var.id}})
+          {% else %}
+            @{{decl.var.id}}
+          {% end %}
         end
 
         def {{decl.var.id}}=(value : {{ptype.id}}?) : {{ptype.id}}?
           %old_attr = @{{decl.var.id}}
-          @{{decl.var.id}} = value
           {% if custom %}
-            %type = Saci::Record.type_for({{ptype.id}})
-            __saci_track_write({{decl.var.stringify}}, Saci::Record.wrap_custom(%old_attr, %type), Saci::Record.wrap_custom(@{{decl.var.id}}, %type))
+            @{{decl.var.id}} = Saci::Record.encode_custom({{ptype.id}}, value, self.class.__saci_adapter)
           {% else %}
-            __saci_track_write({{decl.var.stringify}}, %old_attr, @{{decl.var.id}})
+            @{{decl.var.id}} = value
           {% end %}
+          __saci_track_write({{decl.var.stringify}}, %old_attr, @{{decl.var.id}})
           value
         end
 
@@ -642,12 +657,8 @@ module Saci
 
         def {{decl.var.id}}_was : {{ptype.id}}?
           %was = __saci_attribute_was({{decl.var.stringify}})
-          {% if ptype == "Saci::Vector" %}
-            %was.is_a?(Saci::Record::VectorValue) ? %was.value : nil
-          {% elsif ptype.starts_with?("Saci::Geo::") %}
-            %was.is_a?(Saci::Geo::GeoValue) ? %was.value.as?({{ptype.id}}) : nil
-          {% elsif custom %}
-            %was.is_a?(Saci::Record::TypedValue({{ptype.id}})) ? %was.value : nil
+          {% if custom %}
+            Saci::Record.cast_custom({{ptype.id}}, %was)
           {% else %}
             %was.is_a?({{ptype.id}}) ? %was : nil
           {% end %}
@@ -655,12 +666,8 @@ module Saci
 
         def {{decl.var.id}}_previously_was : {{ptype.id}}?
           %was = __saci_attribute_previously_was({{decl.var.stringify}})
-          {% if ptype == "Saci::Vector" %}
-            %was.is_a?(Saci::Record::VectorValue) ? %was.value : nil
-          {% elsif ptype.starts_with?("Saci::Geo::") %}
-            %was.is_a?(Saci::Geo::GeoValue) ? %was.value.as?({{ptype.id}}) : nil
-          {% elsif custom %}
-            %was.is_a?(Saci::Record::TypedValue({{ptype.id}})) ? %was.value : nil
+          {% if custom %}
+            Saci::Record.cast_custom({{ptype.id}}, %was)
           {% else %}
             %was.is_a?({{ptype.id}}) ? %was : nil
           {% end %}
@@ -723,25 +730,20 @@ module Saci
             {% elsif stype == "Hash(String, String)" %}
               @{{decl.var.id}} = Saci::Record.to_string_hash(value)
             {% elsif custom %}
-              @{{decl.var.id}} = Saci::Record.cast_custom({{ptype.id}}, value)
+              if @__saci_loading
+                @{{decl.var.id}} = value
+              else
+                @{{decl.var.id}} = Saci::Record.encode_custom({{ptype.id}}, Saci::Record.cast_custom({{ptype.id}}, value), self.class.__saci_adapter)
+              end
             {% end %}
-            {% if custom %}
-              %type = Saci::Record.type_for({{ptype.id}})
-              __saci_track_write({{decl.var.stringify}}, Saci::Record.wrap_custom(%old_attr, %type), Saci::Record.wrap_custom(@{{decl.var.id}}, %type))
-            {% else %}
-              __saci_track_write({{decl.var.stringify}}, %old_attr, @{{decl.var.id}})
-            {% end %}
+            __saci_track_write({{decl.var.stringify}}, %old_attr, @{{decl.var.id}})
             return true
           end
           previous_def
         end
 
         def __saci_get_attr(key : String) : Saci::Record::Value
-          {% if custom %}
-            return Saci::Record.wrap_custom(@{{decl.var.id}}, Saci::Record.type_for({{ptype.id}})) if key == {{decl.var.stringify}}
-          {% else %}
-            return @{{decl.var.id}} if key == {{decl.var.stringify}}
-          {% end %}
+          return @{{decl.var.id}} if key == {{decl.var.stringify}}
           previous_def
         end
 
@@ -756,7 +758,9 @@ module Saci
         {% unless default.is_a?(NilLiteral) %}
           def __saci_apply_defaults : Nil
             previous_def
-            {% if stype == "Decimal" %}
+            {% if custom %}
+              @{{decl.var.id}} = Saci::Record.encode_custom({{ptype.id}}, {{default}}, self.class.__saci_adapter)
+            {% elsif stype == "Decimal" %}
               @{{decl.var.id}} = Saci::Record.to_decimal({{default}})
             {% else %}
               @{{decl.var.id}} = {{default}}
@@ -1050,9 +1054,9 @@ module Saci
       # so the value is encrypted the same way. Pass `enum_labels: false`
       # for values that are already stored values (e.g. a record's own
       # attribute in the uniqueness check).
-      def self.__saci_query_value(name : String, value, enum_labels : Bool = true)
+      def self.__saci_query_value(name : String, value, enum_labels : Bool = true, adapter : Adapter? = nil)
         value = __saci_enum_query_value(name, value) if enum_labels
-        value = __saci_coerce_column(name, value)
+        value = __saci_coerce_column(name, value, adapter: adapter)
         return value unless value.is_a?(String) && __saci_encrypts?
         __saci_encrypted_columns.each do |(col, deterministic, downcase)|
           if col == name && deterministic
@@ -1071,15 +1075,15 @@ module Saci
       # Brings a condition value to the column's declared type where the
       # database comparison depends on it: strings compared with a `UUID`
       # column are parsed (an invalid one matches nothing), and values for
-      # a registered custom type go through its converter.
-      def self.__saci_coerce_column(name : String, value, keep_invalid : Bool = false)
-        __saci_coerce_typed(__saci_column_type(name), value, keep_invalid)
+      # a registered custom type become the converter's database form.
+      def self.__saci_coerce_column(name : String, value, keep_invalid : Bool = false, adapter : Adapter? = nil)
+        __saci_coerce_typed(__saci_column_type(name), value, keep_invalid, adapter)
       end
 
       # Type-driven half of `__saci_coerce_column` (used directly by bulk
       # writes, which resolve a column => type map once). Built-in column
       # types return immediately without touching the custom type registry.
-      def self.__saci_coerce_typed(type_name : String?, value, keep_invalid : Bool = false)
+      def self.__saci_coerce_typed(type_name : String?, value, keep_invalid : Bool = false, adapter : Adapter? = nil)
         case type_name
         when Nil then value
         when "UUID"
@@ -1092,7 +1096,10 @@ module Saci
         else
           return value unless Record.types_registered?
           if custom = Record.registered_type?(type_name)
-            value.nil? ? nil : custom.cast_value(Record.to_value(value))
+            return nil if value.nil?
+            ad = adapter || (Record.adapter_of(connection) rescue :sqlite)
+            raw : Saci::Record::Value = value.is_a?(Saci::Record::Value) ? value : custom.to_db_value(value, ad)
+            custom.cast_value(raw, ad)
           else
             value
           end
@@ -1284,8 +1291,8 @@ module Saci
         attrs.each do |key, value|
           if value.is_a?(Saci::Record::Value)
             next if __saci_set_attr(key.to_s, value)
-          elsif custom = Saci::Record.custom_value?(value)
-            next if __saci_set_attr(key.to_s, custom)
+          elsif Saci::Record.registered_value?(value)
+            next if __saci_set_attr(key.to_s, Saci::Record.to_value(value, self.class.__saci_adapter))
           end
           # Nested attributes (`comments_attributes: [...]`) are not part of
           # the `Value` union; the generated setter hook handles them.
@@ -1492,7 +1499,7 @@ module Saci
           if key == self.class.__saci_primary_key
             raise ArgumentError.new("update_columns cannot update the primary key '#{key}'")
           end
-          pairs << {key, v.as(Value)}
+          pairs << {key, Saci::Record.to_value(v, self.class.__saci_adapter)}
         end
         return true if pairs.empty?
         __saci_update_pairs(pairs)
@@ -2185,7 +2192,7 @@ module Saci
       def self.find(id : Value) : self
         pk = __saci_primary_key
         ad = Record.adapter_of(connection)
-        all.__saci_where_eq(pk, Record.to_db(__saci_coerce_column(pk, id), ad)).first ||
+        all.__saci_where_eq(pk, Record.to_db(__saci_coerce_column(pk, id, adapter: ad), ad)).first ||
           raise RecordNotFound.new("Couldn't find #{self.name} with '#{pk}'=#{id}")
       end
 
@@ -2193,7 +2200,7 @@ module Saci
       def self.find?(id : Value) : self?
         pk = __saci_primary_key
         ad = Record.adapter_of(connection)
-        all.__saci_where_eq(pk, Record.to_db(__saci_coerce_column(pk, id), ad)).first
+        all.__saci_where_eq(pk, Record.to_db(__saci_coerce_column(pk, id, adapter: ad), ad)).first
       end
 
       def self.find_by(**conds : Object) : self?
@@ -2610,7 +2617,7 @@ module Saci
                   self.class.__saci_table_query.where("LOWER(" + %uq_col{{col.id}} + ") = LOWER(?)", Saci::Record.to_db(%uniq{{col.id}}, %uad{{col.id}}))
                 end
               {% else %}
-                %uscope{{col.id}} = self.class.__saci_table_query.where(Saci::Record.quote({{col.id.stringify}}, %uad{{col.id}}) + " = ?", Saci::Record.to_db(self.class.__saci_query_value({{col.id.stringify}}, %uniq{{col.id}}, enum_labels: false), %uad{{col.id}}))
+                %uscope{{col.id}} = self.class.__saci_table_query.where(Saci::Record.quote({{col.id.stringify}}, %uad{{col.id}}) + " = ?", Saci::Record.to_db(self.class.__saci_query_value({{col.id.stringify}}, %uniq{{col.id}}, enum_labels: false, adapter: %uad{{col.id}}), %uad{{col.id}}))
               {% end %}
               {% for s in u_scopes %}
                 %scv{{col.id}}{{s.id}} = __saci_get_attr({{s.id.stringify}})

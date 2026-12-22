@@ -139,9 +139,9 @@ module Saci
     # columns (money) after G297 — stored as canonical text on SQLite.
     # Numeric arrays and `Hash(String, String)` follow the same rule
     # (native `INTEGER[]`/`HSTORE` on PostgreSQL, JSON text elsewhere);
-    # `UUID` is native on PostgreSQL and canonical text elsewhere.
-    # `CustomValue` carries attributes of types added with `register_type`.
-    alias Value = String | Int16 | Int32 | Int64 | Float32 | Float64 | Bool | Time | Bytes | UUID | Array(String) | Array(Int32) | Array(Int64) | Array(Float64) | Hash(String, String) | BigDecimal | CustomValue | Nil
+    # `UUID` is native on PostgreSQL and canonical text elsewhere. Custom
+    # column types are stored in their registered converter's database form.
+    alias Value = String | Int16 | Int32 | Int64 | Float32 | Float64 | Bool | Time | Bytes | UUID | Array(String) | Array(Int32) | Array(Int64) | Array(Float64) | Hash(String, String) | BigDecimal | Nil
 
     # Database adapters, detected from the connection URL scheme
     # (`sqlite3://` → `:sqlite`, `postgres(ql)://` → `:postgres`,
@@ -948,10 +948,9 @@ module Saci
       when Array(String), Array(Int32), Array(Int64), Array(Float64)
         adapter == :postgres ? v : v.to_json
       when Hash(String, String) then adapter == :postgres ? hstore_literal(v) : v.to_json
-      when CustomValue          then v.to_db(adapter).as(Value)
       else
-        if custom = custom_value?(v)
-          return custom.to_db(adapter).as(Value)
+        if custom = custom_type_for(v)
+          return custom.to_db_value(v, adapter).as(Value)
         end
         raise ArgumentError.new("Unsupported query value: #{v.inspect} (#{v.class})")
       end

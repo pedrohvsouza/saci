@@ -776,8 +776,6 @@ module Saci
         JSON::Any.new(v.map { |item| JSON::Any.new(item) }.to_a)
       when Hash(String, String)
         JSON::Any.new(v.transform_values { |item| JSON::Any.new(item) })
-      when Saci::Record::CustomValue
-        v.as_json
       when Bool
         JSON::Any.new(v)
       when Int16, Int32
@@ -814,16 +812,35 @@ module Saci
       JSON::Any.new(values)
     end
 
-    # Fallback for primitives, Time, and anything implementing `to_json`.
-    # Unknown values degrade to their string form rather than failing a
-    # whole render.
-    def self.dump(value) : JSON::Any
-      if custom = Saci::Record.custom_value?(value)
-        return custom.as_json
+    # Fallback for primitives, Time, registered column types and anything
+    # implementing `to_json`. Unknown values degrade to their string form
+    # rather than failing a whole render.
+    def self.dump(value : T) : JSON::Any forall T
+      if json = Saci::Record.json_value_for(value)
+        return json
       end
-      JSON.parse(value.to_json)
-    rescue
-      JSON::Any.new(value.to_s)
+      {% begin %}
+        {% builder_json = T.methods.any? { |m| m.name.stringify == "to_json" && m.args.size == 1 && m.args[0].restriction.stringify == "JSON::Builder" } %}
+        {% if builder_json %}
+          begin
+            JSON.parse(value.to_json)
+          rescue
+            JSON::Any.new(value.to_s)
+          end
+        {% else %}
+          JSON::Any.new(value.to_s)
+        {% end %}
+      {% end %}
+    end
+
+    # Dumps the database-form value of a column whose declared type is
+    # *type_name*, rendering registered custom types through `as_json`.
+    def self.dump_column(type_name : String?, value : Saci::Record::Value) : JSON::Any
+      if json = Saci::Record.custom_json(type_name, value)
+        json
+      else
+        dump(value)
+      end
     end
 
     def self.dump_collection(items) : JSON::Any
@@ -832,7 +849,7 @@ module Saci
       JSON::Any.new(values)
     end
 
-    def self.write_value(json : JSON::Builder, value) : Nil
+    def self.write_value(json : JSON::Builder, value : T) : Nil forall T
       case v = value
       when Nil
         json.null
@@ -870,18 +887,33 @@ module Saci
         end
       when UUID, BigDecimal
         json.string(v.to_s)
-      when Saci::Record::CustomValue
-        v.as_json.to_json(json)
       else
-        if custom = Saci::Record.custom_value?(v)
-          custom.as_json.to_json(json)
+        if custom = Saci::Record.json_value_for(v)
+          custom.to_json(json)
         else
-          begin
-            JSON.parse(v.to_json).to_json(json)
-          rescue
-            json.string(v.to_s)
-          end
+          {% begin %}
+            {% builder_json = T.methods.any? { |m| m.name.stringify == "to_json" && m.args.size == 1 && m.args[0].restriction.stringify == "JSON::Builder" } %}
+            {% if builder_json %}
+              begin
+                JSON.parse(v.to_json).to_json(json)
+              rescue
+                json.string(v.to_s)
+              end
+            {% else %}
+              json.string(v.to_s)
+            {% end %}
+          {% end %}
         end
+      end
+    end
+
+    # Writes the database-form value of a column whose declared type is
+    # *type_name*, rendering registered custom types through `as_json`.
+    def self.write_column(json : JSON::Builder, type_name : String?, value : Saci::Record::Value) : Nil
+      if custom = Saci::Record.custom_json(type_name, value)
+        custom.to_json(json)
+      else
+        write_value(json, value)
       end
     end
   end
@@ -893,8 +925,8 @@ end
 class Saci::Record::Base
   def as_json : Hash(String, JSON::Any)
     values = {} of String => JSON::Any
-    self.class.__saci_column_names.each do |(name, _type)|
-      values[name] = Saci::Serializer.dump(read_attribute(name))
+    self.class.__saci_column_names.each do |(name, type)|
+      values[name] = Saci::Serializer.dump_column(type, read_attribute(name))
     end
     values
   end
@@ -909,9 +941,9 @@ class Saci::Record::Base
 
   def to_json(json : JSON::Builder) : Nil
     json.object do
-      self.class.__saci_column_names.each do |(name, _type)|
+      self.class.__saci_column_names.each do |(name, type)|
         json.field(name) do
-          Saci::Serializer.write_value(json, read_attribute(name))
+          Saci::Serializer.write_column(json, type, read_attribute(name))
         end
       end
     end

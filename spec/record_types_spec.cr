@@ -8,6 +8,10 @@ require "./support/spec_tmp"
   require "pg"
 {% end %}
 
+{% if env("MYSQL_URL") %}
+  require "mysql"
+{% end %}
+
 record TypesMoney, cents : Int64 do
   def to_s(io : IO) : Nil
     io << cents
@@ -175,10 +179,123 @@ class TypesBroken < Saci::Record::Base
   column thing : TypesUnregistered
 end
 
+class TypesLedger < Saci::Record::Base
+  table "types_ledgers"
+  column id : Int64, primary: true
+  column name : String
+  column price : TypesMoney
+end
+
+class TypesLedgerSerializer < Saci::Serializer(TypesLedger)
+  attributes :id, :name, :price
+end
+
+factory :types_ledger, TypesLedger do
+  name "factory"
+  price TypesMoney.new(77)
+end
+
+class TypesLedgerCreate < Saci::Record::Migration
+  def change
+    create_table :types_ledgers do |t|
+      t.string :name
+      t.column :price, :money_cents
+    end
+  end
+end
+
+class TypesAuditedLedger < Saci::Record::Base
+  table "types_ledgers"
+  column id : Int64, primary: true
+  column name : String
+  column price : TypesMoney
+
+  audited
+end
+
+class TypesCart < Saci::Record::Base
+  table "types_carts"
+  column id : Int64, primary: true
+  column name : String
+
+  has_many :types_cart_items, class_name: TypesCartItem, foreign_key: :types_cart_id
+  accepts_nested_attributes_for :types_cart_items, allow_destroy: true
+end
+
+class TypesCartItem < Saci::Record::Base
+  table "types_cart_items"
+  column id : Int64, primary: true
+  column types_cart_id : Int64
+  column label : String
+  column price : TypesMoney
+
+  belongs_to :types_cart, class_name: TypesCart, foreign_key: :types_cart_id
+end
+
+class TypesCartCreate < Saci::Record::Migration
+  def change
+    create_table :types_carts do |t|
+      t.string :name
+    end
+    create_table :types_cart_items do |t|
+      t.bigint :types_cart_id
+      t.string :label
+      t.column :price, :money_cents
+    end
+  end
+end
+
 TYPES_DB_PATH = "#{SPEC_TMP}/saci_record_types_test.db"
 
 def types_db : DB::Database
   Saci::Record::Base.connection.as(DB::Database)
+end
+
+def types_ledger_round_trip
+  empty = TypesLedger.new
+  TypesLedgerSerializer.new(empty).as_json["price"].raw.should be_nil
+  JSON.parse(TypesLedgerSerializer.new(empty).to_json)["price"].raw.should be_nil
+  JSON.parse(empty.to_json)["price"].raw.should be_nil
+
+  ledger = TypesLedger.create!(name: "one", price: TypesMoney.new(1200))
+  loaded = TypesLedger.find(ledger.id)
+  loaded.price.should eq(TypesMoney.new(1200))
+  loaded.changed?.should be_false
+  loaded.price_was.should eq(TypesMoney.new(1200))
+  TypesLedger.where(price: TypesMoney.new(1200)).count.should eq(1)
+  TypesLedger.where(price: TypesMoney.new(1)).count.should eq(0)
+  TypesLedger.where(price: [TypesMoney.new(1), TypesMoney.new(1200)]).count.should eq(1)
+
+  loaded.price = TypesMoney.new(2500)
+  loaded.price_changed?.should be_true
+  loaded.price_was.should eq(TypesMoney.new(1200))
+  loaded.price_change.should eq([1200_i64, 2500_i64] of Saci::Record::Value)
+  loaded.changes["price"].should eq([1200_i64, 2500_i64] of Saci::Record::Value)
+  loaded.save!
+  loaded.saved_change_to_price?.should be_true
+  loaded.price_previously_was.should eq(TypesMoney.new(1200))
+  loaded.saved_changes["price"].should eq([1200_i64, 2500_i64] of Saci::Record::Value)
+  loaded.price = TypesMoney.new(2500)
+  loaded.price_changed?.should be_false
+
+  found = TypesLedger.find(ledger.id)
+  JSON.parse(found.to_json)["price"].as_i64.should eq(2500_i64)
+  found.as_json["price"].should eq(JSON::Any.new(2500_i64))
+  found.as_json(only: ["price"])["price"].should eq(JSON::Any.new(2500_i64))
+  JSON.parse(TypesLedgerSerializer.new(found).to_json)["price"].as_i64.should eq(2500_i64)
+
+  TypesLedger.insert_all([{name: "bulk", price: TypesMoney.new(42)}])
+  TypesLedger.where(price: TypesMoney.new(42)).count.should eq(1)
+  bulk = TypesLedger.find_by!(name: "bulk")
+  TypesLedger.upsert_all([{id: bulk.id, name: "bulk", price: TypesMoney.new(43)}])
+  TypesLedger.find(bulk.id).price.should eq(TypesMoney.new(43))
+  TypesLedger.upsert(name: "up", price: TypesMoney.new(44))
+  TypesLedger.find_by!(name: "up").price.should eq(TypesMoney.new(44))
+  TypesLedger.copy_from([{name: "copied", price: TypesMoney.new(55)}])
+  TypesLedger.find_by!(name: "copied").price.should eq(TypesMoney.new(55))
+  copied = TypesLedger.find_by!(name: "copied")
+  copied.update_columns(price: TypesMoney.new(56)).should be_true
+  TypesLedger.find(copied.id).price.should eq(TypesMoney.new(56))
 end
 
 def types_sample_round_trip
@@ -282,7 +399,7 @@ describe "model column types" do
     FileUtils.mkdir_p(File.dirname(TYPES_DB_PATH))
     File.delete(TYPES_DB_PATH) if File.exists?(TYPES_DB_PATH)
     Saci::Record::Base.connection = DB.open("sqlite3://#{TYPES_DB_PATH}")
-    Saci::Record::Migrator.migrate(types_db, [TypesCreate] of Saci::Record::Migration.class)
+    Saci::Record::Migrator.migrate(types_db, [TypesCreate, TypesLedgerCreate, TypesCartCreate] of Saci::Record::Migration.class)
   end
 
   after_all do
@@ -305,6 +422,41 @@ describe "model column types" do
 
   it "round-trips Int16, Float32, numeric arrays, string hashes and custom types" do
     types_sample_round_trip
+  end
+
+  it "round-trips a registered custom type with dirty tracking, JSON and bulk writes" do
+    types_ledger_round_trip
+    ledger = Saci::Testing::Factory.create(:types_ledger).as(TypesLedger)
+    ledger.name.should eq("factory")
+    ledger.price.should eq(TypesMoney.new(77))
+    overridden = Saci::Testing::Factory.create(:types_ledger, price: TypesMoney.new(88)).as(TypesLedger)
+    overridden.price.should eq(TypesMoney.new(88))
+  end
+
+  it "audits and restores a registered custom type" do
+    Saci::Audit.ensure_schema!
+    ledger = TypesAuditedLedger.create!(name: "audited", price: TypesMoney.new(100))
+    created = ledger.latest_audit.not_nil!
+    created.after_changes["price"].as_i64.should eq(100_i64)
+    ledger.update!(price: TypesMoney.new(200))
+    updated = ledger.latest_audit.not_nil!
+    updated.before_changes["price"].as_i64.should eq(100_i64)
+    updated.after_changes["price"].as_i64.should eq(200_i64)
+    ledger.restore_from!(updated).should be_true
+    ledger.reload.price.should eq(TypesMoney.new(100))
+  end
+
+  it "assigns registered custom types through nested attributes" do
+    cart = TypesCart.create!(name: "cart", types_cart_items_attributes: [
+      {label: "one", price: TypesMoney.new(10)},
+      {"label" => "two", "price" => "25"},
+    ])
+    items = TypesCartItem.where(types_cart_id: cart.id).order(:id).to_a
+    items.map(&.price).should eq([TypesMoney.new(10), TypesMoney.new(25)])
+    items.first.price_was.should eq(TypesMoney.new(10))
+    cart.types_cart_items_attributes = [{"id" => items.first.id.to_s, "label" => "one", "price" => "30"}]
+    cart.save.should be_true
+    TypesCartItem.find(items.first.id).price.should eq(TypesMoney.new(30))
   end
 
   it "stores arrays and hashes as JSON text on SQLite" do
@@ -333,8 +485,7 @@ describe "model column types" do
     TypesSample.__saci_coerce_typed("UUID", "garbage", keep_invalid: true).should eq("garbage")
     TypesSample.__saci_coerce_typed("UUID", "6F9619FF-8B86-D011-B42D-00CF4FC964FF").should eq(UUID.new("6f9619ff-8b86-d011-b42d-00cf4fc964ff"))
     coerced = TypesSample.__saci_coerce_typed("TypesMoney", 42)
-    coerced.should be_a(Saci::Record::TypedValue(TypesMoney))
-    coerced.as(Saci::Record::TypedValue(TypesMoney)).value.should eq(TypesMoney.new(42))
+    coerced.should eq(42_i64)
 
     done = Channel(Exception?).new(8)
     8.times do
@@ -343,7 +494,7 @@ describe "model column types" do
           200.times do
             Saci::Record.registered_type?(TypesMoney.name).should_not be_nil
             Saci::Record.registered_migration_type?(:money_cents).should_not be_nil
-            TypesSample.__saci_coerce_typed("TypesMoney", 5).not_nil!.as(Saci::Record::CustomValue).to_db(:sqlite).should eq(5_i64)
+            TypesSample.__saci_coerce_typed("TypesMoney", 5).should eq(5_i64)
           end
           done.send(nil)
         rescue ex
@@ -394,12 +545,17 @@ describe "model column types" do
     drawing.shape_changed?.should be_true
     drawing.shape = TypesSquare.new
     drawing.shape_was.should be_nil
-    drawing.__saci_get_attr("shape").as(Saci::Record::CustomValue).to_db(:sqlite).should eq(4)
+    drawing.__saci_get_attr("shape").should eq(4)
     drawing.__saci_set_attr("shape", "3")
     drawing.shape.should be_a(TypesTriangle)
     drawing.square = TypesSquare.new
     drawing.__saci_set_attr("square", "4")
     drawing.square.should be_a(TypesSquare)
+    JSON.parse(drawing.to_json)["square"].as_s.should eq("4")
+
+    assigned = TypesDrawing.new(shape: TypesTriangle.new)
+    assigned.shape.should be_a(TypesTriangle)
+    JSON.parse(assigned.to_json)["shape"].as_s.should eq("3")
   end
 
   it "fails to compile a column whose type has no converter" do
@@ -560,9 +716,47 @@ end
         Saci::Record.remove_connection("types_pg")
       end
     end
+
+    it "round-trips a registered custom type with dirty tracking, JSON and bulk writes" do
+      url = ENV["PG_URL"]
+      db = Saci::Record.establish_connection("types_pg_ledger", url)
+      begin
+        Saci::Record.exec_compat(db, "DROP TABLE IF EXISTS \"types_ledgers\" CASCADE")
+        Saci::Record.exec_compat(db, "DELETE FROM \"schema_migrations\" WHERE \"name\" = 'TypesLedgerCreate'") rescue nil
+        Saci::Record::Migrator.migrate(db, [TypesLedgerCreate] of Saci::Record::Migration.class)
+        Saci::Record.connected_to("types_pg_ledger") { types_ledger_round_trip }
+      ensure
+        Saci::Record.exec_compat(db, "DROP TABLE IF EXISTS \"types_ledgers\" CASCADE") rescue nil
+        db.close
+        Saci::Record.remove_connection("types_pg_ledger")
+      end
+    end
   end
 {% else %}
   pending "model column types on PostgreSQL (set PG_URL at compile time)" do
     raise "needs PG_URL"
+  end
+{% end %}
+
+{% if env("MYSQL_URL") %}
+  describe "model column types on MySQL" do
+    it "round-trips a registered custom type with dirty tracking, JSON and bulk writes" do
+      url = ENV["MYSQL_URL"]
+      db = Saci::Record.establish_connection("types_mysql_ledger", url)
+      begin
+        Saci::Record.exec_compat(db, "DROP TABLE IF EXISTS `types_ledgers`")
+        Saci::Record.exec_compat(db, "DELETE FROM `schema_migrations` WHERE `name` = 'TypesLedgerCreate'") rescue nil
+        Saci::Record::Migrator.migrate(db, [TypesLedgerCreate] of Saci::Record::Migration.class)
+        Saci::Record.connected_to("types_mysql_ledger") { types_ledger_round_trip }
+      ensure
+        Saci::Record.exec_compat(db, "DROP TABLE IF EXISTS `types_ledgers`") rescue nil
+        db.close
+        Saci::Record.remove_connection("types_mysql_ledger")
+      end
+    end
+  end
+{% else %}
+  pending "model column types on MySQL (set MYSQL_URL at compile time)" do
+    raise "needs MYSQL_URL"
   end
 {% end %}

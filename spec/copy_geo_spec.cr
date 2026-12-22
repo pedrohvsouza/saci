@@ -7,10 +7,20 @@ require "./support/spec_tmp"
   require "pg"
 {% end %}
 
+{% if env("MYSQL_URL") %}
+  require "mysql"
+{% end %}
+
 COPY_GEO_PG = "copy_geo_pg"
 
 class CopyGeoEdge < Saci::Record::Base
   table "copy_geo_staging.edges"
+  column id : Int64, primary: true
+  column geom : Saci::Geo::LineString
+end
+
+class CopyGeoBulkEdge < Saci::Record::Base
+  table "copy_geo_bulk_edges"
   column id : Int64, primary: true
   column geom : Saci::Geo::LineString
 end
@@ -76,4 +86,91 @@ describe "Saci::Record.copy_from with geometry values" do
       File.delete(path) if File.exists?(path)
     end
   end
+
+  it "bulk-inserts, upserts and copies geometry values on SQLite" do
+    path = "#{SPEC_TMP}/saci_copy_geo_bulk_#{Random.rand(1_000_000_000)}.db"
+    name = "copy_geo_bulk_sqlite_#{Random.rand(1_000_000_000)}"
+    db = Saci::Record.establish_connection(name, "sqlite3://#{path}")
+    begin
+      db.exec("CREATE TABLE copy_geo_bulk_edges (id INTEGER PRIMARY KEY AUTOINCREMENT, geom BLOB NOT NULL)")
+      line = Saci::Geo::LineString.new([[0.0, 0.0], [1.0, 1.0]], srid: 4674)
+      line2 = Saci::Geo::LineString.new([[1.0, 1.0], [2.0, 2.0]], srid: 4674)
+      line3 = Saci::Geo::LineString.new([[2.0, 2.0], [3.0, 3.0]], srid: 4674)
+      Saci::Record.connected_to(name) do
+        CopyGeoBulkEdge.insert_all([{geom: line}])
+        row = CopyGeoBulkEdge.first.not_nil!
+        row.geom.should eq(line)
+        CopyGeoBulkEdge.upsert_all([{id: row.id, geom: line2}])
+        CopyGeoBulkEdge.find(row.id).geom.should eq(line2)
+        CopyGeoBulkEdge.upsert(geom: line3).should be_true
+        CopyGeoBulkEdge.copy_from([{geom: line}])
+        CopyGeoBulkEdge.count.should eq(3_i64)
+      end
+    ensure
+      Saci::Record.remove_connection(name)
+      File.delete(path) if File.exists?(path)
+    end
+  end
+
+  {% if env("PG_URL") %}
+    it "bulk-inserts, upserts and copies geometry values on PostgreSQL" do
+      db = Saci::Record.establish_connection("copy_geo_bulk_pg", ENV["PG_URL"])
+      begin
+        Saci::Record.exec_compat(db, "CREATE EXTENSION IF NOT EXISTS postgis")
+        Saci::Record.exec_compat(db, "DROP TABLE IF EXISTS copy_geo_bulk_edges")
+        Saci::Record.exec_compat(db, "CREATE TABLE copy_geo_bulk_edges (id BIGSERIAL PRIMARY KEY, geom geometry(LineString, 4674) NOT NULL)")
+        line = Saci::Geo::LineString.new([[0.0, 0.0], [1.0, 1.0]], srid: 4674)
+        line2 = Saci::Geo::LineString.new([[1.0, 1.0], [2.0, 2.0]], srid: 4674)
+        line3 = Saci::Geo::LineString.new([[2.0, 2.0], [3.0, 3.0]], srid: 4674)
+        Saci::Record.connected_to("copy_geo_bulk_pg") do
+          CopyGeoBulkEdge.insert_all([{geom: line}]).should eq(1_i64)
+          row = CopyGeoBulkEdge.first.not_nil!
+          row.geom.should eq(line)
+          CopyGeoBulkEdge.upsert_all([{id: row.id, geom: line2}])
+          CopyGeoBulkEdge.find(row.id).geom.should eq(line2)
+          CopyGeoBulkEdge.upsert(geom: line3).should be_true
+          CopyGeoBulkEdge.copy_from([{geom: line}])
+          CopyGeoBulkEdge.count.should eq(3_i64)
+          Saci::Record.select_value("SELECT count(DISTINCT ST_SRID(geom)) FROM copy_geo_bulk_edges", db: db).should eq(1)
+        end
+      ensure
+        Saci::Record.exec_compat(db, "DROP TABLE IF EXISTS copy_geo_bulk_edges") rescue nil
+        Saci::Record.remove_connection("copy_geo_bulk_pg")
+      end
+    end
+  {% else %}
+    pending "PostgreSQL bulk geometry values (set PG_URL at compile time)" do
+      raise "needs PG_URL"
+    end
+  {% end %}
+
+  {% if env("MYSQL_URL") %}
+    it "bulk-inserts, upserts and copies geometry values on MySQL" do
+      db = Saci::Record.establish_connection("copy_geo_bulk_mysql", ENV["MYSQL_URL"])
+      begin
+        Saci::Record.exec_compat(db, "DROP TABLE IF EXISTS `copy_geo_bulk_edges`")
+        Saci::Record.exec_compat(db, "CREATE TABLE `copy_geo_bulk_edges` (`id` BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, `geom` LONGBLOB NOT NULL)")
+        line = Saci::Geo::LineString.new([[0.0, 0.0], [1.0, 1.0]], srid: 4674)
+        line2 = Saci::Geo::LineString.new([[1.0, 1.0], [2.0, 2.0]], srid: 4674)
+        line3 = Saci::Geo::LineString.new([[2.0, 2.0], [3.0, 3.0]], srid: 4674)
+        Saci::Record.connected_to("copy_geo_bulk_mysql") do
+          CopyGeoBulkEdge.insert_all([{geom: line}])
+          row = CopyGeoBulkEdge.first.not_nil!
+          row.geom.should eq(line)
+          CopyGeoBulkEdge.upsert_all([{id: row.id, geom: line2}])
+          CopyGeoBulkEdge.find(row.id).geom.should eq(line2)
+          CopyGeoBulkEdge.upsert(geom: line3).should be_true
+          CopyGeoBulkEdge.copy_from([{geom: line}])
+          CopyGeoBulkEdge.count.should eq(3_i64)
+        end
+      ensure
+        Saci::Record.exec_compat(db, "DROP TABLE IF EXISTS `copy_geo_bulk_edges`") rescue nil
+        Saci::Record.remove_connection("copy_geo_bulk_mysql")
+      end
+    end
+  {% else %}
+    pending "MySQL bulk geometry values (set MYSQL_URL at compile time)" do
+      raise "needs MYSQL_URL"
+    end
+  {% end %}
 end

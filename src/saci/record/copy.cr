@@ -131,8 +131,6 @@ module Saci
       {% if @top_level.has_constant?("Saci") && @top_level.constant("Saci").has_constant?("Geo") %}
         if v.is_a?(Saci::Geo::Geometry)
           return adapter == :postgres ? v.to_s : v.to_ewkb
-        elsif v.is_a?(Saci::Geo::GeoValue)
-          return adapter == :postgres ? v.value.to_s : v.value.to_ewkb
         end
       {% end %}
       to_db(v, adapter)
@@ -315,8 +313,6 @@ module Saci
         {% if @top_level.has_constant?("Saci") && @top_level.constant("Saci").has_constant?("Geo") %}
           if v.is_a?(Saci::Geo::Geometry)
             copy_csv_quote(io, copy_geometry_text(v, srid: srid, column_srid: column_srid))
-          elsif v.is_a?(Saci::Geo::GeoValue)
-            copy_csv_quote(io, copy_geometry_text(v.value, srid: srid, column_srid: column_srid))
           else
             copy_csv_quote(io, v.to_s)
           end
@@ -535,7 +531,9 @@ module Saci
           column_srids = Record.copy_column_srids(conn, table_name, all_cols, srid)
           Record.copy_in_compat(conn, Record.copy_sql(ad, table_name, all_cols)) do |io|
             rows.each do |row|
-              Record.write_copy_csv_row(io, __saci_copy_values(scratch, row, cols, types, stamps.size, now), all_cols.size,
+              values = __saci_copy_values(scratch, row, cols, types, stamps.size, now, ad,
+                pg_geo: true, srid: srid, column_srids: column_srids)
+              Record.write_copy_csv_row(io, values, all_cols.size,
                 srid: srid, column_srids: column_srids, columns: all_cols)
             end
           end
@@ -543,7 +541,7 @@ module Saci
           batcher = Record::CopyBatcher.new(conn, table_name, all_cols, batch_size)
           batcher.run do
             rows.each do |row|
-              batcher << __saci_copy_values(scratch, row, cols, types, stamps.size, now).map { |v| Record.to_db(v, ad) }
+              batcher << __saci_copy_values(scratch, row, cols, types, stamps.size, now, ad).map { |v| Record.to_db(v, ad) }
             end
           end
         end
@@ -603,10 +601,20 @@ module Saci
         end
       end
 
-      private def self.__saci_copy_values(scratch : Base, row, cols : Array(String), types : Array(String), stamps : Int32, now : Time) : Array(Value)
+      private def self.__saci_copy_values(scratch : Base, row, cols : Array(String), types : Array(String), stamps : Int32, now : Time, adapter : Adapter, *, pg_geo : Bool = false, srid : Int32? = nil, column_srids : Hash(String, Int32)? = nil) : Array(Value)
         values = Array(Value).new(cols.size + stamps)
         cols.each_with_index do |col, i|
-          values << __saci_copy_cast(scratch, col, types[i], __saci_copy_fetch(row, col, i))
+          value = __saci_copy_cast(scratch, col, types[i], __saci_copy_fetch(row, col, i), adapter)
+          {% if @top_level.has_constant?("Saci") && @top_level.constant("Saci").has_constant?("Geo") %}
+            if pg_geo && types[i].starts_with?("Saci::Geo::") && !value.nil?
+              if geom = Saci::Geo.cast(value)
+                col_srid = column_srids.try(&.[col]?) || column_srids.try(&.[col.downcase]?)
+                effective = geom.srid || srid || col_srid
+                value = effective ? "SRID=#{effective};#{geom.to_wkt}" : geom.to_wkt
+              end
+            end
+          {% end %}
+          values << value
         end
         stamps.times { values << now }
         values
@@ -632,10 +640,10 @@ module Saci
         end
       end
 
-      private def self.__saci_copy_cast(scratch : Base, col : String, type : String, raw) : Value
+      private def self.__saci_copy_cast(scratch : Base, col : String, type : String, raw, adapter : Adapter) : Value
         {% if @top_level.has_constant?("Saci") && @top_level.constant("Saci").has_constant?("Geo") %}
           if raw.is_a?(Saci::Geo::Geometry)
-            raw = Saci::Geo::GeoValue.new(raw)
+            raw = raw.to_ewkb
           end
         {% end %}
         raw = __saci_enum_query_value(col, raw.is_a?(Symbol) ? raw.to_s : raw) if __saci_enums? && (raw.is_a?(String) || raw.is_a?(Symbol))
@@ -643,7 +651,12 @@ module Saci
         when Value     then raw
         when Symbol    then raw.to_s
         when JSON::Any then raw.to_json
-        else                raw.to_s
+        else
+          if Saci::Record.registered_value?(raw)
+            Saci::Record.to_value(raw, adapter)
+          else
+            raw.to_s
+          end
         end
         if value.is_a?(String) && type != "String"
           return nil if value.strip.empty?

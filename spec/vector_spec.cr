@@ -5,6 +5,10 @@ require "../src/saci"
   require "pg"
 {% end %}
 
+{% if env("MYSQL_URL") %}
+  require "mysql"
+{% end %}
+
 class VecCreateItems < Saci::Record::Migration
   def change
     create_table :vec_items do |t|
@@ -224,6 +228,41 @@ end
 {% else %}
   describe "pgvector on PostgreSQL" do
     pending "live pgvector (set PG_URL at compile time; needs the vector extension)" do
+    end
+  end
+{% end %}
+
+{% if env("MYSQL_URL") %}
+  describe "Saci::Vector columns on MySQL" do
+    it "round-trips through models, where, dirty tracking and JSON" do
+      url = ENV["MYSQL_URL"]
+      db = Saci::Record.establish_connection("vec_mysql_spec", url)
+      begin
+        Saci::Record.exec_compat(db, "DROP TABLE IF EXISTS `vec_items`")
+        Saci::Record.exec_compat(db, "DELETE FROM `schema_migrations` WHERE `name` = 'VecCreateItems'") rescue nil
+        Saci::Record::Migrator.migrate(db, [VecCreateItems] of Saci::Record::Migration.class)
+        Saci::Record.connected_to("vec_mysql_spec") do
+          item = VecItem.create!(name: "a", embedding: Saci::Vector.new([0.5, 1, -1]))
+          loaded = VecItem.find(item.id)
+          loaded.embedding.should eq(Saci::Vector.new([0.5, 1, -1]))
+          VecItem.where(embedding: Saci::Vector.new([0.5, 1, -1])).count.should eq(1)
+          loaded.embedding = Saci::Vector.new([0, 0, 1])
+          loaded.changed?.should be_true
+          loaded.save!
+          VecItem.find(item.id).embedding.not_nil![2].should eq(1.0_f32)
+          JSON.parse(loaded.to_json)["embedding"].should eq(JSON.parse("[0.0,0.0,1.0]"))
+          VecItem.create!(name: "nil").embedding.should be_nil
+        end
+      ensure
+        Saci::Record.exec_compat(db, "DROP TABLE IF EXISTS `vec_items`") rescue nil
+        db.close
+        Saci::Record.remove_connection("vec_mysql_spec")
+      end
+    end
+  end
+{% else %}
+  describe "Saci::Vector columns on MySQL" do
+    pending "live MySQL vector columns (set MYSQL_URL at compile time)" do
     end
   end
 {% end %}

@@ -9,6 +9,70 @@ module Saci
     abstract class TypeBase
       abstract def db_type(adapter : Adapter) : String
 
+      # Converts an in-memory value of this converter's Crystal type to its
+      # database form for *adapter*.
+      def to_db_value(value : Object, adapter : Adapter) : Value
+        raise NotImplementedError.new("#{self.class}#to_db_value")
+      end
+
+      # True when *value* is an instance of this converter's Crystal type.
+      def accepts?(value : Object) : Bool
+        false
+      end
+
+      # Decodes a stored value into the converter's Crystal type.
+      def from_db_value(raw : Value)
+        raise NotImplementedError.new("#{self.class}#from_db_value")
+      end
+
+      # Decodes a stored value and renders it through `as_json`.
+      def json_value(raw : Value) : JSON::Any
+        return JSON::Any.new(nil) if raw.nil?
+        value = from_db_value(raw)
+        return JSON::Any.new(nil) if value.nil?
+        json_for(value)
+      end
+
+      # Renders an in-memory value through `as_json`.
+      def json_for(value : Object) : JSON::Any
+        raise NotImplementedError.new("#{self.class}#json_for")
+      end
+
+      # Rebuilds a database-form value from its JSON representation (used
+      # by audit restore).
+      def from_json_value(json : JSON::Any, adapter : Adapter = :sqlite) : Value
+        raw = json.raw
+        value : Value = case raw
+        when Nil     then nil
+        when String  then raw
+        when Bool    then raw
+        when Int64   then raw
+        when Int32   then raw
+        when Float64 then raw
+        when Array
+          floats = [] of Float64
+          numeric = true
+          raw.each do |item|
+            item_raw = item.raw
+            case item_raw
+            when Int64   then floats << item_raw.to_f64
+            when Float64 then floats << item_raw
+            else              numeric = false; break
+            end
+          end
+          if numeric
+            floats.as(Value)
+          else
+            raw.map { |item| item.raw.to_s }.as(Value)
+          end
+        when Hash
+          json.to_json
+        else
+          raw.to_s
+        end
+        cast_value(value, adapter)
+      end
+
       # Concrete (not abstract) on purpose: an abstract def here implemented
       # in the generic `Type(T)` fails to dispatch (compiler limitation).
 
@@ -16,7 +80,7 @@ module Saci
         raise NotImplementedError.new("#{self.class}#read_value")
       end
 
-      def cast_value(raw : Value) : Value
+      def cast_value(raw : Value, adapter : Adapter = :sqlite) : Value
         raise NotImplementedError.new("#{self.class}#cast_value")
       end
     end
@@ -68,51 +132,38 @@ module Saci
       end
 
       def read_value(rs : DB::ResultSet, adapter : Adapter) : Value
-        Record.wrap_custom(read(rs, adapter), self)
+        value = read(rs, adapter)
+        value.nil? ? nil : to_db(value, adapter)
       end
 
-      def cast_value(raw : Value) : Value
-        value = raw.is_a?(TypedValue(T)) ? raw.value : (raw.nil? ? nil : from_db(raw))
-        Record.wrap_custom(value, self)
-      end
-    end
-
-    # A custom-typed attribute as it travels through the `Value` union
-    # (dirty tracking, `read_attribute`, `where` binds, serializers).
-    abstract class CustomValue
-      abstract def to_db(adapter : Adapter) : Value
-      abstract def as_json : JSON::Any
-    end
-
-    class TypedValue(T) < CustomValue
-      getter value : T
-      getter type : Type(T)
-
-      def initialize(@value : T, @type : Type(T))
+      def cast_value(raw : Value, adapter : Adapter = :sqlite) : Value
+        return nil if raw.nil?
+        value = from_db(raw)
+        value.nil? ? nil : to_db(value, adapter)
       end
 
-      def to_db(adapter : Adapter) : Value
-        @type.to_db(@value, adapter)
+      def to_db_value(value : Object, adapter : Adapter) : Value
+        if value.is_a?(T)
+          to_db(value, adapter)
+        else
+          raise ArgumentError.new("Cannot encode #{value.inspect} (#{value.class}) as #{T}")
+        end
       end
 
-      def as_json : JSON::Any
-        @type.as_json(@value)
+      def accepts?(value : Object) : Bool
+        value.is_a?(T)
       end
 
-      def to_s(io : IO) : Nil
-        @value.to_s(io)
+      def from_db_value(raw : Value)
+        from_db(raw)
       end
 
-      def ==(other : TypedValue(T)) : Bool
-        @value == other.value
-      end
-
-      def ==(other) : Bool
-        false
-      end
-
-      def hash(hasher)
-        @value.hash(hasher)
+      def json_for(value : Object) : JSON::Any
+        if value.is_a?(T)
+          as_json(value)
+        else
+          JSON::Any.new(value.to_s)
+        end
       end
     end
 
@@ -203,47 +254,81 @@ module Saci
       type.as(Type(T))
     end
 
-    # `T` comes from the converter alone: for a type registered on an
-    # abstract base class the value is a subclass instance (a virtual type).
-    def self.wrap_custom(value, type : Type(T)) : Value forall T
-      value.nil? ? nil : TypedValue(T).new(value, type)
+    # Decodes a stored or form value for *klass* back into `T`.
+    def self.cast_custom(klass : T.class, value : Value) : T? forall T
+      return nil if value.nil?
+      type_for(klass).from_db(value)
     end
 
-    # Converts any value assigned to a custom column into `T`.
-    def self.cast_custom(klass : T.class, value : Value) : T? forall T
-      case value
-      when Nil           then nil
-      when TypedValue(T) then value.value
-      else                    type_for(klass).from_db(value)
+    # Encodes an in-memory value of *klass* into its database form for
+    # *adapter*.
+    def self.encode_custom(klass : T.class, value : T?, adapter : Adapter) : Value forall T
+      return nil if value.nil?
+      type_for(klass).to_db(value, adapter)
+    end
+
+    # The converter registered for the runtime type of *value*, if any.
+    def self.custom_type_for(value : Object) : TypeBase?
+      registry = @@type_registry.get(:acquire)
+      if type = registry.types[value.class.name]?
+        return type
       end
+      if value.is_a?(Saci::Vector)
+        register_vector_type!
+        registry = @@type_registry.get(:acquire)
+        if type = registry.types[value.class.name]?
+          return type
+        end
+      end
+      {% if @top_level.has_constant?("Saci") && @top_level.constant("Saci").has_constant?("Geo") %}
+        if value.is_a?(Saci::Geo::Geometry)
+          ensure_column_type_registered(Saci::Geo::Geometry)
+          registry = @@type_registry.get(:acquire)
+          if type = registry.types[value.class.name]?
+            return type
+          end
+        end
+      {% end %}
+      registry.types.each_value do |candidate|
+        return candidate if candidate.accepts?(value)
+      end
+      nil
+    end
+
+    # True when *value* is an instance of a type added with `register_type`
+    # (or a built-in vector/geometry type).
+    def self.registered_value?(value : Object) : Bool
+      return false if value.is_a?(Value)
+      !custom_type_for(value).nil?
     end
 
     # Converts any supported Crystal value into the `Value` union: built-in
-    # values pass through, values of a registered type are wrapped.
-    def self.to_value(v) : Value
-      return v if v.is_a?(Value)
-      custom_value?(v) || raise ArgumentError.new("Unsupported attribute value #{v.inspect} (#{v.class}); register a column type for it with Saci::Record.register_type")
+    # values pass through, values of a registered type become their database
+    # form for *adapter*.
+    def self.to_value(value : Object, adapter : Adapter = :sqlite) : Value
+      return value if value.is_a?(Value)
+      if custom = custom_type_for(value)
+        return custom.to_db_value(value, adapter)
+      end
+      raise ArgumentError.new("Unsupported attribute value #{value.inspect} (#{value.class}); register a column type for it with Saci::Record.register_type")
     end
 
-    # Wraps *v* when its type was added with `register_type`.
-    def self.custom_value?(v) : CustomValue?
-      return nil if v.is_a?(Value)
-      registered_wrap(v)
+    # JSON representation of *value* when its runtime type was added with
+    # `register_type` (nil otherwise).
+    def self.json_value_for(value : Object) : JSON::Any?
+      return nil if value.is_a?(Value)
+      if custom = custom_type_for(value)
+        custom.json_for(value)
+      end
     end
 
-    private def self.registered_wrap(v : T) : CustomValue? forall T
-      {% begin %}
-        {% tn = T.name(generic_args: false).stringify %}
-        {% if tn == "Saci::Vector" %}
-          registered_type?(T.name) ? VectorValue.new(v) : nil
-        {% elsif tn.starts_with?("Saci::Geo::") %}
-          registered_type?(T.name) ? Saci::Geo::GeoValue.new(v) : nil
-        {% else %}
-          if type = registered_type?(T.name)
-            TypedValue(T).new(v, type.as(Type(T)))
-          end
-        {% end %}
-      {% end %}
+    # JSON representation of a stored/form value for the custom column type
+    # *type_name* (nil when *type_name* is not a registered custom type).
+    def self.custom_json(type_name : String?, value : Value) : JSON::Any?
+      return nil unless type_name
+      if custom = registered_type?(type_name)
+        custom.json_value(value)
+      end
     end
 
     BUILTIN_LOGICALS = {

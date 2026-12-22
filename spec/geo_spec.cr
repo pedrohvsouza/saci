@@ -7,6 +7,10 @@ require "../src/saci/geo"
   require "pg"
 {% end %}
 
+{% if env("MYSQL_URL") %}
+  require "mysql"
+{% end %}
+
 private def square(x0 : Float64, y0 : Float64, size : Float64) : Array(Saci::Geo::Position)
   [[x0, y0], [x0 + size, y0], [x0 + size, y0 + size], [x0, y0 + size], [x0, y0]]
 end
@@ -658,6 +662,65 @@ end
 {% else %}
   pending "live PostGIS round trip (set PG_URL at compile time, e.g. postgres://saci:saci@127.0.0.1:55432/saci_test)" do
     raise "needs PG_URL"
+  end
+{% end %}
+
+{% if env("MYSQL_URL") %}
+  GEO_MYSQL_DB = "geo_mysql_spec"
+
+  class GeoMysqlPlace < Saci::Record::Base
+    connects_to GEO_MYSQL_DB
+    table "geo_mysql_places"
+    column id : Int64, primary: true
+    column name : String
+    column geom : Saci::Geo::Geometry
+    column pin : Saci::Geo::Point
+  end
+
+  class GeoMysqlCreate < Saci::Record::Migration
+    def change
+      create_table :geo_mysql_places do |t|
+        t.string :name
+        t.column :geom, sql_type: "LONGBLOB"
+        t.column :pin, sql_type: "LONGBLOB"
+      end
+    end
+  end
+
+  describe "Saci::Geo model columns on MySQL" do
+    it "stores EWKB blobs, reads them back and serializes as GeoJSON" do
+      url = ENV["MYSQL_URL"]
+      db = Saci::Record.establish_connection(GEO_MYSQL_DB, url)
+      begin
+        Saci::Record.exec_compat(db, "DROP TABLE IF EXISTS `geo_mysql_places`")
+        Saci::Record.exec_compat(db, "DELETE FROM `schema_migrations` WHERE `name` = 'GeoMysqlCreate'") rescue nil
+        Saci::Record::Migrator.migrate(db, [GeoMysqlCreate] of Saci::Record::Migration.class)
+        area = Saci::Geo::MultiPolygon.new([[square(0.0, 0.0, 1.0)]], srid: 4674)
+        Saci::Record.connected_to(GEO_MYSQL_DB) do
+          place = GeoMysqlPlace.create!(name: "A", geom: area, pin: Saci::Geo::Point.new(0.5, 0.5, srid: 4674))
+          found = GeoMysqlPlace.find(place.id)
+          found.geom.should eq(area)
+          found.pin.not_nil!.x.should eq(0.5)
+          found.changed?.should be_false
+          found.pin = Saci::Geo::Point.new(0.7, 0.5, srid: 4674)
+          found.pin_changed?.should be_true
+          found.save!
+          GeoMysqlPlace.find(place.id).pin.not_nil!.x.should eq(0.7)
+          JSON.parse(found.to_json)["geom"]["type"].as_s.should eq("MultiPolygon")
+          assigned = GeoMysqlPlace.new
+          assigned.__saci_set_attr("pin", %({"type":"Point","coordinates":[3,4]}))
+          assigned.pin.should eq(Saci::Geo::Point.new(3, 4, srid: 4326))
+        end
+      ensure
+        Saci::Record.exec_compat(db, "DROP TABLE IF EXISTS `geo_mysql_places`") rescue nil
+        db.close
+        Saci::Record.remove_connection(GEO_MYSQL_DB)
+      end
+    end
+  end
+{% else %}
+  pending "live MySQL geometry columns (set MYSQL_URL at compile time)" do
+    raise "needs MYSQL_URL"
   end
 {% end %}
 

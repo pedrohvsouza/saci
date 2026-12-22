@@ -177,8 +177,8 @@ module Saci
         when Array
           value.map(&.to_s)
         else
-          if custom = Saci::Record.custom_value?(value)
-            custom
+          if Saci::Record.registered_value?(value)
+            Saci::Record.to_value(value)
           else
             raise ArgumentError.new("Factory attribute value #{value.inspect} (#{value.class}) cannot be stored; use String/Int/Float/Bool/Time/Bytes/UUID/Array/nil or a registered column type")
           end

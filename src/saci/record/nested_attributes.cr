@@ -113,7 +113,7 @@ module Saci
       when Bytes         then value
       when BigDecimal    then value
       when Array(String) then value
-      when Int16, UUID, Array(Int32), Array(Int64), Array(Float64), Hash(String, String), CustomValue
+      when Int16, UUID, Array(Int32), Array(Int64), Array(Float64), Hash(String, String)
         value
       when Symbol then value.to_s
       when Int    then value.to_i64
@@ -125,7 +125,11 @@ module Saci
       when NamedTuple
         raise ArgumentError.new("nested attributes inside nested attributes are not supported (got a NamedTuple)")
       else
-        value.to_s
+        if Saci::Record.registered_value?(value)
+          Saci::Record.to_value(value)
+        else
+          value.to_s
+        end
       end
     end
 

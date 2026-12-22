@@ -530,6 +530,9 @@ module Saci
     end
 
     def self.decode_value(type : String, any : JSON::Any) : Saci::Record::Value
+      if custom = Saci::Record.registered_type?(type)
+        return custom.from_json_value(any)
+      end
       raw = any.raw
       value = case raw
               when Nil     then nil
@@ -591,10 +594,18 @@ module Saci
         JSON::Any.new(v.map { |item| JSON::Any.new(item) }.to_a)
       when Hash(String, String)
         JSON::Any.new(v.transform_values { |item| JSON::Any.new(item) })
-      when Saci::Record::CustomValue
-        v.as_json
       else
         JSON::Any.new(v.to_s)
+      end
+    end
+
+    # Dumps a column value, rendering registered custom types through their
+    # converter's `as_json`.
+    def self.dump_column(type_name : String?, value : Saci::Record::Value?) : JSON::Any
+      if custom = Saci::Record.custom_json(type_name, value)
+        custom
+      else
+        dump_value(value)
       end
     end
   end
@@ -693,9 +704,10 @@ module Saci::Auditable
         now = current[name]?
         old = before.try { |hash| hash[name]? }
         next if before && old == now
+        type = self.class.__saci_column_type(name)
         changes[name] = ::JSON::Any.new({
-          "before" => ::Saci::Audit.dump_value(old),
-          "after"  => ::Saci::Audit.dump_value(now),
+          "before" => ::Saci::Audit.dump_column(type, old),
+          "after"  => ::Saci::Audit.dump_column(type, now),
         })
       end
       changes
@@ -705,8 +717,9 @@ module Saci::Auditable
       current = __saci_audit_snapshot
       changes = {} of String => ::JSON::Any
       __saci_audit_columns.each do |name|
+        type = self.class.__saci_column_type(name)
         changes[name] = ::JSON::Any.new({
-          "before" => ::Saci::Audit.dump_value(current[name]?),
+          "before" => ::Saci::Audit.dump_column(type, current[name]?),
           "after"  => ::JSON::Any.new(nil),
         })
       end

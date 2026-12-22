@@ -52,7 +52,9 @@ module Saci
         ret_cols = __saci_bulk_columns(returning)
         return(ret_cols.empty? ? 0_i64 : [] of Hash(String, Value)) if rows.empty?
 
-        normalized = __saci_bulk_normalize_rows(rows)
+        conn = connection
+        ad = Record.adapter_of(conn)
+        normalized = __saci_bulk_normalize_rows(rows, ad)
         col_types = {} of String => String
         __saci_column_names.each { |(name, type)| col_types[name] = type }
         normalized.each do |row|
@@ -64,15 +66,13 @@ module Saci
         end
 
         __saci_tenant_fill_rows(normalized)
-        conn = connection
-        ad = Record.adapter_of(conn)
         pk = __saci_primary_key
         if ad != :postgres && col_types[pk]? == "UUID"
           normalized.each { |row| row[pk] = UUID.v4 if row[pk]?.nil? }
         end
         normalized.each do |row|
           row.transform_values! do |value, key|
-            __saci_coerce_typed(col_types[key]?, value, keep_invalid: true).as(Value)
+            __saci_coerce_typed(col_types[key]?, value, keep_invalid: true, adapter: ad).as(Value)
           end
         end
 
@@ -196,16 +196,16 @@ module Saci
         end
       end
 
-      private def self.__saci_bulk_normalize_rows(rows : Array) : Array(Hash(String, Value))
+      private def self.__saci_bulk_normalize_rows(rows : Array, adapter : Adapter) : Array(Hash(String, Value))
         normalized = [] of Hash(String, Value)
         rows.each do |row|
           h = {} of String => Value
           case row
           when NamedTuple
-            row.each { |k, v| h[k.to_s] = Record.to_value(v) }
+            row.each { |k, v| h[k.to_s] = Record.to_value(v, adapter) }
           when Hash
             row.each do |k, v|
-              h[k.to_s] = Record.to_value(v)
+              h[k.to_s] = Record.to_value(v, adapter)
             end
           else
             raise ArgumentError.new("insert_all/upsert_all rows must be NamedTuple or Hash (got #{row.class})")

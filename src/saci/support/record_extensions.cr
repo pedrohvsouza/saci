@@ -11,10 +11,11 @@ module Saci
         only_keys = only.try(&.map(&.to_s))
         except_keys = except.try(&.map(&.to_s).to_set)
         result = {} of String => JSON::Any
-        self.class.__saci_column_names.each do |(name, _)|
+        self.class.__saci_column_names.each do |(name, type)|
           next if only_keys && !only_keys.includes?(name)
           next if except_keys && except_keys.includes?(name)
-          result[name] = Base.json_value(read_attribute(name))
+          value = read_attribute(name)
+          result[name] = Saci::Record.custom_json(type, value) || Base.json_value(value)
         end
         result
       end
@@ -49,8 +50,6 @@ module Saci
           JSON::Any.new(value.map { |item| JSON::Any.new(item) })
         when Hash(String, String)
           JSON::Any.new(value.transform_values { |item| JSON::Any.new(item) })
-        when Saci::Record::CustomValue
-          value.as_json
         else
           JSON::Any.new(value.to_s)
         end

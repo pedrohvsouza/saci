@@ -242,7 +242,7 @@ module Saci
             end
           else
             new_conds << condition_sql(name, " = ?", ad)
-            new_params << Record.to_db(@klass.__saci_query_value(name, value), ad)
+            new_params << Record.to_db(@klass.__saci_query_value(name, value, adapter: ad), ad)
           end
         end
         result = spawn(new_conds, new_params)
@@ -315,7 +315,7 @@ module Saci
             raise ArgumentError.new("where.not does not support Range values (#{key}); use explicit SQL")
           else
             new_conds << condition_sql(name, " != ?", ad)
-            new_params << Record.to_db(@klass.__saci_query_value(name, value), ad)
+            new_params << Record.to_db(@klass.__saci_query_value(name, value, adapter: ad), ad)
           end
         end
         result = spawn(new_conds, new_params)
@@ -364,7 +364,7 @@ module Saci
           if v.nil?
             has_nil = true
           else
-            binds << Record.to_db(raw ? v : @klass.__saci_query_value(name, v), ad)
+            binds << Record.to_db(raw ? v : @klass.__saci_query_value(name, v, adapter: ad), ad)
           end
         end
         if binds.empty?
