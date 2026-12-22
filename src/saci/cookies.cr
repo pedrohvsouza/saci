@@ -8,7 +8,7 @@ module Saci
   # `config.action_dispatch.cookies_*` equivalent).
   #
   # ```
-  # Saci::Cookies.serializer = :json          # default (:json / :hybrid)
+  # Saci::Cookies.serializer = :json          # default and only serializer
   # Saci::Cookies.same_site_protection = :lax # default for plain cookies
   # Saci::Cookies.rotations = [old_secret]    # previous SECRET_KEY_BASEs
   # Saci::Cookies.max_value_bytes = 4096
@@ -16,8 +16,8 @@ module Saci
   #
   # Serializers:
   # * `:json` — values are JSON strings, both readable and unambiguous.
-  # * `:hybrid` — writes JSON but also reads legacy raw values (use while
-  #   migrating an app that wrote cookies before the serializer existed).
+  # * `:hybrid` — removed in 0.14: legacy raw values are no longer read.
+  #   Assigning it raises `ArgumentError`.
   # * `:marshal` — **not supported**: Crystal has no `Marshal`, and accepting
   #   Ruby-marshalled payloads would create a deserialization gadget surface.
   #   Assigning it raises `ArgumentError`.
@@ -29,8 +29,9 @@ module Saci
   module Cookies
     MAX_VALUE_BYTES   = 4096
     DEFAULT_PURPOSE   = "cookie"
-    SERIALIZERS       = [:json, :hybrid]
+    SERIALIZERS       = [:json]
     UNSUPPORTED       = [:marshal]
+    REMOVED           = [:hybrid]
     PURPOSE_SEPARATOR = "\u0000"
 
     @@mutex = Mutex.new
@@ -112,22 +113,25 @@ module Saci
       case mode
       when Symbol
         return mode if SERIALIZERS.includes?(mode)
-        if UNSUPPORTED.includes?(mode)
-          raise ArgumentError.new(
-            "Cookie serializer #{mode.inspect} is not supported: Crystal has no Marshal. " \
-            "Use :json (default) or :hybrid (JSON writes, legacy raw reads).")
-        end
+        raise_marshal if UNSUPPORTED.includes?(mode)
+        raise_hybrid if REMOVED.includes?(mode)
       when String
         case mode.downcase
-        when "json"   then return :json
-        when "hybrid" then return :hybrid
-        when "marshal"
-          raise ArgumentError.new(
-            "Cookie serializer :marshal is not supported: Crystal has no Marshal. " \
-            "Use :json (default) or :hybrid (JSON writes, legacy raw reads).")
+        when "json"    then return :json
+        when "marshal" then raise_marshal
+        when "hybrid"  then raise_hybrid
         end
       end
-      raise ArgumentError.new("Unknown cookie serializer #{mode.inspect} (expected :json or :hybrid)")
+      raise ArgumentError.new("Unknown cookie serializer #{mode.inspect} (expected :json)")
+    end
+
+    private def self.raise_marshal : NoReturn
+      raise ArgumentError.new("Cookie serializer :marshal is not supported: Crystal has no Marshal. Use :json.")
+    end
+
+    private def self.raise_hybrid : NoReturn
+      raise ArgumentError.new(
+        "Cookie serializer :hybrid was removed in Saci 0.14: legacy raw cookie values are no longer read. Use :json.")
     end
 
     # `:marshal` is documented as unsupported; this helper makes that
@@ -140,21 +144,13 @@ module Saci
     end
 
     def self.serialize(value : String, mode : Symbol) : String
-      case normalize_serializer(mode)
-      when :json, :hybrid then json_string(value)
-      else                     raise "unreachable cookie serializer"
-      end
+      normalize_serializer(mode)
+      json_string(value)
     end
 
     def self.deserialize(raw : String, mode : Symbol) : String?
-      case normalize_serializer(mode)
-      when :json
-        parse_json_string(raw)
-      when :hybrid
-        parse_json_string(raw) || raw
-      else
-        nil
-      end
+      normalize_serializer(mode)
+      parse_json_string(raw)
     end
 
     private def self.json_string(value : String) : String
@@ -479,7 +475,7 @@ module Saci
   # cookies[:theme] = "dark"
   # cookies.write(:theme, "dark", expires: 30.days, secure: true)
   # cookies.signed[:user_id] = user.id.to_s
-  # cookies.signed(purpose: "remember", serializer: :hybrid)[:token] = "abc"
+  # cookies.signed(purpose: "remember")[:token] = "abc"
   # cookies.encrypted[:token] = "secret-value"
   # cookies.permanent[:ref] = "campaign"
   # cookies.delete(:theme)
