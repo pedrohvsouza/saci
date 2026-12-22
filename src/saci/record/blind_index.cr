@@ -36,7 +36,11 @@ module Saci
       # before hashing, so formatting differences still match; a value that
       # normalizes to an empty string stores nil. The index column is
       # declared for you unless the model already declares it; `column:`
-      # picks another name. In migrations, `t.blind_index :national_id`
+      # picks another name. `unique: true` adds a uniqueness validation on
+      # the attribute (matching every key version, ignoring the record
+      # itself on update, and skipping nil/empty normalized values unless
+      # `allow_nil: false`); `scope:` takes a Symbol or Array of Symbols
+      # that must also match. In migrations, `t.blind_index :national_id`
       # (or `add_blind_index :citizens, :national_id`) adds the column with
       # a unique index.
       #
@@ -47,7 +51,7 @@ module Saci
       # row uses its prefix. Hash conditions (`where`, `not`,
       # `find_by`, `exists?`, `find_or_create_by`) use the index; `Range`
       # conditions, raw SQL, `update_all` and `insert_all` do not.
-      macro blind_index(attr, key, normalize = nil, column = nil)
+      macro blind_index(attr, key, normalize = nil, column = nil, unique = false, scope = nil, allow_nil = nil, on = nil)
         {% col = column ? column.id.stringify : "#{attr.id}_bidx" %}
         {% name = attr.id.stringify %}
         {% unless @type.methods.any? { |m| m.name.stringify == col } %}
@@ -102,6 +106,51 @@ module Saci
           end
           previous_def
         end
+
+        {% if unique %}
+          {% if on %}
+            {% on_s = on.id.stringify %}
+            {% unless on_s == "create" || on_s == "update" %}
+              {% raise "blind_index #{attr}: unsupported on: #{on} (expected :create or :update)" %}
+            {% end %}
+          {% end %}
+          {% u_scopes = [] of ASTNode %}
+          {% if scope %}
+            {% if scope.is_a?(ArrayLiteral) || scope.is_a?(TupleLiteral) %}
+              {% u_scopes = scope %}
+            {% elsif scope.is_a?(SymbolLiteral) %}
+              {% u_scopes = [scope] %}
+            {% else %}
+              {% raise "blind_index #{attr}: scope: expects a Symbol or Array (got #{scope})" %}
+            {% end %}
+          {% end %}
+          def __saci_run_validations(errors : Saci::Record::Errors) : Nil
+            previous_def
+            {% if on %}
+              if __saci_validation_context != {{on}}
+                return
+              end
+            {% end %}
+            %bidx_raw = self.{{attr.id}}
+            %bidx_digest = self.class.__saci_blind_index_{{attr.id}}(%bidx_raw)
+            %bidx_check = {% if allow_nil == false %}!%bidx_digest.nil? || self.{{col.id}}.nil?{% else %}!%bidx_digest.nil?{% end %}
+            if %bidx_check
+              %bidx_q = self.class.__saci_table_query.where({{attr.id}}: %bidx_raw)
+              {% for s in u_scopes %}
+                %bidx_scope_{{s.id}} = __saci_get_attr({{s.id.stringify}})
+                %bidx_q = %bidx_q.where({{s.id}}: %bidx_scope_{{s.id}})
+              {% end %}
+              %bidx_pk = __saci_get_attr(self.class.__saci_primary_key)
+              unless %bidx_pk.nil?
+                %bidx_ad = Saci::Record.adapter_of(self.class.connection)
+                %bidx_q = %bidx_q.where(Saci::Record.quote(self.class.__saci_primary_key, %bidx_ad) + " != ?", %bidx_pk)
+              end
+              if %bidx_q.exists?
+                errors.add({{name}}, "has already been taken")
+              end
+            end
+          end
+        {% end %}
       end
     end
 

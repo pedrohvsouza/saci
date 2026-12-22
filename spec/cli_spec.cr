@@ -1132,6 +1132,194 @@ describe "saci console" do
       end
     end
   end
+
+  it "supports -e/--env for the console environment" do
+    output = IO::Memory.new
+    Saci::CLI::Inspect::Console.run(["--env=test"], IO::Memory.new("exit\n"), output).should eq(0)
+    output.to_s.should contain("APP_ENV=test")
+    output.to_s.should contain("saci(test)> ")
+
+    output = IO::Memory.new
+    Saci::CLI::Inspect::Console.run(["-e", "test"], IO::Memory.new("exit\n"), output).should eq(0)
+    output.to_s.should contain("APP_ENV=test")
+  end
+
+  it "detects complete expressions and multi-line blocks" do
+    complete = Saci::CLI::Inspect::Console
+    complete.complete?("puts 1").should be_true
+    complete.complete?("def foo").should be_false
+    complete.complete?("def foo\n  1\nend").should be_true
+    complete.complete?("items.each do |item|\n  puts item\nend").should be_true
+    complete.complete?("items.each do |item|\n  puts item").should be_false
+    complete.complete?("if true\n  1\nend").should be_true
+    complete.complete?("case x\nwhen 1\n  :a\nend").should be_true
+    complete.complete?("begin\n  1\nrescue\n  2\nend").should be_true
+    complete.complete?("class Post\nend").should be_true
+    complete.complete?("x = {").should be_false
+    complete.complete?("x = { a: 1 }").should be_true
+    complete.complete?("x = foo(").should be_false
+    complete.complete?("x = foo(\n  1\n)").should be_true
+    complete.complete?("x = [1, 2").should be_false
+    complete.complete?("x = [1, 2]").should be_true
+    complete.complete?("puts \"def if do { (\"").should be_true
+    complete.complete?("# def foo\nputs 1").should be_true
+    complete.complete?("puts 1 if x").should be_true
+  end
+
+  it "parses meta commands and prompts" do
+    console = Saci::CLI::Inspect::Console
+    console.parse_meta(":sql on").should eq({"sql", ["on"]})
+    console.parse_meta("  :models  ").should eq({"models", [] of String})
+    console.parse_meta("puts 1").should be_nil
+    console.prompt("development").should eq("saci(dev)> ")
+    console.prompt("development", continuation: true).should eq("saci(dev)* ")
+    console.prompt("production").should eq("saci(prod)> ")
+    console.prompt("test").should eq("saci(test)> ")
+
+    output = IO::Memory.new
+    console.run(["--env=test"], IO::Memory.new("def foo\n"), output).should eq(0)
+    output.to_s.should contain("saci(test)> ")
+    output.to_s.should contain("saci(test)* ")
+  end
+
+  it "handles meta commands and persists history in tmp/.saci_console_history" do
+    previous_sql = Saci.log_queries
+    previous_env_flag = ENV["SACI_LOG_QUERIES"]?
+    begin
+      with_tmp_app(name: "cli_console_meta") do |dir|
+        Dir.cd(dir) do
+          Dir.mkdir_p("src/models")
+          File.write("src/models/post.cr", "class Post < ApplicationRecord\n  table \"blog_posts\"\nend\n")
+          File.write("src/models/user.cr", "class User < ApplicationRecord\nend\n")
+          output = IO::Memory.new
+          input = IO::Memory.new(":help\n:models\n:env\n:sql off\n:sql\n:clear\n:history\nexit\n")
+          Saci::CLI::Inspect::Console.run(["--env=test"], input, output).should eq(0)
+          text = output.to_s
+          text.should contain(":models")
+          text.should contain("Post")
+          text.should contain("blog_posts")
+          text.should contain("User")
+          text.should contain("Environment: test")
+          text.should contain("Database adapters:")
+          text.should contain("SQL query logging: off")
+          text.should contain("Console history:")
+          text.should contain(":models")
+          text.should contain("saci(test)> ")
+          history = File.read("tmp/.saci_console_history")
+          history.lines.map(&.chomp).should contain(":help")
+          history.lines.map(&.chomp).should contain(":models")
+          history.lines.map(&.chomp).should_not contain(":history")
+          Saci.log_queries.should be_false
+        end
+      end
+    ensure
+      Saci.log_queries = previous_sql
+      previous_env_flag ? (ENV["SACI_LOG_QUERIES"] = previous_env_flag) : ENV.delete("SACI_LOG_QUERIES")
+    end
+  end
+
+  it "shows routes from a loaded router and caps history" do
+    previous_router = Saci::Routes.current_router
+    router = Saci::Router.new.draw do |r|
+      r.get "/console-ping", CliRoutesDumpController, :show
+    end
+    begin
+      Saci::Routes.current_router = router
+      output = IO::Memory.new
+      Saci::CLI::Inspect::Console.handle_meta(":routes", output)
+      output.to_s.should contain("GET")
+      output.to_s.should contain("/console-ping")
+    ensure
+      Saci::Routes.current_router = previous_router
+    end
+
+    dir = File.join(SPEC_TMP, "saci-console-history-#{Random.rand(1_000_000)}")
+    begin
+      Dir.mkdir_p(dir)
+      path = File.join(dir, "history")
+      lines = (1..510).map { |i| "line #{i}" }
+      Saci::CLI::Inspect::Console.save_history(path, lines)
+      loaded = Saci::CLI::Inspect::Console.load_history(path)
+      loaded.size.should eq(500)
+      loaded.first.should eq("line 11")
+      loaded.last.should eq("line 510")
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+end
+
+describe "saci runner options" do
+  it "parses --env, -e env shorthand, eval, stdin and script arguments" do
+    runner = Saci::CLI::Inspect::Runner
+    parsed = runner.parse(["--env=test", "-e", "puts 1"])
+    parsed[:env].should eq("test")
+    parsed[:code].should eq("puts 1")
+    parsed[:file].should be_nil
+
+    parsed = runner.parse(["-e", "test", "puts 1"])
+    parsed[:env].should eq("test")
+    parsed[:code].should eq("puts 1")
+
+    parsed = runner.parse(["-e", "File.write(\"x\", \"y\")"])
+    parsed[:env].should be_nil
+    parsed[:code].should eq("File.write(\"x\", \"y\")")
+
+    parsed = runner.parse(["--env=production", "puts ARGV", "--", "one", "two"])
+    parsed[:env].should eq("production")
+    parsed[:code].should eq("puts ARGV")
+    parsed[:script_args].should eq(["one", "two"])
+    parsed[:crystal_flags].should be_empty
+
+    parsed = runner.parse(["-"])
+    parsed[:stdin].should be_true
+
+    parsed = runner.parse(["--env=test", "-", "a", "--", "--link-flags=-Lx", "--error-trace"])
+    parsed[:stdin].should be_true
+    parsed[:script_args].should eq(["a"])
+    parsed[:crystal_flags].should eq(["--link-flags=-Lx", "--error-trace"])
+
+    parsed = runner.parse(["script.cr", "a", "b", "--", "-Dfoo", "--release"])
+    parsed[:file].should eq("script.cr")
+    parsed[:script_args].should eq(["a", "b"])
+    parsed[:crystal_flags].should eq(["-Dfoo", "--release"])
+  end
+
+  it "keeps rejecting ambiguous eval/file input and applies APP_ENV" do
+    runner = Saci::CLI::Inspect::Runner
+    expect_raises(Saci::CLI::Error) { runner.parse(["-e", "1", "x.cr"]) }
+    expect_raises(Saci::CLI::Error) { runner.parse(["--bogus"]) }
+    expect_raises(Saci::CLI::Error) { runner.parse(["--env"]) }
+
+    previous = ENV["APP_ENV"]?
+    begin
+      seen = nil
+      result = runner.with_env("test") do
+        seen = ENV["APP_ENV"]?
+        42
+      end
+      result.should eq(42)
+      seen.should eq("test")
+      if previous
+        ENV["APP_ENV"]?.should eq(previous)
+      else
+        ENV["APP_ENV"]?.should be_nil
+      end
+    ensure
+      previous ? (ENV["APP_ENV"] = previous) : ENV.delete("APP_ENV")
+    end
+  end
+
+  it "runs stdin code with --env and script arguments in app context" do
+    with_tmp_app(name: "cli_runner_stdin_env") do |dir|
+      Dir.cd(dir) do
+        link_framework_lib!
+        code = "File.write(\"runner_env_marker.txt\", \"\#{ENV[\"APP_ENV\"]?}:\#{ARGV.join(\",\")}\")"
+        Saci::CLI::Inspect::Runner.run(["--env=test", "-", "one", "--", "two"], IO::Memory.new(code)).should eq(0)
+        File.read("runner_env_marker.txt").should eq("test:one,two")
+      end
+    end
+  end
 end
 
 # Captures generator output via the injectable Generate.output/error IOs

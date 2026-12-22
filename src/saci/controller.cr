@@ -741,11 +741,11 @@ module Saci
     #   render file: "path"           # confined to render_file_root
     #
     # `content_type:` overrides the default for the chosen body type.
-    def __saci_render(*, json : Object? = nil, html : String? = nil, text : String? = nil, plain : String? = nil, xml : String? = nil, body : String? = nil, file : String? = nil, template : String | Symbol | Nil = nil, action : String | Symbol | Nil = nil, partial : String | Symbol | Nil = nil, status : Int32 | Symbol = 200, content_type : String? = nil, location : String? = nil) : Nil
+    def __saci_render(*, json = nil, html : String? = nil, text : String? = nil, plain : String? = nil, xml : String? = nil, body : String? = nil, file : String? = nil, template : String | Symbol | Nil = nil, action : String | Symbol | Nil = nil, partial : String | Symbol | Nil = nil, status : Int32 | Symbol = 200, content_type : String? = nil, location : String? = nil) : Nil
       code = normalize_status(status)
       response.headers["Location"] = location if location
       if !json.nil?
-        respond(plain: json.to_json, content_type: content_type || "application/json; charset=utf-8", status: code)
+        respond_json(json, content_type || "application/json; charset=utf-8", code)
       elsif h = html
         SecureHeaders.warn_csp_violations(request, response, h) if SecureHeaders.csp_warnings?
         respond(plain: h, content_type: content_type || "text/html; charset=utf-8", status: code)
@@ -934,7 +934,6 @@ module Saci
     end
 
     private def verify_authenticity_token : Nil
-      return if CSRF.safe_method?(request.method)
       unless CSRF.verified?(request, params)
         raise InvalidAuthenticityToken.new
       end
@@ -962,6 +961,41 @@ module Saci
       response.status_code = status
       response.content_type = content_type
       response.print(plain)
+      @performed = true
+    end
+
+    # JSON::Builder flushes at the end of a document; keep the response
+    # buffered so after-actions and session cookies are still written with
+    # the headers when the response closes.
+    private class ResponseJsonWriter < IO
+      def initialize(@response : HTTP::Server::Response)
+      end
+
+      def read(slice : Bytes) : Int32
+        raise IO::Error.new("response body is write-only")
+      end
+
+      def write(slice : Bytes) : Nil
+        @response.write(slice)
+      end
+
+      def flush : Nil
+      end
+    end
+
+    # Streams `render json:` straight into the response instead of building a
+    # complete JSON String first. Wrapped outputs (compression, exception
+    # pages) expect a single write and buffer better with the serialized body.
+    private def respond_json(json, content_type : String, status : Int32) : Nil
+      response.status_code = status
+      response.content_type = content_type
+      if response.output.is_a?(HTTP::Server::Response::Output)
+        JSON.build(ResponseJsonWriter.new(response)) do |builder|
+          json.to_json(builder)
+        end
+      else
+        response.print(json.to_json)
+      end
       @performed = true
     end
 

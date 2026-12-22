@@ -27,7 +27,8 @@ module Saci
   # with `Range` / `If-Range` after a dropped connection, in the same call
   # or in a later one.
   module Fetch
-    USER_AGENT = "Saci::Fetch/#{Saci::VERSION}"
+    USER_AGENT      = "Saci::Fetch/#{Saci::VERSION}"
+    EMPTY_REDIRECTS = [] of String
 
     @@default_client : Client? = nil
     @@default_client_mutex = Mutex.new
@@ -81,7 +82,7 @@ module Saci
 
       def initialize(@url : String, @status : Int32, @headers : HTTP::Headers, @body : String?,
                      @path : String?, @sha256 : String?, @bytes : Int64, @fetched_at : Time,
-                     @attempts : Int32 = 1, @redirects : Array(String) = [] of String,
+                     @attempts : Int32 = 1, @redirects : Array(String) = EMPTY_REDIRECTS,
                      @not_modified : Bool = false, @resumed : Bool = false,
                      etag : String? = nil, last_modified : String? = nil,
                      content_length : Int64? = nil, @method : String = "GET")
@@ -332,11 +333,104 @@ module Saci
         alias NETWORK_ERRORS = OpenSSL::Error
       {% end %}
 
-      CHUNK          = 64 * 1024
-      STREAM_CHUNK   = 8 * 1024
-      REDIRECTS      = {301, 302, 303, 307, 308}
-      ERROR_BODY_MAX = 64 * 1024
-      FORM_TYPE      = "application/x-www-form-urlencoded"
+      CHUNK              = 64 * 1024
+      STREAM_CHUNK       = 8 * 1024
+      REDIRECTS          = {301, 302, 303, 307, 308}
+      ERROR_BODY_MAX     = 64 * 1024
+      FORM_TYPE          = "application/x-www-form-urlencoded"
+      SOCKET_BUFFER_SIZE = 4096
+
+      # HTTP::Client that sizes its socket buffers for request/response
+      # workloads instead of the 32 KiB default. One-shot fetches otherwise
+      # allocate a read and a write buffer larger than most responses.
+      private class NetworkClient < HTTP::Client
+        def initialize(uri : URI, tls : HTTP::Client::TLSContext, @saci_buffer_size : Int32 = SOCKET_BUFFER_SIZE)
+          host = uri.host
+          if host.nil? || host.empty?
+            raise ArgumentError.new("Request URI must have host (URI is: #{uri})")
+          end
+          scheme = uri.scheme
+          tls_context : HTTP::Client::TLSContext = case scheme
+          when "http"
+            false
+          when "https"
+            tls.nil? || tls == true || tls == false ? true : tls
+          else
+            raise ArgumentError.new("Unsupported scheme: #{scheme}")
+          end
+          port = uri.port || (scheme == "https" ? 443 : 80)
+          super(host, port, tls_context)
+        end
+
+        private def io : IO
+          if existing = @io
+            return existing
+          end
+          hostname = @host.starts_with?('[') && @host.ends_with?(']') ? @host[1..-2] : @host
+          tcp = open_tcp(hostname)
+          result : IO = tcp
+          {% if !flag?(:without_openssl) %}
+            if tls = @tls
+              begin
+                ssl = OpenSSL::SSL::Socket::Client.new(tcp, context: tls, sync_close: true, hostname: hostname.rchop('.'))
+                ssl.buffer_size = @saci_buffer_size
+                result = ssl
+              rescue exc
+                tcp.close
+                raise exc
+              end
+            end
+          {% end %}
+          @io = result
+          result
+        end
+
+        private def open_tcp(hostname : String) : TCPSocket
+          if numeric_host?(hostname)
+            address = begin
+              Socket::IPAddress.new(hostname, @port)
+            rescue Socket::Error
+              nil
+            end
+            if address
+              socket = TCPSocket.new(address.family)
+              begin
+                socket.connect(address, timeout: @connect_timeout)
+              rescue exc
+                socket.close
+                raise exc
+              end
+              configure_socket(socket)
+              return socket
+            end
+          end
+          socket = TCPSocket.new hostname, @port, @dns_timeout, @connect_timeout
+          configure_socket(socket)
+          socket
+        end
+
+        private def configure_socket(socket : TCPSocket) : Nil
+          socket.buffer_size = @saci_buffer_size
+          socket.read_timeout = @read_timeout if @read_timeout
+          socket.write_timeout = @write_timeout if @write_timeout
+          socket.sync = false
+        end
+
+        private def numeric_host?(host : String) : Bool
+          return false if host.empty?
+          has_separator = false
+          host.each_byte do |byte|
+            if byte == 46_u8 || byte == 58_u8
+              has_separator = true
+            elsif !(byte >= 48_u8 && byte <= 57_u8) &&
+                  !(byte >= 97_u8 && byte <= 102_u8) &&
+                  !(byte >= 65_u8 && byte <= 70_u8)
+              return false
+            end
+          end
+          has_separator
+        end
+      end
 
       property retries : Int32
       property base_delay : Time::Span
@@ -655,23 +749,24 @@ module Saci
                          cookies : HTTP::Cookies?, tls : HTTP::Client::TLSContext) : Result
         origin = URI.parse(url)
         current = origin
-        visited = [] of String
+        visited : Array(String)? = nil
         method = initial_method
         payload = initial_payload
         content_type = initial_content_type
         loop do
-          unless {"http", "https"}.includes?(current.scheme)
+          scheme = current.scheme
+          unless scheme == "http" || scheme == "https"
             raise Error.new("#{method} #{url}: unsupported URL #{current}")
           end
-          same_origin = current.scheme == origin.scheme && current.host == origin.host && current.port == origin.port
+          same_origin = scheme == origin.scheme && current.host == origin.host && current.port == origin.port
           result = request_once(current, method, headers, same_origin, to, etag, last_modified,
             cached, payload, content_type, cookies, tls)
           if REDIRECTS.includes?(result.status) && (location = result.headers["Location"]?)
-            if visited.size >= @max_redirects
+            if (visited ? visited.size : 0) >= @max_redirects
               raise TooManyRedirects.new("#{method} #{url}: more than #{@max_redirects} redirect(s)")
             end
             current = current.resolve(location)
-            visited << current.to_s
+            (visited ||= [] of String) << current.to_s
             if redirected_to_get?(result.status, method)
               method = "GET"
               payload = nil
@@ -679,7 +774,7 @@ module Saci
             end
             next
           end
-          result.redirects = visited
+          result.redirects = visited || EMPTY_REDIRECTS
           result.method = method
           return result
         end
@@ -695,7 +790,12 @@ module Saci
                                payload : HTTP::Client::BodyType, content_type : String?,
                                cookies : HTTP::Cookies?, tls : HTTP::Client::TLSContext) : Result
         pace(uri)
-        req_headers = @headers.dup
+        has_cookies = credentials && !cookies.nil? && !cookies.not_nil!.empty?
+        needs_copy = !headers.nil? ||
+                     (!content_type.nil? && !@headers.has_key?("Content-Type")) ||
+                     (!credentials && (@headers.has_key?("Authorization") || @headers.has_key?("Cookie"))) ||
+                     has_cookies || !to.nil? || !etag.nil? || !last_modified.nil?
+        req_headers = needs_copy ? @headers.dup : @headers
         headers.try &.each { |key, values| req_headers[key] = values }
         if content_type && !req_headers.has_key?("Content-Type")
           req_headers["Content-Type"] = content_type
@@ -704,8 +804,8 @@ module Saci
           req_headers.delete("Authorization")
           req_headers.delete("Cookie")
         end
-        if credentials && cookies && !cookies.empty?
-          cookies.add_request_headers(req_headers)
+        if has_cookies
+          cookies.not_nil!.add_request_headers(req_headers)
         end
         part = to ? "#{to}.part" : nil
         offset = 0_i64
@@ -722,12 +822,18 @@ module Saci
         end
 
         context = uri.scheme == "https" ? tls : nil
-        client = HTTP::Client.new(uri, context)
+        client = NetworkClient.new(uri, context)
         client.connect_timeout = @connect_timeout
         client.read_timeout = @read_timeout
         client.compress = false if to
+        target = if uri.query.nil? && !uri.path.empty? && uri.path.starts_with?('/')
+                   uri.path
+                 else
+                   uri.request_target
+                 end
+        request = HTTP::Request.new(method, target, req_headers, payload)
         result = begin
-          client.exec(method, uri.request_target, req_headers, payload) do |response|
+          client.exec(request) do |response|
             cookies.try(&.fill_from_server_headers(response.headers)) if credentials
             handle(uri, method, response, to, part, offset, cached, etag, last_modified)
           end
@@ -954,11 +1060,12 @@ module Saci
       end
 
       private def file_url?(url : String) : Bool
-        file = begin
-          URI.parse(url).scheme.try(&.downcase) == "file"
-        rescue URI::Error
-          false
-        end
+        file = url.bytesize >= 5 &&
+               (url.byte_at(0) | 32_u8) == 102_u8 &&
+               (url.byte_at(1) | 32_u8) == 105_u8 &&
+               (url.byte_at(2) | 32_u8) == 108_u8 &&
+               (url.byte_at(3) | 32_u8) == 101_u8 &&
+               url.byte_at(4) == 58_u8
         if file && !@allow_file_urls
           raise Error.new("#{url}: file:// URLs need allow_file_urls: true")
         end

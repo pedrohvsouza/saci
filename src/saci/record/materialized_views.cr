@@ -146,7 +146,9 @@ module Saci
       end
 
       # Recreates materialized views and their indexes (run after the
-      # tables and views they select from). Skipped with a warning outside
+      # tables and views they select from). Materialized views are created
+      # in dependency order, so a materialized view built on another one
+      # reloads regardless of name order. Skipped with a warning outside
       # PostgreSQL.
       def self.load_materialized_views(db : DB::Database | DB::Connection, views : Array(MaterializedViewInfo)) : Nil
         return if views.empty?
@@ -156,18 +158,26 @@ module Saci
           return
         end
         drop_materialized_views(db, views)
-        views.each do |v|
+        run_in_dependency_order(views) do |v|
           Record.exec_compat(db, Migration.create_materialized_view_sql(ad, v.name, v.sql, v.with_data))
-          v.indexes.each do |ix|
-            uniq = ix.unique ? "UNIQUE " : ""
-            Record.exec_compat(db, "CREATE #{uniq}INDEX #{Record.quote(ix.name, ad)} ON #{Record.quote(v.name, ad)} (#{ix.columns.map { |c| Record.quote(c, ad) }.join(", ")})")
-          end
+        end
+        views.each { |v| create_materialized_view_indexes(db, ad, v) }
+      end
+
+      # Creates the snapshot indexes of one materialized view (caller makes
+      # sure the view itself exists).
+      private def self.create_materialized_view_indexes(db : DB::Database | DB::Connection, ad : Adapter, v : MaterializedViewInfo) : Nil
+        v.indexes.each do |ix|
+          uniq = ix.unique ? "UNIQUE " : ""
+          Record.exec_compat(db, "CREATE #{uniq}INDEX #{Record.quote(ix.name, ad)} ON #{Record.quote(v.name, ad)} (#{ix.columns.map { |c| Record.quote(c, ad) }.join(", ")})")
         end
       end
 
-      # Constant + `load_materialized_views` call for `dump` (nothing when
-      # there are none).
-      def self.emit_materialized_views(io : IO, const : String, db_expr : String, views : Array(MaterializedViewInfo)) : Nil
+      # Constant (+ `load_materialized_views` call unless `emit_load` is
+      # false) for `dump` (nothing when there are none). `emit_load: false`
+      # lets the caller load plain and materialized views together through
+      # `Schema.load_relations` so cross-kind dependencies resolve.
+      def self.emit_materialized_views(io : IO, const : String, db_expr : String, views : Array(MaterializedViewInfo), emit_load : Bool = true) : Nil
         return if views.empty?
         io << const << " = [\n"
         views.each do |v|
@@ -183,7 +193,9 @@ module Saci
           io << "  ),\n"
         end
         io << "] of Saci::Record::Schema::MaterializedViewInfo\n"
-        io << "Saci::Record::Schema.load_materialized_views(" << db_expr << ", " << const << ")\n"
+        if emit_load
+          io << "Saci::Record::Schema.load_materialized_views(" << db_expr << ", " << const << ")\n"
+        end
       end
     end
 

@@ -300,19 +300,34 @@ module Saci
     # Build params from an incoming request plus already-extracted path params.
     # Precedence (highest last): query < body < path.
     def self.build(request : HTTP::Request, path_params : Hash(String, String)) : Params
-      data = {} of String => JSON::Any
+      query = request.query
+      raw = request.raw_body
+      content_type = raw.empty? ? "" : (request.headers["Content-Type"]? || "")
+
+      capacity = path_params.size
+      if query
+        capacity += count_encoded_pairs(query)
+      end
+      unless raw.empty?
+        if content_type.includes?("application/x-www-form-urlencoded") || form_like?(content_type, raw)
+          capacity += count_encoded_pairs(raw)
+        end
+      end
+      data = if capacity >= 8
+               Hash(String, JSON::Any).new(initial_capacity: capacity)
+             else
+               {} of String => JSON::Any
+             end
       files : Hash(String, UploadedFile)? = nil
 
       # Query string (bracket-aware: `story[title]=x`, `tags[]=y`).
-      if query = request.query
+      if query
         parse_encoded(query) do |key, value|
           assign_nested(data, key, value)
         end
       end
 
-      raw = request.raw_body
       unless raw.empty?
-        content_type = request.headers["Content-Type"]? || ""
         if content_type.includes?("application/json")
           begin
             parsed = JSON.parse(raw)
@@ -357,6 +372,15 @@ module Saci
       path_params.each { |k, v| data[k] = JSON::Any.new(v) }
 
       new(data, files)
+    end
+
+    private def self.count_encoded_pairs(source : String) : Int32
+      return 0 if source.empty?
+      count = 1
+      source.each_byte do |byte|
+        count += 1 if byte == 38_u8
+      end
+      count
     end
 
     protected def set_data!(data : Hash(String, JSON::Any)) : Nil

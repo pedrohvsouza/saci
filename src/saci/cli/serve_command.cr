@@ -93,7 +93,9 @@ module Saci
         build_base = [crystal, "build"]
         build_base << "--release" if opts[:release]
         build_base << "-Dexecution_context" if opts[:mt]
-        build_base = build_base + opts[:crystal_extra]
+        crystal_extra = opts[:crystal_extra].dup
+        crystal_extra = crystal_extra + Compile.default_link_flags(crystal_extra)
+        build_base = build_base + crystal_extra
         env = {"PORT" => opts[:port], "HOST" => opts[:host]}
         env["SACI_MT"] = "1" if opts[:mt]
         if workers = opts[:workers]

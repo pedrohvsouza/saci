@@ -1,9 +1,17 @@
 module Saci
   module Record
     # Default HABTM join table name: both table names sorted lexicographically
-    # (Rails' `create_join_table` convention).
+    # (Rails' `create_join_table` convention). Schema-qualified tables share
+    # the join table's schema and use their bare names, so
+    # `curated.schools` + `curated.tags` become `curated.schools_tags` (not
+    # `curated.schools_curated.tags`). When only one side is qualified (or
+    # both name different schemas) the alphabetically first schema wins.
     def self.habtm_join_table(left : String, right : String) : String
-      [left, right].sort.join("_")
+      l_schema, l_table = split_qualified(left)
+      r_schema, r_table = split_qualified(right)
+      schema = l_schema && r_schema ? (l_schema < r_schema ? l_schema : r_schema) : (l_schema || r_schema)
+      base = [l_table, r_table].sort.join("_")
+      schema ? "#{schema}.#{base}" : base
     end
   end
 

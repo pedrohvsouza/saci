@@ -207,19 +207,15 @@ module Saci
     # Exposed for rotation migrations/tests: signs `payload` with an
     # arbitrary previous secret using the same wire format as `Secrets.sign`.
     def self.sign_with_secret(payload : String, secret : String, purpose : String = DEFAULT_PURPOSE) : String
-      encoded = Base64.urlsafe_encode(scoped_payload(payload, purpose), false)
-      digest = OpenSSL::HMAC.digest(:sha256, secret, encoded)
-      String.build(encoded.bytesize + 66) do |io|
-        io << encoded << "--"
-        append_hex(io, digest)
-      end
-    end
-
-    private def self.append_hex(io : IO, digest : Bytes) : Nil
-      hex = "0123456789abcdef"
-      digest.each do |byte|
-        io.write_byte(hex.to_unsafe[byte >> 4])
-        io.write_byte(hex.to_unsafe[byte & 0x0f])
+      scoped = scoped_payload(payload, purpose)
+      encoded_size = (scoped.bytesize * 4 + 2) // 3
+      String.build(encoded_size + 66) do |io|
+        Secrets.append_base64url(io, scoped.to_slice)
+        encoded = Slice.new(io.buffer, io.bytesize)
+        Secrets.hmac_sha256(secret, encoded) do |digest|
+          io << "--"
+          Secrets.append_hex(io, digest)
+        end
       end
     end
 
@@ -247,12 +243,18 @@ module Saci
       if payload = verify_signed_with_secret(raw, Secrets.secret_key_base, purpose)
         return {payload, false}
       end
-      rotations.each do |secret|
-        if payload = verify_signed_with_secret(raw, secret, purpose)
-          return {payload, true}
+      if secrets = rotation_secrets
+        secrets.each do |secret|
+          if payload = verify_signed_with_secret(raw, secret, purpose)
+            return {payload, true}
+          end
         end
       end
       nil
+    end
+
+    private def self.rotation_secrets : Array(String)?
+      @@mutex.synchronize { @@rotations.empty? ? nil : @@rotations.dup }
     end
 
     def self.verify_signed(raw : String, purpose : String = DEFAULT_PURPOSE) : String?
@@ -268,8 +270,11 @@ module Saci
       bytes = raw.to_slice
       return nil unless bytes[size - 66] == '-'.ord.to_u8 && bytes[size - 65] == '-'.ord.to_u8
       encoded = bytes[0, size - 66]
-      digest = OpenSSL::HMAC.digest(:sha256, secret, encoded)
-      return nil unless constant_time_hex_match?(digest, bytes[size - 64, 64])
+      valid = false
+      Secrets.hmac_sha256(secret, encoded) do |digest|
+        valid = constant_time_hex_match?(digest, bytes[size - 64, 64])
+      end
+      return nil unless valid
       unscoped_payload(Base64.decode_string(encoded), purpose)
     rescue
       nil
@@ -355,10 +360,12 @@ module Saci
         return {plaintext, false}
       rescue
       end
-      rotations.each do |secret|
-        begin
-          return {String.new(MessageEncryptor.decrypt_and_verify(derive_key(secret, purpose), raw)), true}
-        rescue
+      if secrets = rotation_secrets
+        secrets.each do |secret|
+          begin
+            return {String.new(MessageEncryptor.decrypt_and_verify(derive_key(secret, purpose), raw)), true}
+          rescue
+          end
         end
       end
       nil
@@ -373,6 +380,96 @@ module Saci
       unless {:lax, :strict, :none}.includes?(value)
         raise ArgumentError.new("Unknown SameSite #{value.inspect} (expected :lax, :strict, :none or nil)")
       end
+    end
+
+    # Looks up *name* in the request's `Cookie` header(s) without building
+    # `HTTP::Cookie` objects for every cookie on the request. A later
+    # duplicate wins, matching `HTTP::Cookies` assignment semantics.
+    # :nodoc:
+    def self.cookie_header_value(request : HTTP::Request, name : String) : String?
+      headers = request.headers.get?("Cookie")
+      return nil unless headers
+      name_bytes = name.to_slice
+      found_header : String? = nil
+      found_start = 0
+      found_end = 0
+      headers.each do |header|
+        bytes = header.to_slice
+        size = bytes.size
+        i = 0
+        while i < size
+          while i < size && (bytes[i] == 32_u8 || bytes[i] == 9_u8 || bytes[i] == 59_u8)
+            i += 1
+          end
+          break if i >= size
+          name_start = i
+          while i < size && bytes[i] != 61_u8 && bytes[i] != 59_u8
+            i += 1
+          end
+          name_end = trim_cookie_space_end(bytes, name_start, i)
+          matched = cookie_name_matches?(bytes, name_start, name_end, name_bytes)
+          if i < size && bytes[i] == 61_u8
+            i += 1
+            while i < size && (bytes[i] == 32_u8 || bytes[i] == 9_u8)
+              i += 1
+            end
+            if matched
+              value_start = i
+              if i < size && bytes[i] == 34_u8
+                i += 1
+                value_start = i
+                while i < size && bytes[i] != 34_u8 && bytes[i] != 59_u8
+                  i += 1
+                end
+                if i < size && bytes[i] == 34_u8
+                  found_header = header
+                  found_start = value_start
+                  found_end = i
+                  i += 1
+                end
+                while i < size && bytes[i] != 59_u8
+                  i += 1
+                end
+              else
+                while i < size && bytes[i] != 59_u8
+                  i += 1
+                end
+                found_header = header
+                found_start = value_start
+                found_end = trim_cookie_space_end(bytes, value_start, i)
+              end
+            else
+              while i < size && bytes[i] != 59_u8
+                i += 1
+              end
+            end
+          else
+            while i < size && bytes[i] != 59_u8
+              i += 1
+            end
+          end
+        end
+      end
+      if header = found_header
+        header.byte_slice(found_start, found_end - found_start)
+      end
+    end
+
+    private def self.trim_cookie_space_end(bytes : Bytes, start : Int32, finish : Int32) : Int32
+      while finish > start && (bytes[finish - 1] == 32_u8 || bytes[finish - 1] == 9_u8)
+        finish -= 1
+      end
+      finish
+    end
+
+    private def self.cookie_name_matches?(bytes : Bytes, start : Int32, finish : Int32, name : Bytes) : Bool
+      return false unless finish - start == name.size
+      i = 0
+      while i < name.size
+        return false if bytes[start + i] != name[i]
+        i += 1
+      end
+      true
     end
   end
 
@@ -392,7 +489,7 @@ module Saci
     end
 
     def [](name : String | Symbol) : String?
-      @request.cookies[name.to_s]?.try(&.value)
+      Cookies.cookie_header_value(@request, name.to_s)
     end
 
     def []=(name : String | Symbol, value : String) : Nil

@@ -1004,16 +1004,20 @@ module Saci
         unquoted
       end
 
+      # MySQL 8 reports functional key parts in `EXPRESSION` with a NULL
+      # `COLUMN_NAME`; plain columns leave `EXPRESSION` NULL.
       private def self.mysql_indexes(db : DB::Database | DB::Connection, table : String) : Array(IndexInfo)
         grouped = {} of String => NamedTuple(unique: Bool, cols: Array(Tuple(Int64, String)))
-        Record.query_compat(db, "SELECT index_name, non_unique, seq_in_index, column_name FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = ? AND index_name != 'PRIMARY' ORDER BY index_name, seq_in_index", [table] of Value) do |rs|
+        Record.query_compat(db, "SELECT index_name, non_unique, seq_in_index, column_name, expression FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = ? AND index_name != 'PRIMARY' ORDER BY index_name, seq_in_index", [table] of Value) do |rs|
           rs.each do
             name = str(rs.read) || next
             non_unique = i64(rs.read) != 0
             seq = i64(rs.read)
-            col = str(rs.read) || next
+            col = str(rs.read)
+            expr = str(rs.read)
+            entry_text = col || expr || next
             entry = grouped[name]? || {unique: !non_unique, cols: [] of Tuple(Int64, String)}
-            entry[:cols] << {seq, col}
+            entry[:cols] << {seq, entry_text}
             grouped[name] = {unique: entry[:unique], cols: entry[:cols]}
           end
         end

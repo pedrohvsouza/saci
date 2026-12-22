@@ -356,18 +356,77 @@ module Saci
 
       # Drops the given views (generated schema files call this before
       # `load`, because a view can depend on a table that is recreated).
+      # On PostgreSQL `CASCADE` also removes dependent objects (such as
+      # materialized views built on a plain view) so dropping never trips
+      # over dependencies; the loader recreates them afterwards.
       def self.drop_views(db : DB::Database | DB::Connection, views : Array(ViewInfo)) : Nil
         ad = Record.adapter_of(db)
-        views.each do |v|
-          Record.exec_compat(db, Migration.drop_view_sql(ad, v.name, if_exists: true))
+        views.reverse_each do |v|
+          sql = Migration.drop_view_sql(ad, v.name, if_exists: true)
+          sql += " CASCADE" if ad == :postgres
+          Record.exec_compat(db, sql)
         end
       end
 
-      # Recreates view snapshots (adapter-aware `CREATE VIEW`).
+      # Recreates view snapshots (adapter-aware `CREATE VIEW`). Views are
+      # created in dependency order: when a view selects from another view
+      # in the batch that is not created yet, it is retried after the rest.
       def self.load_views(db : DB::Database | DB::Connection, views : Array(ViewInfo)) : Nil
         ad = Record.adapter_of(db)
-        views.each do |v|
+        run_in_dependency_order(views) do |v|
           Record.exec_compat(db, Migration.create_view_sql(ad, v.name, v.sql, or_replace: true))
+        end
+      end
+
+      # Recreates plain views and materialized views together in dependency
+      # order (either kind may select from the other, or from its own kind).
+      # Materialized views are only supported on PostgreSQL; on other
+      # adapters they are skipped with a warning like `load_materialized_views`.
+      def self.load_relations(db : DB::Database | DB::Connection, views : Array(ViewInfo), materialized : Array(MaterializedViewInfo)) : Nil
+        ad = Record.adapter_of(db)
+        mv = materialized
+        unless mv.empty?
+          if ad == :postgres
+            drop_materialized_views(db, mv)
+          else
+            STDERR.puts "saci: skipping PostgreSQL materialized views on #{ad}: #{mv.map(&.name).join(", ")}"
+            mv = [] of MaterializedViewInfo
+          end
+        end
+        drop_views(db, views)
+        relations = [] of ViewInfo | MaterializedViewInfo
+        views.each { |v| relations << v }
+        mv.each { |v| relations << v }
+        run_in_dependency_order(relations) do |rel|
+          case rel
+          when ViewInfo
+            Record.exec_compat(db, Migration.create_view_sql(ad, rel.name, rel.sql, or_replace: true))
+          when MaterializedViewInfo
+            Record.exec_compat(db, Migration.create_materialized_view_sql(ad, rel.name, rel.sql, rel.with_data))
+          end
+        end
+        mv.each { |v| create_materialized_view_indexes(db, ad, v) }
+      end
+
+      # Runs *block* for every item, retrying failed items after the rest of
+      # the batch so a relation that depends on another in the batch is
+      # created after it. Raises the first error when a pass makes no
+      # progress (a genuine SQL error, missing dependency outside the batch,
+      # or a cycle).
+      private def self.run_in_dependency_order(items : Array(T), & : T -> Nil) : Nil forall T
+        pending = items.dup
+        until pending.empty?
+          failures = [] of Tuple(T, Exception)
+          pending.each do |item|
+            begin
+              yield item
+            rescue ex : Exception
+              failures << {item, ex}
+            end
+          end
+          return if failures.empty?
+          raise failures.first[1] if failures.size == pending.size
+          pending = failures.map(&.[0])
         end
       end
 
@@ -447,10 +506,11 @@ module Saci
         primary_tables, notes = introspect_with_notes(db)
         primary_views = views(db)
         primary_vtables = virtual_tables(db)
+        primary_mvs = materialized_views(db)
         primary_pg = {extensions(db), schemas(db), types(db)}
         rest = others.map do |o|
           other_tables, other_notes = introspect_with_notes(o.db)
-          {o, other_tables, other_notes, views(o.db), virtual_tables(o.db), {extensions(o.db), schemas(o.db), types(o.db)}}
+          {o, other_tables, other_notes, views(o.db), virtual_tables(o.db), materialized_views(o.db), {extensions(o.db), schemas(o.db), types(o.db)}}
         end
         String.build do |io|
           if database
@@ -483,11 +543,11 @@ module Saci
           io << "# SQLite virtual tables (FTS5 indexes) are kept as their CREATE VIRTUAL\n"
           io << "# TABLE statement plus sync triggers; their shadow tables are skipped.\n"
           notes.each { |n| io << "# NOTE: " << n << "\n" }
-          rest.each do |o, _, other_notes, _, _, _|
+          rest.each do |o, _, other_notes, _, _, _, _|
             other_notes.each { |n| io << "# NOTE: [" << o.name << "] " << n << "\n" }
           end
-          pg = url_default.includes?("postgres") || rest.any? { |o, _, _, _, _, _| o.url_default.includes?("postgres") }
-          mysql = url_default.includes?("mysql") || rest.any? { |o, _, _, _, _, _| o.url_default.includes?("mysql") }
+          pg = url_default.includes?("postgres") || rest.any? { |o, _, _, _, _, _, _| o.url_default.includes?("postgres") }
+          mysql = url_default.includes?("mysql") || rest.any? { |o, _, _, _, _, _, _| o.url_default.includes?("mysql") }
           io << "require \"pg\"\n" if pg
           io << "require \"mysql\"\n" if mysql
           io << "require \"saci\"\n"
@@ -519,9 +579,15 @@ module Saci
           emit_postgres_prelude(io, "SCHEMA_TYPES", "db", primary_pg)
           io << "Saci::Record::Schema.load(db, SCHEMA_TABLES)\n"
           emit_virtual_tables(io, "SCHEMA_VIRTUAL_TABLES", "db", primary_vtables)
-          io << "Saci::Record::Schema.load_views(db, SCHEMA_VIEWS)\n" unless primary_views.empty?
-          emit_materialized_views(io, "SCHEMA_MATERIALIZED_VIEWS", "db", materialized_views(db))
-          rest.each do |o, other_tables, _, other_views, other_vtables, other_pg|
+          if primary_views.empty?
+            emit_materialized_views(io, "SCHEMA_MATERIALIZED_VIEWS", "db", primary_mvs)
+          elsif primary_mvs.empty?
+            io << "Saci::Record::Schema.load_views(db, SCHEMA_VIEWS)\n"
+          else
+            emit_materialized_views(io, "SCHEMA_MATERIALIZED_VIEWS", "db", primary_mvs, emit_load: false)
+            io << "Saci::Record::Schema.load_relations(db, SCHEMA_VIEWS, SCHEMA_MATERIALIZED_VIEWS)\n"
+          end
+          rest.each do |o, other_tables, _, other_views, other_vtables, other_mvs, other_pg|
             const = "SCHEMA_TABLES_" + o.name.upcase.gsub(/[^A-Z0-9_]/, "_")
             views_const = "SCHEMA_VIEWS_" + o.name.upcase.gsub(/[^A-Z0-9_]/, "_")
             db_expr = "Saci::Record.database(" + o.name.inspect + ")"
@@ -540,8 +606,15 @@ module Saci
             emit_postgres_prelude(io, "SCHEMA_TYPES_" + o.name.upcase.gsub(/[^A-Z0-9_]/, "_"), db_expr, other_pg)
             io << "Saci::Record::Schema.load(" << db_expr << ", " << const << ")\n"
             emit_virtual_tables(io, "SCHEMA_VIRTUAL_TABLES_" + o.name.upcase.gsub(/[^A-Z0-9_]/, "_"), db_expr, other_vtables)
-            io << "Saci::Record::Schema.load_views(" << db_expr << ", " << views_const << ")\n" unless other_views.empty?
-            emit_materialized_views(io, "SCHEMA_MATERIALIZED_VIEWS_" + o.name.upcase.gsub(/[^A-Z0-9_]/, "_"), db_expr, materialized_views(o.db))
+            mvs_const = "SCHEMA_MATERIALIZED_VIEWS_" + o.name.upcase.gsub(/[^A-Z0-9_]/, "_")
+            if other_views.empty?
+              emit_materialized_views(io, mvs_const, db_expr, other_mvs)
+            elsif other_mvs.empty?
+              io << "Saci::Record::Schema.load_views(" << db_expr << ", " << views_const << ")\n"
+            else
+              emit_materialized_views(io, mvs_const, db_expr, other_mvs, emit_load: false)
+              io << "Saci::Record::Schema.load_relations(" << db_expr << ", " << views_const << ", " << mvs_const << ")\n"
+            end
           end
         end
       end
@@ -694,7 +767,8 @@ module Saci
       end
 
       private def self.keep_table?(name : String) : Bool
-        !SKIP_TABLES.includes?(name) && !name.starts_with?("sqlite_")
+        _, base = Record.split_qualified(name)
+        !SKIP_TABLES.includes?(base) && !base.starts_with?("sqlite_")
       end
 
       # `t.timestamps` detection: created_at + updated_at, both NOT NULL
@@ -971,21 +1045,9 @@ module Saci
               size: size, generated_as: generated ? generation : nil, stored: extra.includes?("stored"))
           end
         end
-        grouped = {} of String => NamedTuple(unique: Bool, cols: Array(Tuple(Int64, String)))
-        Record.query_compat(db, "SELECT index_name, non_unique, seq_in_index, column_name FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = ? AND index_name != 'PRIMARY' ORDER BY index_name, seq_in_index", [table] of Value) do |rs|
-          rs.each do
-            name = any_to_str(rs.read) || next
-            non_unique = any_to_i64(rs.read) != 0
-            seq = any_to_i64(rs.read)
-            col = any_to_str(rs.read) || next
-            entry = grouped[name]? || {unique: !non_unique, cols: [] of Tuple(Int64, String)}
-            entry[:cols] << {seq, col}
-            grouped[name] = {unique: entry[:unique], cols: entry[:cols]}
-          end
+        idxs = Introspection.indexes(db, table).map do |ix|
+          IndexInfo.new(ix.name, ix.columns, ix.unique, where: ix.where)
         end
-        idxs = grouped.map do |name, entry|
-          IndexInfo.new(name, entry[:cols].sort_by(&.[0]).map(&.[1]), entry[:unique])
-        end.sort_by!(&.name)
         columns, timestamps = extract_timestamps(cols)
         checks = Introspection.check_constraints(db, table).map { |c| CheckInfo.new(c.name, c.expression) }
         TableInfo.new(table, columns, idxs, timestamps, checks)

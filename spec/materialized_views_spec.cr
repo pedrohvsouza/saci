@@ -175,5 +175,74 @@ describe "read-only models and materialized views" do
         Saci::Record.remove_connection("mv_pg")
       end
     end
+
+    it "loads and drops views and materialized views in dependency order" do
+      db = Saci::Record.establish_connection("mv_chain_pg", ENV["PG_URL"])
+      mv_names = ["mv_chain_z_base", "mv_chain_a_copy", "mv_chain_b_on_view"]
+      view_names = ["mv_chain_z_live", "mv_chain_a_on_view", "mv_chain_a_on_mv", "mv_chain_a_on_b_on_view"]
+      cleanup = -> do
+        mv_names.each { |n| Saci::Record.exec_compat(db, "DROP MATERIALIZED VIEW IF EXISTS #{n} CASCADE") rescue nil }
+        view_names.each { |n| Saci::Record.exec_compat(db, "DROP VIEW IF EXISTS #{n} CASCADE") rescue nil }
+        Saci::Record.exec_compat(db, "DROP TABLE IF EXISTS mv_chain_schools CASCADE") rescue nil
+      end
+      begin
+        cleanup.call
+        Saci::Record.exec_compat(db, "CREATE TABLE mv_chain_schools (id BIGSERIAL PRIMARY KEY, sector TEXT NOT NULL, capacity INTEGER NOT NULL)")
+        Saci::Record.exec_compat(db, "INSERT INTO mv_chain_schools (sector, capacity) VALUES ('A', 100), ('A', 50), ('B', 10)")
+        Saci::Record.exec_compat(db, "CREATE MATERIALIZED VIEW mv_chain_z_base AS SELECT sector, SUM(capacity)::bigint AS capacity FROM mv_chain_schools GROUP BY sector WITH DATA")
+        Saci::Record.exec_compat(db, "CREATE MATERIALIZED VIEW mv_chain_a_copy AS SELECT sector, capacity FROM mv_chain_z_base WITH DATA")
+        Saci::Record.exec_compat(db, "CREATE VIEW mv_chain_z_live AS SELECT sector, capacity FROM mv_chain_schools WHERE capacity > 20")
+        Saci::Record.exec_compat(db, "CREATE VIEW mv_chain_a_on_view AS SELECT sector FROM mv_chain_z_live")
+        Saci::Record.exec_compat(db, "CREATE VIEW mv_chain_a_on_mv AS SELECT sector, capacity FROM mv_chain_z_base WHERE capacity > 20")
+        Saci::Record.exec_compat(db, "CREATE MATERIALIZED VIEW mv_chain_b_on_view AS SELECT COUNT(*)::bigint AS n FROM mv_chain_z_live WITH DATA")
+        Saci::Record.exec_compat(db, "CREATE VIEW mv_chain_a_on_b_on_view AS SELECT n FROM mv_chain_b_on_view")
+
+        tables = Saci::Record::Schema.introspect(db).select { |t| t.name == "mv_chain_schools" }
+        views = Saci::Record::Schema.views(db).select(&.name.starts_with?("mv_chain_"))
+        mvs = Saci::Record::Schema.materialized_views(db).select(&.name.starts_with?("mv_chain_"))
+        views.map(&.name).should eq(view_names.sort)
+        mvs.map(&.name).should eq(mv_names.sort)
+        Saci::Record.scalar_compat(db, "SELECT capacity FROM mv_chain_a_copy WHERE sector = 'A'").should eq(150_i64)
+        Saci::Record.scalar_compat(db, "SELECT n FROM mv_chain_b_on_view").should eq(2_i64)
+        Saci::Record.scalar_compat(db, "SELECT COUNT(*) FROM mv_chain_a_on_b_on_view").should eq(1_i64)
+
+        dump = Saci::Record::Schema.dump(db, ENV["PG_URL"])
+        dump.should contain("SCHEMA_VIEWS = [")
+        dump.should contain("SCHEMA_MATERIALIZED_VIEWS = [")
+        dump.should contain("Saci::Record::Schema.load_relations(db, SCHEMA_VIEWS, SCHEMA_MATERIALIZED_VIEWS)")
+        dump.should_not contain("Saci::Record::Schema.load_views(db, SCHEMA_VIEWS)")
+        dump.should_not contain("Saci::Record::Schema.load_materialized_views(db")
+
+        # Drop everything and reload exactly like the dumped schema does.
+        Saci::Record::Schema.drop_materialized_views(db, mvs)
+        Saci::Record::Schema.drop_views(db, views)
+        Saci::Record.exec_compat(db, "DROP TABLE IF EXISTS mv_chain_schools")
+        Saci::Record.materialized_view_exists?("mv_chain_z_base", db).should be_false
+        Saci::Record::Introspection.view_exists?(db, "mv_chain_z_live").should be_false
+        Saci::Record::Schema.load(db, tables)
+        Saci::Record.exec_compat(db, "INSERT INTO mv_chain_schools (sector, capacity) VALUES ('A', 100), ('A', 50), ('B', 10)")
+        Saci::Record::Schema.load_relations(db, views, mvs)
+        Saci::Record::Schema.views(db).select(&.name.starts_with?("mv_chain_")).map(&.name).should eq(view_names.sort)
+        Saci::Record::Schema.materialized_views(db).select(&.name.starts_with?("mv_chain_")).map(&.name).should eq(mv_names.sort)
+        Saci::Record.scalar_compat(db, "SELECT capacity FROM mv_chain_a_copy WHERE sector = 'A'").should eq(150_i64)
+        Saci::Record.scalar_compat(db, "SELECT n FROM mv_chain_b_on_view").should eq(2_i64)
+        Saci::Record.scalar_compat(db, "SELECT COUNT(*) FROM mv_chain_a_on_b_on_view").should eq(1_i64)
+        Saci::Record::Schema.dump(db, ENV["PG_URL"]).should eq(dump)
+
+        # Existing per-kind APIs still resolve dependencies within their kind.
+        Saci::Record::Schema.drop_materialized_views(db, mvs)
+        Saci::Record::Schema.load_materialized_views(db, mvs)
+        Saci::Record.materialized_view_exists?("mv_chain_a_copy", db).should be_true
+        Saci::Record.materialized_view_exists?("mv_chain_b_on_view", db).should be_true
+        # Dropping the materialized views above cascaded to the views built
+        # on them; `load_views` recreates the missing ones.
+        Saci::Record::Schema.load_views(db, views)
+        Saci::Record.scalar_compat(db, "SELECT COUNT(*) FROM mv_chain_a_on_b_on_view").should eq(1_i64)
+        Saci::Record::Introspection.view_exists?(db, "mv_chain_a_on_mv").should be_true
+      ensure
+        cleanup.call
+        Saci::Record.remove_connection("mv_chain_pg")
+      end
+    end
   {% end %}
 end
