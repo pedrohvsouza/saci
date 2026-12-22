@@ -309,7 +309,10 @@ module Saci
           sleep 0.1.seconds
         end
         begin
-          child.signal(Signal::KILL) unless child.terminated?
+          unless child.terminated?
+            child.signal(Signal::KILL)
+            child.wait
+          end
         rescue
         end
       end
