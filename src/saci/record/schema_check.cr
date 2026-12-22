@@ -140,11 +140,14 @@ module Saci
     # `"primary"` without one). Tables in `schema_check_ignore` (or the
     # `ignore:` argument, which overrides it) are skipped.
     #
+    # A schema whose tables all lack a model gets a single warning naming a
+    # few of them; `summarize: false` returns one warning per table.
+    #
     # ```
     # Saci::Record.check_schema!.each { |w| STDERR.puts "warning: #{w}" }
     # Saci::Record.check_schema!(Saci::Record.database("platform"))
     # ```
-    def self.check_schema!(db : DB::Database | DB::Connection = connection, models : Array(Base.class) = models, database_name : String? = nil, *, ignore : Enumerable(String)? = nil) : Array(String)
+    def self.check_schema!(db : DB::Database | DB::Connection = connection, models : Array(Base.class) = models, database_name : String? = nil, *, ignore : Enumerable(String)? = nil, summarize : Bool = true) : Array(String)
       database_name ||= database_name_of(db) || "primary"
       patterns = (ignore ? ignore.map(&.to_s) : @@schema_check_ignore)
       models = models.select { |m| m.__saci_database_name == database_name }
@@ -155,13 +158,26 @@ module Saci
       generated = snapshot.to_h { |t| {t.name, t.columns.select(&.generated_as).map(&.name)} }
       by_table = models_by_table(db, models)
       known = habtm_join_tables(models, db) + virtual_tables(db, db_tables.keys)
+      unmodeled = [] of String
       db_tables.each_key do |t|
-        _, base = split_qualified(t)
-        name = base
+        _, name = split_qualified(t)
         next if SCHEMA_CHECK_SKIP_TABLES.includes?(name) || known.includes?(t)
         unless by_table.has_key?(t) || name.starts_with?(FRAMEWORK_TABLE_PREFIX)
-          warnings << "Table #{t.inspect} exists in the database but has no registered model (missing model?)"
+          unmodeled << t
         end
+      end
+      if summarize
+        modeled = (by_table.keys + known.to_a).compact_map { |t| split_qualified(t)[0] }.to_set
+        unmodeled.group_by { |t| split_qualified(t)[0] }.each do |schema, tables|
+          next if schema.nil? || tables.size == 1 || modeled.includes?(schema)
+          unmodeled -= tables
+          names = tables.sort.first(3).map { |t| split_qualified(t)[1] }.join(", ")
+          names += ", ..." if tables.size > 3
+          warnings << "Schema #{schema.inspect} has #{tables.size} tables and no registered model (#{names}); add it to Saci::Record.schema_check_ignore if that is intended"
+        end
+      end
+      unmodeled.each do |t|
+        warnings << "Table #{t.inspect} exists in the database but has no registered model (missing model?)"
       end
       by_table.each do |t, m|
         next if schema_check_ignored?(t, patterns)

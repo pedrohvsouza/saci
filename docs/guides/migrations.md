@@ -712,7 +712,10 @@ clean and 1 when drift is found (notes do not count). `--ignore` is
 repeatable or comma-separated and skips schemas, schema-qualified tables,
 bare table names or `schema.*` wildcards; the same patterns can be set in
 code with `Record.schema_check_ignore = [...]` or passed as `ignore:` to
-`check_schema!`/`check_schema_notes`. The migration runner also prints
+`check_schema!`/`check_schema_notes`. A PostgreSQL schema whose tables all
+lack a model is reported once, with its table count; `summarize: false`
+(used by `db:schema:check` in new apps) lists every table. The migration
+runner also prints
 drift warnings to STDERR after `db:migrate`/`db:rollback` without failing
 the migration.
 

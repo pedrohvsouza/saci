@@ -988,7 +988,7 @@ module Saci
           drift = 0
           targets.each do |db_name|
             db = Saci::Record.database(db_name)
-            Saci::Record.check_schema!(db).each do |warning|
+            Saci::Record.check_schema!(db, summarize: false).each do |warning|
               puts "drift (\#{db_name}): \#{warning}"
               drift += 1
             end

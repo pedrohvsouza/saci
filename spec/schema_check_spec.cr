@@ -281,6 +281,23 @@ describe "Saci::Record.check_schema!" do
   end
 
   {% if env("PG_URL") %}
+    it "summarizes a PostgreSQL schema without models" do
+      db = Saci::Record.establish_connection("sc_summary_pg", ENV["PG_URL"])
+      begin
+        Saci::Record.exec_compat(db, "DROP SCHEMA IF EXISTS sc_etl CASCADE")
+        Saci::Record.exec_compat(db, "CREATE SCHEMA sc_etl")
+        %w(a b c d).each { |t| Saci::Record.exec_compat(db, "CREATE TABLE sc_etl.#{t} (id SERIAL PRIMARY KEY)") }
+        none = [] of Saci::Record::Base.class
+        Saci::Record.check_schema!(db, none, "primary").select(&.includes?("sc_etl")).should eq([
+          "Schema \"sc_etl\" has 4 tables and no registered model (a, b, c, ...); add it to Saci::Record.schema_check_ignore if that is intended",
+        ])
+        Saci::Record.check_schema!(db, none, "primary", summarize: false).count(&.includes?("sc_etl.")).should eq(4)
+      ensure
+        Saci::Record.exec_compat(db, "DROP SCHEMA IF EXISTS sc_etl CASCADE")
+        Saci::Record.remove_connection("sc_summary_pg")
+      end
+    end
+
     it "ignores a configured PostgreSQL schema" do
       db = Saci::Record.establish_connection("sc_ignore_pg", ENV["PG_URL"])
       begin
