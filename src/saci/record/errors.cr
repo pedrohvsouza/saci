@@ -33,7 +33,7 @@ module Saci
       end
 
       def to_s(io : IO) : Nil
-        full_messages.join(", ", io)
+        full_messages.join(io, ", ")
       end
 
       private def humanize(attr : String) : String

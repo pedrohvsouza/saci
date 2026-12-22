@@ -680,6 +680,9 @@ describe "Saci::Record" do
     u.errors["name"].should contain("is too short (minimum is 2 characters)")
     u.errors["email"].should contain("is invalid")
     u.errors.full_messages.any? { |m| m.starts_with?("Name ") }.should be_true
+    errors_io = IO::Memory.new
+    u.errors.to_s(errors_io)
+    errors_io.to_s.should contain("Name is too short (minimum is 2 characters)")
     expect_raises(Saci::Record::RecordInvalid) { u.save! }
   end
 
