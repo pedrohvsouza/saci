@@ -31,6 +31,7 @@ module Saci
       REMOVED_CUSTOM_RE     = /\b(?:CustomValue|TypedValue|VectorValue|GeoValue|wrap_custom|custom_value\?)(?!\w)/
       CURRENT_REGISTER_RE   = /\b(?:CurrentAttributes|Current)\.(?:register|register_capture|reset_for|reset_everything!)(?!\w)/
       STRUCT_SUBCLASS_RE    = /\bclass\s+\w+\s*<\s*(?:Saci::)?(?:Importmap::Pin|Stimulus::ControllerEntry|PermanentJar|SignedJar|EncryptedJar)\b/
+      HYBRID_COOKIE_RE      = /:hybrid\b|"hybrid"/
       ROUTER_FIND_MUTATE_RE = /\bfind(?:_path)?\s*\([^)]*\)\s*(?:\.not_nil!)?\s*\[1\]\s*(?:\[[^\]]*\]\s*=|\.(?:merge!|delete|clear|update)(?!\w))/
       RAW_SQL_CALL_RE       = /\b(?:select_value|select_rows|select_values|select_all|find_by_sql)\b/
       RAW_SQL_ASSIGN_RE     = /^\s*(@@?[a-z_][a-z0-9_]*|[a-z_][a-z0-9_]*)\s*(?::\s*String\b)?\s*=\s*/
@@ -304,6 +305,9 @@ module Saci
           end
           if line.matches?(STRUCT_SUBCLASS_RE)
             issues << Issue.new(path, line_no, "cookie jars, importmap pins and stimulus controller entries are structs now; do not subclass them", "value-object-structs")
+          end
+          if line.matches?(HYBRID_COOKIE_RE) && line.includes?("serializer")
+            issues << Issue.new(path, line_no, "the :hybrid cookie serializer was removed; use :json (legacy raw cookie values are no longer read)", "hybrid-cookie-serializer")
           end
           if line.matches?(ROUTER_FIND_MUTATE_RE)
             issues << Issue.new(path, line_no, "Router#find/find_path share an empty params hash; dup it before mutating", "routerfind-shared-empty-hash")

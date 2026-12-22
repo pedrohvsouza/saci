@@ -6,3 +6,5 @@ class RoutesLookup
     router.find("GET", "/posts").not_nil![1]["extra"] = "1"
   end
 end
+
+Saci::Cookies.serializer = :hybrid

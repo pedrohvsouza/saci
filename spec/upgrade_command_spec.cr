@@ -229,6 +229,7 @@ describe "saci upgrade" do
 
         expect_upgrade_issue(text, dir, "src/services/other_legacy.cr", "class CustomPin < Saci::Importmap::Pin", "value-object-structs")
         expect_upgrade_issue(text, dir, "src/services/other_legacy.cr", %([1]["extra"] = "1"), "routerfind-shared-empty-hash")
+        expect_upgrade_issue(text, dir, "src/services/other_legacy.cr", "serializer = :hybrid", "hybrid-cookie-serializer")
 
         text.should contain("manual item")
       end

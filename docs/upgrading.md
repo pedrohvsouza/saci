@@ -337,6 +337,31 @@ automatically participates in `CurrentAttributes.capture` and
 `Saci.spawn`; the public `reset`, `reset_all!`, `capture`, `set` and
 `Saci.spawn` APIs remain.
 
+## Hybrid cookie serializer
+
+The `:hybrid` cookie serializer was removed. It wrote JSON but also accepted
+legacy raw (non-JSON) values written before cookie serialization existed.
+Every cookie is now read and written as JSON only; a signed or encrypted
+cookie that still holds a legacy raw value reads as `nil`, so users with
+such a cookie get a fresh one (for a session or remember-me cookie, they log in
+again).
+
+Before (0.13):
+
+```crystal
+Saci::Cookies.serializer = :hybrid
+cookies.signed(purpose: "remember", serializer: :hybrid)[:token]
+```
+
+After (0.14):
+
+```crystal
+Saci::Cookies.serializer = :json # the default, can be removed
+cookies.signed(purpose: "remember")[:token]
+```
+
+Assigning `:hybrid` (or `"hybrid"`) now raises `ArgumentError`.
+
 ## Logging defaults
 
 Development query logs now print one line per statement with bind values
