@@ -3140,7 +3140,12 @@ module Saci
         String.build do |io|
           ann = annotation_sql
           io << ann unless ann.empty?
-          io << "SELECT COUNT(*) FROM "
+          if !__saci_eager_loads.empty? && !extras_joins.empty? &&
+             @klass.__saci_column_names.any? { |(n, _)| n == @klass.__saci_primary_key }
+            io << "SELECT COUNT(DISTINCT " << qualified(@klass.__saci_primary_key) << ") FROM "
+          else
+            io << "SELECT COUNT(*) FROM "
+          end
           if from = extras_from_clause
             io << from
           else

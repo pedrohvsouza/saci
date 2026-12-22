@@ -16,11 +16,14 @@ module Saci
       getter through : String?
       getter factory : Proc(Saci::Record::Base)?
       getter finder : Proc(Value, Saci::Record::Base)?
+      # Polymorphic `as:` name for `has_many`/`has_one ... as: :notable`.
+      getter as_name : String?
 
       def initialize(@kind : Symbol, @table : String, @foreign_key : String? = nil,
                      @through : String? = nil,
                      @factory : Proc(Saci::Record::Base)? = nil,
-                     @finder : Proc(Value, Saci::Record::Base)? = nil)
+                     @finder : Proc(Value, Saci::Record::Base)? = nil,
+                     @as_name : String? = nil)
       end
     end
 
@@ -4177,7 +4180,7 @@ module Saci
             if assoc_name == {{n}}
               Saci::Record::AssocMeta.new(:has_many, {{k}}.table_name, {{poly_fk}}, nil,
                 -> { {{k}}.new.as(Saci::Record::Base) },
-                ->(id : Saci::Record::Value) { {{k}}.find(id).as(Saci::Record::Base) })
+                ->(id : Saci::Record::Value) { {{k}}.find(id).as(Saci::Record::Base) }, {{iface}})
             else
               previous_def
             end
@@ -4234,12 +4237,13 @@ module Saci
             return {{k}}.where("1 = 0") if %keys.empty?
             %ph = Array(String).new(%keys.size, "?").join(", ")
             %had = Saci::Record.adapter_of({{k}}.connection)
+            %join_rows_base = %join_rows.map(&.as(Saci::Record::Base))
             if %source_on_join
               %target_fk = %jmeta.not_nil!.foreign_key
               return {{k}}.where("1 = 0") if %target_fk.nil?
-              {{k}}.where(Saci::Record.quote(%target_fk, %had) + " IN (" + %ph + ")", %keys).__saci_inherit_strict_loading(self)
+              {{k}}.where(Saci::Record.quote(%target_fk, %had) + " IN (" + %ph + ")", %keys).__saci_inherit_strict_loading(self).__saci_with_through_inverse(%join_rows_base, %target_fk, true)
             else
-              {{k}}.where(Saci::Record.quote({{k}}.primary_key_name, %had) + " IN (" + %ph + ")", %keys).__saci_inherit_strict_loading(self)
+              {{k}}.where(Saci::Record.quote({{k}}.primary_key_name, %had) + " IN (" + %ph + ")", %keys).__saci_inherit_strict_loading(self).__saci_with_through_inverse(%join_rows_base, %jmeta.try(&.foreign_key) || {{src_fk}}, false)
             end
           end
 
@@ -4251,6 +4255,7 @@ module Saci
           def self.__saci_preload_{{name.id}}(records : Array(Saci::Record::Base)) : Nil
             return if records.empty?
             __saci_preload_assoc(records, {{through_s}})
+            Saci::Record.set_inverse_after_preload(self, records, {{through_s}})
             %owner_join_rows = {} of UInt64 => Array(Saci::Record::Base)
             %all_join_rows = [] of Saci::Record::Base
             records.each do |%rec|
@@ -4306,13 +4311,19 @@ module Saci
                 if %source_on_join
                   %jpk = %jr.__saci_get_attr(%jr.class.__saci_primary_key)
                   if !%jpk.nil? && (%hits = %by_fk[%jpk]?)
-                    %hits.each { |%hit| %list << %hit }
+                    %hits.each do |%hit|
+                      %list << %hit
+                      if %target_fk = %jmeta.try(&.foreign_key)
+                        Saci::Record.set_inverse(%hit, %jr, %target_fk)
+                      end
+                    end
                   end
                 else
                   %fk = %jmeta.try(&.foreign_key) || {{src_fk}}
                   %val = %jr.__saci_get_attr(%fk)
                   if !%val.nil? && (%hit = %by_pk[%val]?)
                     %list << %hit
+                    Saci::Record.set_inverse(%jr, %hit, %fk)
                   end
                 end
               end
@@ -4716,10 +4727,119 @@ module Saci
       # `has_one :moderation` returns the first matching record or nil
       # (foreign key defaults to `<owner>_id` on the target, like `has_many`).
       # Honors `includes` preloading.
-      macro has_one(name, class_name = nil, foreign_key = nil, dependent = nil, through = nil, source = nil, autosave = nil)
+      #
+      # `has_one :moderation, as: :moderatable` is the polymorphic form: the
+      # target carries `<as>_id` and `<as>_type` and only matches rows whose
+      # type is this model's name.
+      macro has_one(name, class_name = nil, foreign_key = nil, dependent = nil, through = nil, source = nil, autosave = nil, **_saci_opts)
         {% n = name.id.stringify %}
         {% k = (class_name ? class_name.id.stringify : n.camelcase).id %}
-        {% if through %}
+        {% as_opt = _saci_opts[:as] %}
+        {% if as_opt %}
+          {% iface = as_opt.id.stringify %}
+          {% poly_fk = iface + "_id" %}
+          {% poly_type = iface + "_type" %}
+          def {{name.id}} : {{k}}?
+            if __saci_assoc_cache.has_key?({{n}})
+              Saci::Record.notify_preloaded_read(self, {{n}})
+              return __saci_assoc_cache[{{n}}].as({{k}}?)
+            end
+            pkval = __saci_get_attr(self.class.__saci_primary_key)
+            return nil if pkval.nil?
+            Saci::Record.notify_lazy_load(self, {{n}})
+            had = Saci::Record.adapter_of(self.class.connection)
+            tval = self.class.name
+            found = {{k}}.where(Saci::Record.quote({{poly_fk}}, had) + " = ? AND " + Saci::Record.quote({{poly_type}}, had) + " = ?", pkval, tval).first
+            if found
+              Saci::Record.set_inverse(found, self, {{poly_fk}})
+              Saci::Record.inherit_strict_loading(self, found)
+            end
+            found
+          end
+
+          def self.__saci_preload_{{name.id}}(records : Array(Saci::Record::Base)) : Nil
+            grouped = {} of Saci::Record::Value => Array(Saci::Record::Base)
+            owner_pks = [] of Saci::Record::Value
+            records.each do |rec|
+              opk = rec.__saci_get_attr(__saci_primary_key)
+              owner_pks << opk unless opk.nil?
+            end
+            unless owner_pks.empty?
+              puniq = owner_pks.uniq
+              pph = Array(String).new(puniq.size, "?").join(", ")
+              phad = Saci::Record.adapter_of({{k}}.connection)
+              tname = self.name
+              binds = puniq.dup
+              binds << tname
+              {{k}}.where(Saci::Record.quote({{poly_fk}}, phad) + " IN (" + pph + ") AND " + Saci::Record.quote({{poly_type}}, phad) + " = ?", binds).to_a.each do |t|
+                tfk = t.__saci_get_attr({{poly_fk}})
+                unless tfk.nil?
+                  (grouped[tfk] ||= [] of Saci::Record::Base) << t
+                end
+              end
+            end
+            records.each do |rec|
+              opk = rec.__saci_get_attr(__saci_primary_key)
+              one = opk.nil? ? nil : grouped[opk]?.try(&.first?)
+              rec.__saci_set_assoc({{n}}, one)
+            end
+          end
+
+          def self.__saci_preload_assoc(records : Array(Saci::Record::Base), assoc_name : String) : Nil
+            if assoc_name == {{n}}
+              __saci_preload_{{name.id}}(records)
+            else
+              previous_def
+            end
+          end
+
+          def self.__saci_assoc_kinds : Hash(String, Symbol)
+            %kinds = previous_def.dup
+            %kinds[{{n}}] = :has_one
+            %kinds
+          end
+
+          def self.__saci_assoc_meta(assoc_name : String) : Saci::Record::AssocMeta?
+            if assoc_name == {{n}}
+              Saci::Record::AssocMeta.new(:has_one, {{k}}.table_name, {{poly_fk}}, nil,
+                -> { {{k}}.new.as(Saci::Record::Base) },
+                ->(id : Saci::Record::Value) { {{k}}.find(id).as(Saci::Record::Base) }, {{iface}})
+            else
+              previous_def
+            end
+          end
+
+          def __saci_assoc_current(assoc_name : String) : Array(Saci::Record::Base)
+            if assoc_name == {{n}}
+              if __saci_assoc_cache.has_key?({{n}})
+                %cached = __saci_assoc_cache[{{n}}]
+                return [%cached.as(Saci::Record::Base)] if %cached.is_a?(Saci::Record::Base)
+                return [] of Saci::Record::Base
+              end
+              if %cur = self.{{name.id}}
+                [%cur.as(Saci::Record::Base)]
+              else
+                [] of Saci::Record::Base
+              end
+            else
+              previous_def
+            end
+          end
+
+          def self.__saci_join_sql(assoc_name : String) : String?
+            if assoc_name == {{n}}
+              ad = Saci::Record.adapter_of(self.connection)
+              base = Saci::Record.quote(self.table_name, ad)
+              base_pk = Saci::Record.quote(self.__saci_primary_key, ad)
+              target = Saci::Record.quote({{k}}.table_name, ad)
+              fkq = Saci::Record.quote({{poly_fk}}, ad)
+              typeq = Saci::Record.quote({{poly_type}}, ad)
+              "INNER JOIN " + target + " ON " + target + "." + fkq + " = " + base + "." + base_pk + " AND " + target + "." + typeq + " = '" + self.name.gsub("'", "''") + "'" + {{k}}.__saci_tenant_join(target, ad)
+            else
+              previous_def
+            end
+          end
+        {% elsif through %}
           {% through_call = through.id %}
           {% through_s = through.id.stringify %}
           {% src = (source ? source.id.stringify : n) %}
@@ -4794,6 +4914,7 @@ module Saci
           def self.__saci_preload_{{name.id}}(records : Array(Saci::Record::Base)) : Nil
             return if records.empty?
             __saci_preload_assoc(records, {{through_s}})
+            Saci::Record.set_inverse_after_preload(self, records, {{through_s}})
             %owner_to_through = {} of UInt64 => Saci::Record::Value
             %through_rows = [] of Saci::Record::Base
             records.each do |%rec|
@@ -4827,6 +4948,7 @@ module Saci
                     %tpk = %t.__saci_get_attr(%t.class.__saci_primary_key)
                     if !%tval.nil? && !%tpk.nil? && (%hit = %targets[%tval]?)
                       %by_through[%tpk] = %hit
+                      Saci::Record.set_inverse(%t, %hit, %fk)
                     end
                   end
                 end
@@ -4834,12 +4956,22 @@ module Saci
             else
               %fk = %src_meta.try(&.foreign_key) || "#{ {{through_s}} }_id"
               %tpks = %through_rows.map { |%t| %t.__saci_get_attr(%t.class.__saci_primary_key) }.select { |%v| !%v.nil? }.uniq
+              %through_by_pk = {} of Saci::Record::Value => Saci::Record::Base
+              %through_rows.each do |%t|
+                %t_pk = %t.__saci_get_attr(%t.class.__saci_primary_key)
+                %through_by_pk[%t_pk] = %t unless %t_pk.nil?
+              end
               unless %tpks.empty?
                 %ph = Array(String).new(%tpks.size, "?").join(", ")
                 %had = Saci::Record.adapter_of({{k}}.connection)
                 {{k}}.where(Saci::Record.quote(%fk, %had) + " IN (" + %ph + ")", %tpks).to_a.each do |%t|
                   %tfk = %t.__saci_get_attr(%fk)
-                  %by_through[%tfk] = %t unless %tfk.nil? || %by_through.has_key?(%tfk)
+                  unless %tfk.nil? || %by_through.has_key?(%tfk)
+                    %by_through[%tfk] = %t
+                    if %through_row = %through_by_pk[%tfk]?
+                      Saci::Record.set_inverse(%t, %through_row, %fk)
+                    end
+                  end
                 end
               end
             end
