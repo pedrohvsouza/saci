@@ -64,8 +64,8 @@ module Saci
         increment(key, -by)
       end
 
-      abstract def fetch(key : String, expires_in : Time::Span? = nil, &block : -> String) : String
-      abstract def fetch_value(key : String, expires_in : Time::Span? = nil, &block : -> Value) : Value
+      abstract def fetch(key : String, expires_in : Time::Span? = nil, race_condition_ttl : Time::Span? = nil, &block : -> String) : String
+      abstract def fetch_value(key : String, expires_in : Time::Span? = nil, race_condition_ttl : Time::Span? = nil, &block : -> Value) : Value
 
       protected def namespaced(key : String) : String
         ns = @namespace
@@ -579,7 +579,11 @@ module Saci
       end
 
       def fetch(key : String, expires_in : Time::Span? = nil, &block : -> String) : String
-        result = fetch_value(key, expires_in) { block.call }
+        fetch(key, expires_in, nil, &block)
+      end
+
+      def fetch(key : String, expires_in : Time::Span? = nil, race_condition_ttl : Time::Span? = nil, &block : -> String) : String
+        result = fetch_value(key, expires_in, race_condition_ttl) { block.call }
         return result if result.is_a?(String)
         fresh = block.call
         write(key, fresh, expires_in)
@@ -723,12 +727,12 @@ module Saci
       store.decrement(key, by)
     end
 
-    def self.fetch(key : String, expires_in : Time::Span? = nil, &block : -> String) : String
-      store.fetch(key, expires_in) { block.call }
+    def self.fetch(key : String, expires_in : Time::Span? = nil, race_condition_ttl : Time::Span? = nil, &block : -> String) : String
+      store.fetch(key, expires_in, race_condition_ttl) { block.call }
     end
 
-    def self.fetch_value(key : String, expires_in : Time::Span? = nil, &block : -> Value) : Value
-      store.fetch_value(key, expires_in) { block.call }
+    def self.fetch_value(key : String, expires_in : Time::Span? = nil, race_condition_ttl : Time::Span? = nil, &block : -> Value) : Value
+      store.fetch_value(key, expires_in, race_condition_ttl) { block.call }
     end
   end
 end

@@ -182,6 +182,36 @@ describe Saci::Cache do
     calls.should eq(1)
   end
 
+  it "forwards race_condition_ttl through module-level fetch and fetch_value" do
+    store = Saci::Cache::MemoryStore.new
+    Saci::Cache.store = store
+    store.write("k", "stale", expires_in: 100.milliseconds)
+    sleep 150.milliseconds
+    calls = 0
+    result = Saci::Cache.fetch("k", expires_in: 5.seconds, race_condition_ttl: 5.seconds) do
+      calls += 1
+      sleep 200.milliseconds
+      "fresh"
+    end
+    result.should eq("stale")
+    sleep 500.milliseconds
+    calls.should eq(1)
+    store.read("k").should eq("fresh")
+
+    store.write("v", "stale-value", expires_in: 100.milliseconds)
+    sleep 150.milliseconds
+    calls = 0
+    result = Saci::Cache.fetch_value("v", expires_in: 5.seconds, race_condition_ttl: 5.seconds) do
+      calls += 1
+      sleep 200.milliseconds
+      "fresh-value"
+    end
+    result.should eq("stale-value")
+    sleep 500.milliseconds
+    calls.should eq(1)
+    store.read_value("v").should eq("fresh-value")
+  end
+
   it "reads multiple keys with one MemoryStore lock and skips expired entries" do
     store = Saci::Cache::MemoryStore.new
     store.write("a", "1")
@@ -654,6 +684,9 @@ describe "Saci::Cache::RedisStore" do
         store.fetch("f") { calls += 1; "computed" }.should eq("computed")
         store.fetch("f") { calls += 1; "computed" }.should eq("computed")
         calls.should eq(1)
+
+        store.fetch("r", expires_in: 5.seconds, race_condition_ttl: 5.seconds) { "raced" }.should eq("raced")
+        store.fetch_value("rv", expires_in: 5.seconds, race_condition_ttl: 5.seconds) { 42_i64 }.should eq(42_i64)
       ensure
         store.clear
       end
@@ -671,6 +704,8 @@ describe "Saci::Cache::RedisStore" do
         Saci::Cache.write("k", "v").should be_true
         Saci::Cache.read("k").should eq("v")
         Saci::Cache.fetch("f") { "c" }.should eq("c")
+        Saci::Cache.fetch("rf", expires_in: 5.seconds, race_condition_ttl: 5.seconds) { "raced" }.should eq("raced")
+        Saci::Cache.fetch_value("rv", expires_in: 5.seconds, race_condition_ttl: 5.seconds) { 7_i64 }.should eq(7_i64)
         Saci::Cache.increment("n").should eq(1_i64)
         Saci::Cache.exist?("k").should be_true
       ensure
