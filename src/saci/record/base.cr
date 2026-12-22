@@ -4516,6 +4516,7 @@ module Saci
                 %hfk = "#{Saci::Record::Inflector.underscore(self.name.split("::").last)}_id"
               {% end %}
               %cond = String.build do |%io|
+                %io << '('
                 Saci::Record.quote_into(%io, %hfk, %phad)
                 %io << " IN ("
                 %i = 0
@@ -4524,12 +4525,19 @@ module Saci
                   %io << '?'
                   %i += 1
                 end
-                %io << ')'
+                %io << "))"
               end
-              {{k}}.where(%cond, %owner_pks).to_a.each do |%t|
+              %targets = {{k}}.__saci_where_sql_owned(%cond, %owner_pks).to_a
+              %avg = %targets.size // records.size + 1
+              %targets.each do |%t|
                 %tfk = %t.__saci_get_attr(%hfk)
                 unless %tfk.nil?
-                  (%grouped[%tfk] ||= [] of Saci::Record::Base) << %t
+                  %list = %grouped[%tfk]?
+                  unless %list
+                    %list = Array(Saci::Record::Base).new(%avg)
+                    %grouped[%tfk] = %list
+                  end
+                  %list << %t
                 end
               end
             end

@@ -125,6 +125,13 @@ describe "eager_load" do
     end.should eq(0)
   end
 
+  it "preloads has_many groups with empty and uneven child counts" do
+    authors = ElAuthor.includes(:el_posts).order(:id).to_a
+    el_selects do
+      authors.map { |a| a.el_posts.to_a.map(&.title.to_s).sort }.should eq([["p1", "p2"], ["p3"], [] of String])
+    end.should eq(0)
+  end
+
   it "falls back to a preload query for targets with a default scope" do
     posts = ElPost.eager_load(:el_visible_comments).order(:id).to_a
     posts.map(&.title).should eq(["p1", "p2"])
