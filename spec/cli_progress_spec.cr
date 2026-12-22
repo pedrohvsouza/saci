@@ -64,6 +64,62 @@ describe Saci::CLI::Spinner do
   end
 end
 
+describe "Saci::CLI::Compile linker detection" do
+  it "uses lld on Linux when available unless opted out or flags already set" do
+    with_env({"SACI_LINKER" => nil, "SACI_NO_LLD" => nil}) do
+      Saci::CLI::Compile.default_link_flags([] of String, platform: "linux", lld: true).should eq(["--link-flags=-fuse-ld=lld"])
+      Saci::CLI::Compile.default_link_flags(["--release"], platform: "linux", lld: true).should eq(["--link-flags=-fuse-ld=lld"])
+      Saci::CLI::Compile.default_link_flags([] of String, platform: "macos", lld: true).should be_empty
+      Saci::CLI::Compile.default_link_flags([] of String, platform: "linux", lld: false).should be_empty
+      Saci::CLI::Compile.default_link_flags(["--link-flags=-Lx"], platform: "linux", lld: true).should be_empty
+      Saci::CLI::Compile.default_link_flags(["--link-flags", "-Lx"], platform: "linux", lld: true).should be_empty
+      Saci::CLI::Compile.default_link_flags(["--link-flags=-fuse-ld=gold"], platform: "linux", lld: true).should be_empty
+    end
+    with_env({"SACI_LINKER" => "default", "SACI_NO_LLD" => nil}) do
+      Saci::CLI::Compile.default_link_flags([] of String, platform: "linux", lld: true).should be_empty
+    end
+    with_env({"SACI_LINKER" => nil, "SACI_NO_LLD" => "1"}) do
+      Saci::CLI::Compile.default_link_flags([] of String, platform: "linux", lld: true).should be_empty
+    end
+  end
+
+  it "detects ld.lld from PATH" do
+    dir = File.join(Dir.tempdir, "saci-lld-#{Process.pid}-#{Random.rand(1_000_000)}")
+    Dir.mkdir_p(dir)
+    begin
+      lld = File.join(dir, "ld.lld")
+      File.write(lld, "#!/bin/sh\n")
+      File.chmod(lld, 0o755)
+      with_env({"PATH" => "#{dir}:#{ENV["PATH"]?}", "SACI_LINKER" => nil, "SACI_NO_LLD" => nil}) do
+        Saci::CLI::Compile.lld_available?.should be_true
+        Saci::CLI::Compile.default_link_flags.should eq(["--link-flags=-fuse-ld=lld"])
+      end
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+
+  it "passes the lld flag to crystal build when available" do
+    dir = File.join(Dir.tempdir, "saci-fake-crystal-#{Process.pid}-#{Random.rand(1_000_000)}")
+    Dir.mkdir_p(dir)
+    args_file = File.join(dir, "args.txt")
+    crystal = File.join(dir, "crystal")
+    File.write(crystal, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"#{args_file}\"\n")
+    File.chmod(crystal, 0o755)
+    lld = File.join(dir, "ld.lld")
+    File.write(lld, "#!/bin/sh\n")
+    File.chmod(lld, 0o755)
+    begin
+      with_env({"PATH" => "#{dir}:#{ENV["PATH"]?}", "SACI_LINKER" => nil, "SACI_NO_LLD" => nil}) do
+        Saci::CLI::Compile.build(["-o", File.join(dir, "out"), "src/app.cr"], "app").should be_true
+        File.read_lines(args_file).should contain("--link-flags=-fuse-ld=lld")
+      end
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+end
+
 describe "saci test spec selection" do
   it "reads files, directories and file:line like crystal spec" do
     root = File.join(Dir.tempdir, "saci-spec-select-#{Random::Secure.hex(4)}")

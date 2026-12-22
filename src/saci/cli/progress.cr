@@ -149,16 +149,39 @@ module Saci
 
       @@crystal_env : String?
 
+      PLATFORM = {% if flag?(:linux) %} "linux" {% else %} "other" {% end %}
+
       def self.cache? : Bool
         ENV[CACHE_ENV]? != "0"
       end
 
-      # `crystal build <args>`; true when it succeeded.
+      def self.lld_available? : Bool
+        !Process.find_executable("ld.lld").nil?
+      end
+
+      # Linker flags appended to `crystal build` when the caller did not pick
+      # one. On Linux with `ld.lld` installed, `-fuse-ld=lld` noticeably
+      # shortens link times; `SACI_LINKER=default` or `SACI_NO_LLD=1` opts out
+      # and an explicit `--link-flags` in `existing_flags` always wins.
+      def self.default_link_flags(existing_flags : Array(String) = [] of String,
+                                  platform : String = PLATFORM,
+                                  lld : Bool? = nil) : Array(String)
+        return [] of String unless platform == "linux"
+        return [] of String if ENV["SACI_LINKER"]? == "default" || ENV["SACI_NO_LLD"]? == "1"
+        return [] of String if existing_flags.any? { |flag| flag == "--link-flags" || flag.starts_with?("--link-flags=") }
+        available = lld.nil? ? lld_available? : lld
+        return [] of String unless available
+        ["--link-flags=-fuse-ld=lld"]
+      end
+
+      # `crystal build <args>`; true when it succeeded. Automatically uses
+      # `lld` when available (see `default_link_flags`).
       def self.build(args : Array(String), name : String) : Bool
         crystal = Util.crystal_bin!
+        full_args = default_link_flags(args) + args
         log = IO::Memory.new
         ok = Spinner.run("Compiling #{name}", "Compiled #{name}") do
-          Process.run(crystal, args: ["build"] + args, output: log, error: log).success?
+          Process.run(crystal, args: ["build"] + full_args, output: log, error: log).success?
         end
         unless log.empty?
           STDERR.print(log.to_s)
@@ -275,7 +298,8 @@ module Saci
         digest = Digest::SHA256.new
         add = ->(part : String) { digest.update(part); digest.update("\0") }
         add.call(crystal_env)
-        add.call(flags.join('\0'))
+        effective_flags = default_link_flags(flags) + flags
+        add.call(effective_flags.join('\0'))
         add.call(entry)
         add.call(source || (File.file?(entry) ? File.read(entry) : ""))
         input_files.each do |path|
