@@ -9,9 +9,9 @@ module Saci
     # * there is **no cluster/worker mode** — one OS process owns one server;
     # * `threads` maps to Crystal execution contexts and only takes effect when
     #   the binary was compiled with `-Dexecution_context` (`saci serve --mt`);
-    # * keep-alive/request timeouts are recorded for the proxy/process manager
-    #   and used by the graceful-shutdown helper. Crystal 1.22's HTTP server
-    #   does not expose idle/read timeout setters.
+    # * `keep_alive_timeout` and `request_timeout` are enforced by
+    #   `Saci::HTTPServer` when `listen`/`listen_gracefully` pass them through
+    #   (WebSocket and streaming responses are exempt).
     #
     # The generated `config/server.cr` loads `config/server.yml` for the
     # current `APP_ENV` and then applies env-var overrides:

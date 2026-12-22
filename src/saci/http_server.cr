@@ -22,6 +22,12 @@ module Saci
   # is applied before the first read, so a request never allocates the big
   # buffers. `nil` keeps the stdlib default.
   #
+  # `request_timeout` bounds reading each request (line, headers and body) and
+  # `keep_alive_timeout` bounds an idle keep-alive connection waiting for the
+  # next request. Both are off when `nil`. They only apply to request reads,
+  # never to response writes or upgraded connections (WebSocket, SSE,
+  # streaming, `send_file`).
+  #
   # Accepted TCP sockets get `TCP_NODELAY`. A response larger than the
   # socket buffer leaves in several writes, and with Nagle on, the last one
   # waits for the client's delayed ACK (~40ms on Linux) on every keep-alive
@@ -29,8 +35,11 @@ module Saci
   # nothing but that stall.
   class HTTPServer < ::HTTP::Server
     property socket_buffer_size : Int32?
+    property request_timeout : Time::Span?
+    property keep_alive_timeout : Time::Span?
 
-    def initialize(handler : ::HTTP::Handler | ::HTTP::Handler::HandlerProc, @socket_buffer_size : Int32? = nil)
+    def initialize(handler : ::HTTP::Handler | ::HTTP::Handler::HandlerProc, @socket_buffer_size : Int32? = nil, *,
+                   @request_timeout : Time::Span? = nil, @keep_alive_timeout : Time::Span? = nil)
       super(handler)
     end
 
@@ -49,12 +58,186 @@ module Saci
           # Buffers already allocated (e.g. TLS socket after handshake).
         end
       end
-      super
+      io.sync = false if io.is_a?(IO::Buffered)
+      {% unless flag?(:without_openssl) %}
+        if io.is_a?(OpenSSL::SSL::Socket::Server)
+          begin
+            io.accept
+          rescue ex
+            Saci.logger.debug { "TLS handshake failed: #{ex.message}" }
+            return
+          end
+        end
+      {% end %}
+      timed : IO = if @request_timeout || @keep_alive_timeout
+        TimeoutIO.new(io, @request_timeout, @keep_alive_timeout)
+      else
+        io
+      end
+      @processor.process(timed)
     rescue ex : ::HTTP::Server::ClientError
       # The stdlib flushes and closes the response outside its own handler
       # rescue, so a client that hangs up at that moment ("Broken pipe")
       # escapes as an unhandled fiber exception. It is a routine disconnect.
       Saci.logger.debug { "client gone: #{ex.message}" }
+    ensure
+      begin
+        io.close
+      rescue ex : IO::Error
+      end
+    end
+  end
+
+  # Wraps an accepted connection so request reads obey the server timeouts.
+  # Reads after the first response settle into keep-alive idle mode; writes
+  # and upgraded connections are never timed.
+  class TimeoutIO < IO
+    @idle : Bool
+    @disabled : Bool
+    @deadline : Time::Instant?
+
+    def initialize(@io : IO, @request_timeout : Time::Span?, @keep_alive_timeout : Time::Span?)
+      @idle = false
+      @disabled = false
+      @deadline = deadline_after(@request_timeout)
+    end
+
+    def disable_timeouts : Nil
+      @disabled = true
+      @idle = false
+      @deadline = nil
+      set_socket_read_timeout(nil)
+    end
+
+    def read(slice : Bytes) : Int32
+      timed_read { @io.read(slice) }
+    end
+
+    def read_byte : UInt8?
+      timed_read { @io.read_byte }
+    end
+
+    def write(slice : Bytes) : Nil
+      @io.write(slice)
+    end
+
+    def write_byte(byte : UInt8) : Nil
+      @io.write_byte(byte)
+    end
+
+    def flush : Nil
+      @io.flush
+      enter_idle
+    end
+
+    def close : Nil
+      @io.close
+    end
+
+    def closed? : Bool
+      @io.closed?
+    end
+
+    def remote_address : Socket::Address?
+      io = @io
+      {% if flag?(:without_openssl) %}
+        case io
+        when TCPSocket
+          io.remote_address
+        when UNIXSocket
+          io.remote_address
+        else
+          nil
+        end
+      {% else %}
+        case io
+        when TCPSocket
+          io.remote_address
+        when UNIXSocket
+          io.remote_address
+        when OpenSSL::SSL::Socket::Server
+          io.remote_address
+        else
+          nil
+        end
+      {% end %}
+    end
+
+    def local_address : Socket::Address?
+      io = @io
+      {% if flag?(:without_openssl) %}
+        case io
+        when TCPSocket
+          io.local_address
+        when UNIXSocket
+          io.local_address
+        else
+          nil
+        end
+      {% else %}
+        case io
+        when TCPSocket
+          io.local_address
+        when UNIXSocket
+          io.local_address
+        when OpenSSL::SSL::Socket::Server
+          io.local_address
+        else
+          nil
+        end
+      {% end %}
+    end
+
+    private def timed_read(& : -> T) : T forall T
+      return yield if @disabled
+      set_socket_read_timeout(remaining_for(@deadline))
+      result = yield
+      if @idle && progressed?(result)
+        @idle = false
+        @deadline = deadline_after(@request_timeout)
+      end
+      result
+    end
+
+    private def progressed?(value : Int32) : Bool
+      value > 0
+    end
+
+    private def progressed?(value : UInt8?) : Bool
+      !value.nil?
+    end
+
+    private def remaining_for(deadline : Time::Instant?) : Time::Span?
+      return nil unless deadline
+      remaining = deadline - Time.instant
+      raise IO::TimeoutError.new("Read timed out") if remaining <= Time::Span.zero
+      remaining
+    end
+
+    private def deadline_after(span : Time::Span?) : Time::Instant?
+      span.try { |value| Time.instant + value }
+    end
+
+    private def enter_idle : Nil
+      return if @disabled
+      @idle = true
+      @deadline = deadline_after(@keep_alive_timeout)
+    end
+
+    private def set_socket_read_timeout(value : Time::Span?) : Nil
+      io = @io
+      {% if flag?(:without_openssl) %}
+        if io.is_a?(Socket)
+          io.read_timeout = value
+        end
+      {% else %}
+        case io
+        when Socket
+          io.read_timeout = value
+        when OpenSSL::SSL::Socket
+          io.read_timeout = value
+        end
+      {% end %}
     end
   end
 
@@ -70,6 +253,15 @@ module Saci
         end
       end
       super
+      if handler = context.response.upgrade_handler
+        context.response.upgrade_handler = ->(io : IO) do
+          if timed = io.as?(Saci::TimeoutIO)
+            timed.disable_timeouts
+          end
+          handler.call(io)
+          nil
+        end
+      end
     end
   end
 end

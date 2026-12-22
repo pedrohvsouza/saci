@@ -71,9 +71,11 @@ module Saci
     @max_headers_size : Int32? = nil
     @max_request_line_size : Int32? = nil
 
-    # These are deployment knobs. Crystal 1.22's `HTTP::Server` does not expose
-    # read/idle timeout setters, so Saci stores them for documentation and
-    # proxy/container configuration instead of pretending to enforce them.
+    # Enforced by `Saci::HTTPServer` for request reads: `request_timeout`
+    # bounds reading the request line, headers and body; `keep_alive_timeout`
+    # bounds an idle keep-alive connection waiting for the next request.
+    # Neither applies to response writes or upgraded connections (WebSocket).
+    # `nil` disables the timeout.
     property request_timeout : Time::Span? = nil
     property keep_alive_timeout : Time::Span? = nil
 
