@@ -391,6 +391,22 @@ Other differences you may notice:
 
 `joins` is unchanged and still uses `INNER JOIN`.
 
+## Record fixes in 0.14
+
+- `Query#count` on a `distinct` relation now uses `COUNT(DISTINCT ...)`:
+  the base primary key without `select`, or the selected columns with
+  `select`. `associated(:has_many).count` and `select(...).distinct.count`
+  now count distinct rows instead of all joined or matching rows.
+- `Saci::Record.connection = db` detects PostgreSQL/MySQL from the handle
+  instead of classifying it as SQLite, updates the primary adapter, and
+  only applies SQLite tuning to SQLite handles.
+- `has_and_belongs_to_many` `<<` on an unsaved owner raises
+  `RecordNotSaved` instead of `ArgumentError`.
+- A custom column converter registered for an ancestor type now resolves
+  subclass columns at runtime instead of raising `ArgumentError`.
+- `rename_index` inside `change` now auto-inverts on rollback (renaming
+  new back to old) instead of replaying old to new.
+
 ## Logging defaults
 
 Development query logs now print one line per statement with bind values
