@@ -3,7 +3,7 @@ require "../job"
 
 module Saci
   module Storage
-    # Persisted metadata for one uploaded file (ActiveStorage::Blob).
+    # Persisted metadata for one uploaded file.
     #
     # ```
     # class CreateActiveStorageTables < Saci::Record::Migration
@@ -38,8 +38,8 @@ module Saci
       column metadata : JSON
       column created_at : Time
 
-      # `metadata` is stored as JSON text but exposed as a parsed hash
-      # (Rails-compatible). `metadata_json` remains the raw accessor.
+      # `metadata` is stored as JSON text but exposed as a parsed hash.
+      # `metadata_json` remains the raw accessor.
       def metadata : Hash(String, JSON::Any)
         raw = @metadata
         return {} of String => JSON::Any if raw.nil? || raw.strip.empty?

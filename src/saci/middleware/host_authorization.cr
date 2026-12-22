@@ -1,6 +1,6 @@
 module Saci
   module Middleware
-    # Host allowlist (Rails `ActionDispatch::HostAuthorization`).
+    # Host allowlist.
     #
     # ```
     # Saci.configure do |config|
@@ -8,8 +8,8 @@ module Saci
     # end
     # ```
     #
-    # An empty list disables the check (the historical Saci behaviour). Entries
-    # may include a port and support `*` (any host) and `*.example.com`
+    # An empty list disables the check. Entries may include a port and
+    # support `*` (any host) and `*.example.com`
     # (subdomains). `localhost` also permits loopback IPv4/IPv6 and
     # `*.localhost`. A missing `Host` header is allowed for HTTP/1.0 clients;
     # present-but-disallowed hosts receive `403`.

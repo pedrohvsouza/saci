@@ -2,9 +2,8 @@ require "./blob"
 
 module Saci
   module Storage
-    # Join row between an application record and a `Blob`
-    # (ActiveStorage::Attachment). The polymorphic pair
-    # `record_type` / `record_id` plus `name` is unique by convention.
+    # Join row between an application record and a `Blob`. The polymorphic
+    # pair `record_type` / `record_id` plus `name` is unique by convention.
     #
     # ```
     # create_table :active_storage_attachments do |t|

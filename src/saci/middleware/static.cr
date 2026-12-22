@@ -5,7 +5,7 @@ require "./compression"
 
 module Saci
   module Middleware
-    # Serves files from a public root (Rails `ActionDispatch::Static`).
+    # Serves files from a public root.
     #
     # ```
     # Saci.configure do |config|

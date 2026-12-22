@@ -1,7 +1,7 @@
 module Saci
   module Middleware
     # Answers `HEAD` with the headers the matching `GET` would send and no
-    # body (Rack::Head). The router dispatches a `HEAD` without a route of
+    # body. The router dispatches a `HEAD` without a route of
     # its own to the `GET` route; this handler, first in the stack, swaps the
     # response output for one that discards what the action writes and keeps
     # count, so `Content-Length` still matches the `GET` (compressed size

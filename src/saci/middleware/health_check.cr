@@ -1,8 +1,8 @@
 module Saci
   module Middleware
-    # Built-in liveness endpoint (`GET /up` by default, Rails 8's generated
-    # route). It answers before the router when the router has no route for
-    # the path; an app route for the same path wins.
+    # Built-in liveness endpoint (`GET /up` by default). It answers before
+    # the router when the router has no route for the path; an app route for
+    # the same path wins.
     #
     # ```
     # Saci.configure do |config|

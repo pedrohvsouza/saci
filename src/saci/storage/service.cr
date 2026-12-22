@@ -34,8 +34,7 @@ module Saci
       end
     end
 
-    # Common interface for every storage backend (ActiveStorage::Service
-    # equivalent).
+    # Common interface for every storage backend.
     #
     # Implementations are registered by name:
     #

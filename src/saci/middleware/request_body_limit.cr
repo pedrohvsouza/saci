@@ -2,7 +2,7 @@ module Saci
   module Middleware
     # Rejects request bodies larger than `config.max_request_body` with `413`.
     #
-    # Crystal's `HTTP::Server` does not expose Rack's body-size or per-request
+    # Crystal's `HTTP::Server` does not expose body-size or per-request
     # timeout settings. Saci therefore enforces the limit in front of the
     # router: a `Content-Length` over the limit is rejected immediately, and
     # bounded fixed-length bodies are left untouched. A body without a

@@ -5,7 +5,7 @@ module Saci
   module Storage
     # Proxies returned by `has_one_attached` / `has_many_attached`.
     # They are lightweight views over `Attachment` rows, created on every
-    # call (like Rails' attached proxies).
+    # call.
     module Attached
       abstract class Base
         getter record : Saci::Record::Base
@@ -409,7 +409,7 @@ module Saci
         value
       end
 
-      # Rails-compatible convenience readers.
+      # Convenience readers.
       def {{name.id}}_attachment : Saci::Storage::Attachment?
         {{name.id}}.attachment
       end
