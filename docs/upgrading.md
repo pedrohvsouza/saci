@@ -229,19 +229,19 @@ used by weak ETags.
 Before (0.13):
 
 ```crystal
-stale?(etag: @post, strong: true) # ETag: "<16 hex chars>"
+stale?(@post, strong: true) # ETag: "<16 hex chars>"
 Saci.etag_digest(fragment)        # FNV-1a, used for weak and strong tags
 ```
 
 After (0.14):
 
 ```crystal
-stale?(etag: @post, strong: true) # ETag: "<64 hex chars>" (SHA-256)
+stale?(@post, strong: true) # ETag: "<64 hex chars>" (SHA-256)
 Saci.strong_etag_digest(fragment) # SHA-256 hex (new helper)
 Saci.etag_digest(fragment)        # weak ETag digest: still FNV-1a
 Saci.etag_digest(fragment, strong: true) # same as strong_etag_digest
 
-stale?(etag: @post)               # weak ETag: unchanged (W/"<16 hex chars>")
+stale?(@post)                     # weak ETag: unchanged (W/"<16 hex chars>")
 ```
 
 Clients holding a strong validator from 0.13 will revalidate once (304
