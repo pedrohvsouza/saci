@@ -347,8 +347,9 @@ describe "Saci::Record query/bulk extras" do
       preloaded = QxItem.preload(:qx_group).where(sku: "a").to_a
       preloaded.first.qx_group.not_nil!.label.should eq("g2")
       eager = QxItem.eager_load(:qx_group).to_a
-      eager.size.should eq(1)
-      eager.first.qx_group.not_nil!.label.should eq("g2")
+      eager.size.should eq(3)
+      eager.find { |i| i.sku == "a" }.not_nil!.qx_group.not_nil!.label.should eq("g2")
+      eager.find { |i| i.sku != "a" }.not_nil!.qx_group.should be_nil
       QxItem.includes(:qx_group).without(:qx_group).to_a.size.should eq(3)
     end
 

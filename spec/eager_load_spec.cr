@@ -94,9 +94,9 @@ describe "eager_load" do
   it "loads a has_many in the same query and merges repeated rows" do
     authors = [] of ElAuthor
     el_selects { authors = ElAuthor.eager_load(:el_posts).order(:id).to_a }.should eq(1)
-    authors.map(&.name).should eq(["ann", "bob"])
+    authors.map(&.name).should eq(["ann", "bob", "cy"])
     el_selects do
-      authors.map { |a| a.el_posts.to_a.map(&.title.to_s).sort }.should eq([["p1", "p2"], ["p3"]])
+      authors.map { |a| a.el_posts.to_a.map(&.title.to_s).sort }.should eq([["p1", "p2"], ["p3"], [] of String])
       authors[0].el_posts.to_a.first.el_author.should be(authors[0])
     end.should eq(0)
   end
@@ -104,10 +104,12 @@ describe "eager_load" do
   it "loads a has_one and several associations at once" do
     authors = [] of ElAuthor
     el_selects { authors = ElAuthor.eager_load(:el_posts, :el_profile).to_a }.should eq(1)
-    authors.size.should eq(1)
+    authors.size.should eq(3)
     el_selects do
       authors[0].el_profile.not_nil!.bio.should eq("a")
       authors[0].el_posts.size.should eq(2)
+      authors[1].el_profile.should be_nil
+      authors[2].el_posts.to_a.should be_empty
     end.should eq(0)
   end
 
@@ -134,8 +136,8 @@ describe "eager_load" do
 
   it "falls back to a preload query for targets with a default scope" do
     posts = ElPost.eager_load(:el_visible_comments).order(:id).to_a
-    posts.map(&.title).should eq(["p1", "p2"])
-    el_selects { posts.map(&.el_visible_comments.to_a.map(&.body)).should eq([["c1"], ["c3"]]) }.should eq(0)
+    posts.map(&.title).should eq(["p1", "p2", "p3"])
+    el_selects { posts.map(&.el_visible_comments.to_a.map(&.body)).should eq([["c1"], ["c3"], [] of String]) }.should eq(0)
   end
 
   it "falls back for a has_many with a limit" do
