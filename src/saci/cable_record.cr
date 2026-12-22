@@ -4,14 +4,14 @@ module Saci
   module Cable
     DEFAULT_BROADCAST_NAMESPACE = "saci"
 
-    # Derives the pub/sub stream name for a record (G94).
+    # Derives the pub/sub stream name for a record.
     #
     # * plain records: `saci:<Model>:<id>` (e.g. `saci:Post:1`); an unsaved
     #   record uses `new` as its key;
     # * a model declaring `broadcasts_for :posts` (or an explicit
-    #   `prefix:` argument) gets Rails-like `posts:<id>`;
+    #   `prefix:` argument) gets `posts:<id>`;
     # * collections of records are mapped individually, sorted, and joined
-    #   with `:` (Rails' `broadcasting_for([a, b])` behavior);
+    #   with `:`;
     # * strings pass through unchanged (optionally prefixed), so
     #   `stream_for "room:1"` keeps working.
     def self.broadcasting_for(stream : String, prefix : String? = nil) : String
@@ -62,7 +62,7 @@ end
 module Saci
   module Record
     class Base
-      # Declares the stream prefix for this model (G94):
+      # Declares the stream prefix for this model:
       #
       # ```
       # class Post < ApplicationRecord
@@ -73,8 +73,8 @@ module Saci
       # ```
       #
       # Without the declaration the default `saci:Model:id` naming is used;
-      # a bare `broadcasts_for` uses the model's table name (Rails-like
-      # `posts:1`), and an argument sets a custom prefix.
+      # a bare `broadcasts_for` uses the model's table name (`posts:1`), and
+      # an argument sets a custom prefix.
       macro broadcasts_for(prefix = nil)
         def __saci_cable_broadcast_prefix : String?
           {% if prefix %}
@@ -85,7 +85,6 @@ module Saci
         end
       end
 
-      # Default (no `broadcasts_for` declaration).
       def __saci_cable_broadcast_prefix : String?
         nil
       end
