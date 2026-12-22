@@ -17,6 +17,7 @@ require "./cli/db_task_command"
 require "./cli/info_command"
 require "./cli/ci_command"
 require "./cli/app_update_command"
+require "./cli/upgrade_command"
 require "./cli/watch"
 require "./cli/frontend"
 
@@ -129,6 +130,8 @@ module Saci
         CICommand.run(args)
       when "app:update"
         AppUpdate.run(args)
+      when "upgrade"
+        Upgrade.run(args)
       when "about"
         Info.about(args)
       when "stats"
@@ -278,6 +281,8 @@ module Saci
         CICommand.help
       when "app:update"
         AppUpdate.help
+      when "upgrade"
+        Upgrade.help
       when "db", "db:prepare", "db:setup", "db:reset", "db:version", "db:migrate:status",
            "db:fixtures:load", "db:seed:replant", "db:schema:cache:dump",
            "db:test:prepare", "db:create", "db:drop"
@@ -350,6 +355,7 @@ module Saci
           importmap:install|json    write/inspect the import map (pin, pin_all_from)
           assets:precompile|clobber fingerprint src/assets into public/assets (production)
           app:update                copy missing scaffold files (--force to overwrite)
+          upgrade [--dry-run]       add 0.14 feature requires and report manual 0.14 changes
           routes [--boot] [--expanded] [--grep PATTERN]
           views:check [PATH]         lint ECR templates (block helpers, nested tags, partials, layouts)
           about|stats|notes|middleware|initializers|dbconsole
