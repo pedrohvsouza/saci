@@ -2141,20 +2141,49 @@ module Saci
         end
       end
 
+      # Bare query when no default_scope or STI filter needs to be applied,
+      # so class-level chain entry points avoid allocating an intermediate
+      # base relation before their first clause.
+      private def self.__saci_bare_query : Query(self)?
+        return nil if __saci_has_default_scope? || __saci_sti_child?
+        Query(self).new(self)
+      end
+
       def self.where(**conds : Object) : Query(self)
-        all.where(**conds)
+        if q = __saci_bare_query
+          q.__saci_init_where(conds)
+        else
+          all.where(**conds)
+        end
       end
 
       def self.where(sql : String, *args : Object) : Query(self)
-        all.where(sql, *args)
+        if q = __saci_bare_query
+          q.__saci_init_where_sql(sql, *args)
+        else
+          all.where(sql, *args)
+        end
       end
 
       def self.where(sql : String) : Query(self)
-        all.where(sql)
+        if q = __saci_bare_query
+          q.__saci_init_where_sql(sql)
+        else
+          all.where(sql)
+        end
       end
 
       def self.where(sql : String, args : Array(Value)) : Query(self)
-        all.where(sql, args)
+        if q = __saci_bare_query
+          q.__saci_init_where_sql(sql, args)
+        else
+          all.where(sql, args)
+        end
+      end
+
+      # :nodoc:
+      def self.__saci_where_sql_owned(sql : String, args : Array(Value)) : Query(self)
+        all.__saci_init_where_sql_owned(sql, args)
       end
 
       def self.order(field : Symbol | String, dir : Symbol = :asc) : Query(self)
@@ -2189,10 +2218,78 @@ module Saci
         where(sql, *args).exists?
       end
 
+      private def self.__saci_fast_lookup? : Bool
+        !__saci_has_default_scope? && !__saci_sti? && __saci_tenant_column.nil?
+      end
+
+      # Direct single-row lookup by one equality column: reuses cached SQL
+      # (keyed by adapter + column) and decodes one row without allocating a
+      # Query relation or result array. Only called when no default scope,
+      # STI or tenant filter applies.
+      private def self.__saci_find_by_column(column : String, db_value : Value) : self?
+        conn = connection
+        ad = Record.adapter_of(conn)
+        cache = __saci_sql_cache
+        cache_enabled = Saci::Record.sql_cache_enabled
+        key = SqlCache::ShapeKey.new('f', Record.adapter_cache_code(ad), 0_u8, nil, nil, nil,
+          QueryExtras::EMPTY_STRINGS, QueryExtras::EMPTY_STRINGS, QueryExtras::EMPTY_STRINGS,
+          QueryExtras::EMPTY_STRINGS, QueryExtras::EMPTY_STRINGS, QueryExtras::EMPTY_STRINGS,
+          nil, nil, nil, nil, nil, column)
+        if cache_enabled
+          if cached = cache.fetch_shape(key)
+            sql = cached
+          else
+            built = Query(self).new(self).__saci_where_eq(column, db_value)
+            sql = built.__saci_find_sql(ad)
+            cache.store_shape(key, sql)
+          end
+        else
+          built = Query(self).new(self).__saci_where_eq(column, db_value)
+          sql = built.__saci_find_sql(ad)
+        end
+        columns = __saci_column_names
+        record = nil
+        args = Fiber.current.__saci_record_lookup_args
+        if args.nil?
+          args = Array(Value).new(1)
+          Fiber.current.__saci_record_lookup_args = args
+        end
+        if args.empty?
+          args << db_value
+        else
+          args[0] = db_value
+        end
+        Record.query_compat(conn, sql, args) do |rs|
+          if rs.move_next
+            obj = new
+            obj.__saci_begin_load!
+            columns.each do |(name, t)|
+              obj.__saci_set_attr(name, Record.read_typed(rs, t, ad))
+            end
+            obj.__saci_decrypt_loaded!
+            obj.__saci_mark_persisted!
+            record = obj
+          end
+        end
+        if Record.load_events?
+          loaded = [] of Saci::Record::Base
+          if r = record
+            loaded << r
+          end
+          Record.notify_records_loaded(self, loaded)
+        end
+        record
+      end
+
       def self.find(id : Value) : self
         pk = __saci_primary_key
         ad = Record.adapter_of(connection)
-        all.__saci_where_eq(pk, Record.to_db(__saci_coerce_column(pk, id, adapter: ad), ad)).first ||
+        db_value = Record.to_db(__saci_coerce_column(pk, id, adapter: ad), ad)
+        if __saci_fast_lookup?
+          return __saci_find_by_column(pk, db_value) ||
+            raise RecordNotFound.new("Couldn't find #{self.name} with '#{pk}'=#{id}")
+        end
+        all.__saci_where_eq(pk, db_value).first ||
           raise RecordNotFound.new("Couldn't find #{self.name} with '#{pk}'=#{id}")
       end
 
@@ -2200,14 +2297,39 @@ module Saci
       def self.find?(id : Value) : self?
         pk = __saci_primary_key
         ad = Record.adapter_of(connection)
-        all.__saci_where_eq(pk, Record.to_db(__saci_coerce_column(pk, id, adapter: ad), ad)).first
+        db_value = Record.to_db(__saci_coerce_column(pk, id, adapter: ad), ad)
+        if __saci_fast_lookup?
+          return __saci_find_by_column(pk, db_value)
+        end
+        all.__saci_where_eq(pk, db_value).first
       end
 
       def self.find_by(**conds : Object) : self?
+        if __saci_fast_lookup? && conds.size == 1
+          conds.each do |key, value|
+            name = key.to_s
+            unless value.nil? || value.is_a?(Array) || value.is_a?(Range) || __saci_blind_index_column(name)
+              ad = Record.adapter_of(connection)
+              db_value = Record.to_db(__saci_query_value(name, value, adapter: ad), ad)
+              return __saci_find_by_column(name, db_value)
+            end
+          end
+        end
         where(**conds).first
       end
 
       def self.find_by!(**conds : Object) : self
+        if __saci_fast_lookup? && conds.size == 1
+          conds.each do |key, value|
+            name = key.to_s
+            unless value.nil? || value.is_a?(Array) || value.is_a?(Range) || __saci_blind_index_column(name)
+              ad = Record.adapter_of(connection)
+              db_value = Record.to_db(__saci_query_value(name, value, adapter: ad), ad)
+              return __saci_find_by_column(name, db_value) ||
+                raise RecordNotFound.new("Couldn't find #{self.name}")
+            end
+          end
+        end
         where(**conds).first! rescue raise RecordNotFound.new("Couldn't find #{self.name}")
       end
 

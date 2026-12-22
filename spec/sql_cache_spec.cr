@@ -586,6 +586,31 @@ describe "SQL text cache" do
     end
   end
 
+  it "keys structural query and write shapes with shared caps" do
+    cache = Saci::Record::SqlCache.new
+    empty = [] of String
+    key1 = Saci::Record::SqlCache::ShapeKey.new('s', 's', 0_u8, nil, nil, nil,
+      ["\"id\" = ?"], empty, empty, empty, empty, empty, nil, nil, nil, nil, nil)
+    key2 = Saci::Record::SqlCache::ShapeKey.new('s', 's', 0_u8, nil, nil, nil,
+      ["\"id\" = ?"], empty, empty, empty, empty, empty, nil, nil, nil, nil, nil)
+    key3 = Saci::Record::SqlCache::ShapeKey.new('s', 's', 0_u8, nil, nil, nil,
+      ["\"email\" = ?"], empty, empty, empty, empty, empty, nil, nil, nil, nil, nil)
+    cache.store_shape(key1, "SELECT 1")
+    cache.fetch_shape(key2).should eq("SELECT 1")
+    cache.store_shape(key3, "SELECT 2")
+    write1 = Saci::Record::SqlCache::WriteKey.new('U', 's', 0b10_u64, 0_u64)
+    write2 = Saci::Record::SqlCache::WriteKey.new('U', 's', 0b10_u64, 0_u64)
+    write3 = Saci::Record::SqlCache::WriteKey.new('U', 's', 0b100_u64, 0_u64)
+    cache.store_write(write1, "UPDATE 1")
+    cache.fetch_write(write2).should eq("UPDATE 1")
+    cache.store_write(write3, "UPDATE 2")
+    cache.size.should eq(4)
+    cache.clear
+    cache.size.should eq(0)
+    cache.fetch_shape(key1).should be_nil
+    cache.fetch_write(write1).should be_nil
+  end
+
   it "caps the number of cached shapes per model" do
     path = SQLC_SQLITE_PATH
     File.delete(path) if File.exists?(path)
