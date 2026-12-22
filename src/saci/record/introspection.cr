@@ -2,22 +2,17 @@ module Saci
   module Record
     # Read-only database introspection used by migrations and the schema
     # tooling. All statements go through `Record.query_compat`, so
-    # placeholders adapt per adapter and `sqlite3`/`pg`/`mysql` drivers are
-    # never required by this file itself.
+    # placeholders adapt per adapter and drivers are never required here.
     #
     # Adapter backing:
     # * SQLite — `sqlite_master` + `PRAGMA table_xinfo/index_list/
-    #   index_info/foreign_key_list`; CHECK constraints are parsed from
-    #   the stored CREATE TABLE SQL (SQLite has no pragma for them).
-    # * PostgreSQL — `pg_catalog` (`pg_attribute`, `pg_index`, `pg_am`,
-    #   `pg_opclass`) plus `information_schema` for constraints. Names
-    #   resolve through `to_regclass`, so `"staging.sectors"` and
+    #   index_info/foreign_key_list`; CHECK constraints are parsed from the
+    #   stored CREATE TABLE SQL (SQLite has no pragma for them).
+    # * PostgreSQL — `pg_catalog` plus `information_schema` for constraints.
+    #   Names resolve through `to_regclass`, so `"staging.sectors"` and
     #   `search_path` lookups both work; tables outside the default schema
     #   are reported as `"schema.table"`.
     # * MySQL — `information_schema`.
-    #
-    # The migration DSL exposes shortcuts with the same names and an
-    # optional database argument (`Saci::Record.table_exists?(:users)`).
     module Introspection
       # One column. `type` is the logical migration type (same vocabulary
       # as `ColumnDef#logical_type`); `generated_as` is set when the
@@ -60,12 +55,9 @@ module Saci
         end
       end
 
-      # One index. `columns` holds column names and expressions (an entry
-      # that is not a plain identifier, see `Migration.index_expression?`).
-      # `using` is the access method when it is not the default btree;
-      # `opclass` maps entries to non-default operator classes; `include`
-      # lists covering columns; `where` is the partial-index predicate;
-      # `with` the storage parameters (`"lists=100"`).
+      # One index. `columns` holds column names and expressions; `using`,
+      # `opclass`, `include`, `where` and `with` mirror the PostgreSQL
+      # options in `Migration.create_index_sql`.
       struct IndexInfo
         getter name : String
         getter columns : Array(String)
@@ -211,9 +203,7 @@ module Saci
       end
 
       # Names of the SQLite virtual tables plus their shadow tables (empty
-      # on other adapters): internal to the module that owns them, so no
-      # model maps them and `clean_database!` never deletes from them
-      # directly.
+      # on other adapters). Kept out of model mapping and `clean_database!`.
       def self.virtual_and_shadow_tables(db : DB::Database | DB::Connection) : Array(String)
         return [] of String unless Record.adapter_of(db) == :sqlite
         sqlite_virtual_tables(db).flat_map { |v| [v.name] + v.shadow_tables }
@@ -238,7 +228,7 @@ module Saci
       end
 
       # Matches by explicit `name:` and/or column list. A single column
-      # token also matches an index *name* (Rails-style convenience).
+      # token also matches an index name.
       def self.index_exists?(db : DB::Database | DB::Connection, table : String | Symbol, columns : String | Symbol | Array(String | Symbol) | Nil = nil, name : String? = nil) : Bool
         list = case columns
                when Nil   then nil
@@ -602,8 +592,6 @@ module Saci
         sql.try { |s| parse_check_constraints(s) } || [] of CheckConstraintInfo
       end
 
-      # Extracts `[CONSTRAINT name] CHECK (expr)` clauses from CREATE TABLE
-      # SQL, honouring nested parentheses and quoted identifiers.
       private def self.parse_check_constraints(sql : String) : Array(CheckConstraintInfo)
         out = [] of CheckConstraintInfo
         offset = 0
@@ -628,7 +616,7 @@ module Saci
       end
 
       # Index of the `)` matching the `(` at `open`, skipping quoted
-      # strings/identifiers. Returns nil when unbalanced.
+      # strings/identifiers (nil when unbalanced).
       private def self.matching_paren(sql : String, open : Int32) : Int32?
         depth = 0
         quote = nil
@@ -934,8 +922,6 @@ module Saci
         out
       end
 
-      # Views of every non-system schema (extension-owned views such as
-      # PostGIS `geometry_columns` excluded), named like tables.
       private def self.pg_views(db : DB::Database | DB::Connection) : Array(ViewInfo)
         default_schema = pg_default_schema(db)
         out = [] of ViewInfo
@@ -1104,9 +1090,7 @@ module Saci
       end
     end
 
-    # The database argument is optional and defaults to the primary
-    # connection, so migrations and console sessions can ask
-    # `Saci::Record.table_exists?(:users)`.
+    # The database argument defaults to the primary connection.
 
     def self.table_exists?(table : String | Symbol, db : DB::Database | DB::Connection = connection) : Bool
       Introspection.table_exists?(db, table)
@@ -1152,8 +1136,7 @@ module Saci
       Introspection.views(db)
     end
 
-    # -- db-first overloads (same shape as `Schema.introspect(db)` and
-    # `Introspection.*`) so callers can use either argument order.
+    # db-first overloads so callers can use either argument order.
     def self.table_exists?(db : DB::Database | DB::Connection, table : String | Symbol) : Bool
       Introspection.table_exists?(db, table)
     end

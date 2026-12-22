@@ -1,11 +1,9 @@
 module Saci
   module Record
-    # Extended migration DSL (G35/G36/G37/G38/G32 + UUID/native types).
-    #
-    # Kept in a separate file so `migration.cr` stays focused on the core
-    # table/index/FK helpers. `migration.cr` requires this file at the
-    # bottom, so `require "saci"` (or `require "saci/record"`) exposes
-    # everything without an extra integration line.
+    # Extended migration DSL (UUID/native types, reversible blocks,
+    # schema helpers). Kept in a separate file so `migration.cr` stays
+    # focused on the core table/index/FK helpers; `migration.cr` requires
+    # this file at the bottom so `require "saci"` exposes it.
     class Migration
       # `disable_ddl_transaction!` opts a migration out of the SQLite
       # migrator's per-migration transaction. PostgreSQL and MySQL
@@ -22,7 +20,6 @@ module Saci
         false
       end
 
-      # Instance convenience (e.g. a runner holding a `Migration` object).
       def ddl_transaction_disabled? : Bool
         self.class.ddl_transaction_disabled?
       end
@@ -37,8 +34,7 @@ module Saci
         end
       end
 
-      # Pure SQL builders for the helpers that mix introspection with DDL
-      # (used by the instance methods below and by SQL-generation specs).
+      # Pure SQL builders for helpers that mix introspection with DDL.
       def self.add_column_sql(adapter : Adapter, table : String | Symbol, column : ColumnDef, if_not_exists : Bool = false) : String
         exists_sql = (if_not_exists && adapter == :postgres) ? " IF NOT EXISTS" : ""
         "ALTER TABLE #{Record.quote(table, adapter)} ADD COLUMN#{exists_sql} #{column.to_sql(adapter, table.to_s)}"
@@ -49,7 +45,6 @@ module Saci
         "ALTER TABLE #{Record.quote(table, adapter)} DROP COLUMN #{exists_sql}#{Record.quote(column, adapter)}"
       end
 
-      # Alias kept for symmetry with the Rails helper name.
       def self.remove_index_sql(adapter : Adapter, table : String | Symbol, name : String | Symbol, if_exists : Bool = false, algorithm : Symbol? = nil) : String
         drop_index_sql(adapter, table, name, if_exists, algorithm)
       end
@@ -79,9 +74,9 @@ module Saci
 
       @suppress_messages : Bool = false
 
-      # Rails `reversible` director. The migration is replayed during
-      # `down`, so the `down` block is queued as an inverse operation
-      # instead of running immediately.
+      # Director for `reversible`. The migration is replayed during `down`,
+      # so the `down` block is queued as an inverse operation instead of
+      # running immediately.
       class Reversible
         getter up_block : Proc(Nil)?
         getter down_block : Proc(Nil)?
@@ -166,8 +161,8 @@ module Saci
           @migration.remove_index(@table, column: column, name: name)
         end
 
-        # Convenience typed helpers (Rails' `change_table` block reads
-        # `t.string :x`, not only `t.column :x, :string`).
+        # Typed convenience helpers (`t.string :x` instead of
+        # `t.column :x, :string`).
         {% for type in [:string, :text, :integer, :bigint, :float, :decimal, :date, :json, :boolean, :uuid, :binary] %}
           def {{type.id}}(name : String | Symbol, null : Bool = true, default : Value = nil) : Nil
             column(name, {{type}}, null, default)
@@ -198,9 +193,9 @@ module Saci
       end
 
       # Runs raw SQL (one or more statements). Irreversible inside `change`
-      # (Rails behavior) — use `reversible` or `up`/`down`. On PostgreSQL
-      # the script runs through the simple query protocol, so multiple
-      # statements, `DO` blocks and function bodies need no splitting.
+      # — use `reversible` or `up`/`down`. On PostgreSQL the script runs
+      # through the simple query protocol, so multiple statements, `DO`
+      # blocks and function bodies need no splitting.
       def execute(sql : String) : Nil
         if @inverting
           raise IrreversibleMigration.new("Cannot auto-invert execute(#{sql.inspect}); wrap it in reversible or define up/down.")
@@ -249,7 +244,7 @@ module Saci
         puts(subitem ? "   -> #{message}" : "==  #{message}")
       end
 
-      # Silences `say` inside the block (mirrors Rails).
+      # Silences `say` inside the block.
       def suppress_messages(& : ->) : Nil
         previous = @suppress_messages
         @suppress_messages = true
@@ -310,7 +305,7 @@ module Saci
         apply_change_column_default(Record.adapter_of(@db), table.to_s, column.to_s, target)
       end
 
-      # Rails 7 keyword form: `change_column_default :t, :c, from: "a", to: "b"`.
+      # Keyword form: `change_column_default :t, :c, from: "a", to: "b"`.
       def change_column_default(table : String | Symbol, column : String | Symbol, *, from : Value, to : Value) : Nil
         change_column_default(table, column, to, from)
       end
@@ -333,7 +328,7 @@ module Saci
         remove_column(table, :updated_at, if_exists: true)
       end
 
-      # Rails-style `add_reference` on an existing table.
+      # `add_reference` on an existing table.
       #
       # `polymorphic: true` adds `<ref>_type` + `<ref>_id` and indexes
       # both. `foreign_key:` is explicit opt-in (see `t.references`);
@@ -412,7 +407,7 @@ module Saci
         drop_table(table_name || tables.join("_"), if_exists: if_exists)
       end
 
-      # Column name Rails uses on join tables: singularized `<table>_id`.
+      # Join-table column name: singularized `<table>_id`.
       def self.join_column_name(table : String | Symbol) : String
         fk_default_column(table)
       end
@@ -650,11 +645,10 @@ module Saci
         )
       end
 
-      # Rebuilds a SQLite table in place (create new + copy + drop +
-      # rename + recreate indexes). This is the only way to change a
-      # column's nullability/default on SQLite. Data is preserved; the
-      # original CREATE TABLE is not, so generated columns and expression
-      # indexes are refused rather than silently losing their definition.
+      # Rebuilds a SQLite table in place (create new + copy + drop + rename +
+      # recreate indexes), the only way to change a column's nullability or
+      # default there. Generated columns and expression indexes are refused
+      # because the rebuild cannot reproduce them faithfully.
       private def sqlite_rebuild_table(table : String, & : Array(Introspection::ColumnInfo) -> Array(Introspection::ColumnInfo)) : Nil
         ad = :sqlite
         original = Introspection.columns(@db, table)
