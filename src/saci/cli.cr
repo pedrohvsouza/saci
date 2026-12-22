@@ -40,6 +40,7 @@ require "./cli/importmap_command"
 require "./cli/assets_command"
 require "./cli/views_check_command"
 require "./cli/watch"
+require "./cli/dev_commands"
 
 module Saci
   # :nodoc:
@@ -332,8 +333,8 @@ module Saci
           serve (s)                 run the app (see `saci help serve`)
           test (t)                  run the spec suite (see `saci help test`)
           task:list / task NAME     list/run lib/tasks/**/*.cr user tasks
-          runner -e CODE|FILE       run code/file in app context (no boot)
-          console [-e CODE]         minimal console (per-line compile; `exit` quits)
+          runner [-e CODE|-] [--env=ENV] run code/stdin/file in app context (no boot)
+          console [--env=ENV]       interactive console (`:help`, `exit` quits)
           db:migrate|rollback       run/roll back migrations (--all for every DB)
           db:prepare|setup|reset    create/migrate/seed/reset databases
           db:version|migrate:status migration bookkeeping
