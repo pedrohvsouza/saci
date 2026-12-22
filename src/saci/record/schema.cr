@@ -767,7 +767,8 @@ module Saci
       end
 
       private def self.keep_table?(name : String) : Bool
-        !SKIP_TABLES.includes?(name) && !name.starts_with?("sqlite_")
+        _, base = Record.split_qualified(name)
+        !SKIP_TABLES.includes?(base) && !base.starts_with?("sqlite_")
       end
 
       # `t.timestamps` detection: created_at + updated_at, both NOT NULL

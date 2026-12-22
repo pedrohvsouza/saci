@@ -63,6 +63,36 @@ class SchemaCheckRole < SchemaCheckPlatformRecord
   column id : Int64, primary: true
 end
 
+class SchemaCheckCuratedTag < Saci::Record::Base
+  table "curated.tags"
+
+  column id : Int64, primary: true
+  column label : String
+end
+
+class SchemaCheckCuratedSchool < Saci::Record::Base
+  table "curated.schools"
+
+  column id : Int64, primary: true
+  column name : String
+  has_and_belongs_to_many :curated_tags, class_name: SchemaCheckCuratedTag,
+    foreign_key: "school_id", association_foreign_key: "tag_id"
+end
+
+class SchemaCheckCuratedSchoolView < Saci::Record::Base
+  table "curated.school_totals"
+
+  column id : Int64, primary: true
+  column name : String
+end
+
+class SchemaCheckCuratedSchoolMatview < Saci::Record::Base
+  table "curated.school_mv"
+
+  column id : Int64, primary: true
+  column name : String
+end
+
 SC_WIDGET_TABLE = "CREATE TABLE \"sc_widgets\" (\"id\" INTEGER PRIMARY KEY AUTOINCREMENT, \"name\" VARCHAR(255), \"created_at\" TEXT NOT NULL, \"updated_at\" TEXT NOT NULL)"
 SC_GADGET_TABLE = "CREATE TABLE \"sc_gadgets\" (\"id\" INTEGER PRIMARY KEY AUTOINCREMENT, \"code\" VARCHAR(255))"
 
@@ -271,6 +301,100 @@ describe "Saci::Record.check_schema!" do
       ensure
         Saci::Record.exec_compat(db, "DROP SCHEMA IF EXISTS sc_raw CASCADE") rescue nil
         Saci::Record.remove_connection("sc_ignore_pg")
+      end
+    end
+
+    it "checks schema-qualified models, views, HABTM join tables and custom schemas" do
+      db = Saci::Record.establish_connection("sc_curated_pg", ENV["PG_URL"])
+      begin
+        Saci::Record.exec_compat(db, "DROP SCHEMA IF EXISTS curated CASCADE") rescue nil
+        Saci::Record.exec_compat(db, "DROP SCHEMA IF EXISTS raw CASCADE") rescue nil
+        Saci::Record.exec_compat(db, "CREATE SCHEMA curated")
+        Saci::Record.exec_compat(db, "CREATE SCHEMA raw")
+        Saci::Record.exec_compat(db, "CREATE TABLE curated.schools (id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL)")
+        Saci::Record.exec_compat(db, "CREATE TABLE curated.tags (id BIGSERIAL PRIMARY KEY, label TEXT NOT NULL)")
+        Saci::Record.exec_compat(db, "CREATE TABLE curated.schools_tags (school_id BIGINT, tag_id BIGINT)")
+        Saci::Record.exec_compat(db, "CREATE VIEW curated.school_totals AS SELECT id, name FROM curated.schools")
+        Saci::Record.exec_compat(db, "CREATE MATERIALIZED VIEW curated.school_mv AS SELECT id, name FROM curated.schools WITH DATA")
+        Saci::Record.exec_compat(db, "CREATE TABLE curated.extra (id BIGSERIAL PRIMARY KEY)")
+        Saci::Record.exec_compat(db, "CREATE TABLE curated.saci_audit (id BIGSERIAL PRIMARY KEY)")
+        Saci::Record.exec_compat(db, "CREATE TABLE curated.schema_migrations (name TEXT PRIMARY KEY)")
+        Saci::Record.exec_compat(db, "CREATE TABLE raw.imports (id BIGSERIAL PRIMARY KEY)")
+        Saci::Record.exec_compat(db, "CREATE TABLE raw.orphans (id BIGSERIAL PRIMARY KEY)")
+
+        Saci::Record.habtm_join_table("curated.schools", "curated.tags").should eq("curated.schools_tags")
+        Saci::Record.habtm_join_table("curated.tags", "curated.schools").should eq("curated.schools_tags")
+        Saci::Record.habtm_join_table("sc_posts", "sc_tags").should eq("sc_posts_sc_tags")
+        Saci::Record.habtm_join_table("curated.courses", "topics").should eq("curated.courses_topics")
+        Saci::Record.habtm_join_table("public.courses", "curated.topics").should eq("curated.courses_topics")
+
+        names = Saci::Record::Schema.introspect(db).map(&.name)
+        names.should contain("curated.schools")
+        names.should contain("curated.schools_tags")
+        names.should contain("raw.imports")
+        names.should_not contain("curated.schema_migrations")
+        names.none? { |n| n == "schema_migrations" || n.ends_with?(".schema_migrations") }.should be_true
+
+        curated_models = [
+          SchemaCheckCuratedSchool,
+          SchemaCheckCuratedTag,
+          SchemaCheckCuratedSchoolView,
+          SchemaCheckCuratedSchoolMatview,
+        ] of Saci::Record::Base.class
+        Saci::Record.habtm_join_tables(curated_models, db).should eq(["curated.schools_tags"])
+        Saci::Record.habtm_join_tables([SchemaCheckCuratedSchool] of Saci::Record::Base.class, db).should eq(["curated.schools_tags"])
+
+        warnings = Saci::Record.check_schema!(db, curated_models, "primary", ignore: ["raw"])
+        warnings.any? { |w| w.includes?("curated.schools_tags") }.should be_false
+        warnings.any? { |w| w.includes?("SchemaCheckCurated") }.should be_false
+        warnings.any? { |w| w.includes?("curated.saci_audit") }.should be_false
+        warnings.any? { |w| w.includes?("curated.extra") }.should be_true
+
+        filtered = Saci::Record.check_schema!(db, curated_models, "primary", ignore: ["raw", "curated.extra"])
+        filtered.any? { |w| w.includes?("curated.") || w.includes?("SchemaCheckCurated") }.should be_false
+        wildcard = Saci::Record.check_schema!(db, curated_models, "primary", ignore: ["raw.*", "curated.extra"])
+        wildcard.any? { |w| w.includes?("curated.") || w.includes?("raw.") || w.includes?("SchemaCheckCurated") }.should be_false
+        table_ignored = Saci::Record.check_schema!(db, curated_models, "primary", ignore: ["raw.imports", "raw.orphans", "curated.extra", "saci_audit"])
+        table_ignored.any? { |w| w.includes?("curated.extra") || w.includes?("raw.") }.should be_false
+        Saci::Record.schema_check_ignored?("curated.schools", ["curated"]).should be_true
+        Saci::Record.schema_check_ignored?("curated.schools", ["curated.*"]).should be_true
+        Saci::Record.schema_check_ignored?("curated.schools", ["curated.schools"]).should be_true
+        Saci::Record.schema_check_ignored?("curated.schools", ["schools"]).should be_true
+        Saci::Record.schema_check_ignored?("curated.schools", ["raw"]).should be_false
+        Saci::Record.schema_check_ignored?("raw.imports", ["raw.imports"]).should be_true
+        Saci::Record.schema_check_ignored?("raw.imports", ["raw.*"]).should be_true
+
+        # Tables in the current schema are unqualified for introspection, so
+        # canonicalized model and join-table names must match them too.
+        sp = Saci::Record.establish_connection("sc_curated_sp_pg", ENV["PG_URL"], search_path: ["curated", "public"])
+        begin
+          Saci::Record::Introspection.pg_default_schema(sp).should eq("curated")
+          Saci::Record.habtm_join_tables(curated_models, sp).should eq(["schools_tags"])
+          sp_names = Saci::Record::Schema.introspect(sp).map(&.name)
+          sp_names.should contain("schools")
+          sp_names.should contain("schools_tags")
+          sp_names.should_not contain("schema_migrations")
+          sp_names.any? { |n| n.ends_with?(".schema_migrations") }.should be_false
+          sp_warnings = Saci::Record.check_schema!(sp, curated_models, "primary", ignore: ["raw", "curated.extra"])
+          sp_warnings.any? { |w| w.includes?("SchemaCheckCurated") || w.includes?("schools_tags") }.should be_false
+        ensure
+          Saci::Record.remove_connection("sc_curated_sp_pg")
+        end
+
+        # HABTM reads and writes through the schema-qualified join table.
+        Saci::Record.connected_to("sc_curated_pg") do
+          school = SchemaCheckCuratedSchool.create!(name: "Central")
+          tag = SchemaCheckCuratedTag.create!(label: "science")
+          school.add_curated_tags(tag)
+          SchemaCheckCuratedSchool.find(school.id).curated_tags.compact_map(&.label).should eq(["science"])
+          tag2 = SchemaCheckCuratedTag.create!(label: "math")
+          school.add_curated_tags(tag2)
+          SchemaCheckCuratedSchool.find(school.id).curated_tags.compact_map(&.label).sort.should eq(["math", "science"])
+        end
+      ensure
+        Saci::Record.exec_compat(db, "DROP SCHEMA IF EXISTS curated CASCADE") rescue nil
+        Saci::Record.exec_compat(db, "DROP SCHEMA IF EXISTS raw CASCADE") rescue nil
+        Saci::Record.remove_connection("sc_curated_pg")
       end
     end
   {% end %}

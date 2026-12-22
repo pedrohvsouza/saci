@@ -32,10 +32,18 @@ module Saci
       @@models_mutex.synchronize { @@habtm_join_tables << {owner, name} }
     end
 
-    # Join tables declared via `has_and_belongs_to_many` on `models`.
-    def self.habtm_join_tables(models : Array(Base.class) = models) : Array(String)
+    # Join tables declared via `has_and_belongs_to_many` on `models`. With
+    # `db`, PostgreSQL names are canonicalized the same way introspection
+    # names tables (a join table in the current schema is unqualified, one
+    # in another schema is `"schema.table"`).
+    def self.habtm_join_tables(models : Array(Base.class) = models, db : DB::Database | DB::Connection? = nil) : Array(String)
       entries = @@models_mutex.synchronize { @@habtm_join_tables.dup }
-      entries.select { |(owner, _)| models.includes?(owner) }.map(&.[1].call).uniq
+      names = entries.select { |(owner, _)| models.includes?(owner) }.map(&.[1].call)
+      if db && adapter_of(db) == :postgres
+        default_schema = Introspection.pg_default_schema(db)
+        names = names.map { |n| Introspection.pg_canonical_name(db, n, default_schema) }
+      end
+      names.uniq
     end
 
     # Shadow-table suffixes SQLite creates for each virtual table module
@@ -163,10 +171,12 @@ module Saci
       db_tables = snapshot.to_h { |t| {t.name, t.columns.map(&.name) + (t.timestamps ? ["created_at", "updated_at"] : [] of String)} }
       generated = snapshot.to_h { |t| {t.name, t.columns.select(&.generated_as).map(&.name)} }
       by_table = models_by_table(db, models)
-      known = habtm_join_tables(models) + virtual_tables(db, db_tables.keys)
+      known = habtm_join_tables(models, db) + virtual_tables(db, db_tables.keys)
       db_tables.each_key do |t|
-        next if SCHEMA_CHECK_SKIP_TABLES.includes?(t) || known.includes?(t)
-        unless by_table.has_key?(t) || t.starts_with?(FRAMEWORK_TABLE_PREFIX)
+        _, base = split_qualified(t)
+        name = base
+        next if SCHEMA_CHECK_SKIP_TABLES.includes?(name) || known.includes?(t)
+        unless by_table.has_key?(t) || name.starts_with?(FRAMEWORK_TABLE_PREFIX)
           warnings << "Table #{t.inspect} exists in the database but has no registered model (missing model?)"
         end
       end
