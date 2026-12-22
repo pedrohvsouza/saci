@@ -141,7 +141,7 @@ module Saci
         write(File.join(dir, "config", "initializers", "content_security_policy.cr"), initializer_content_security_policy)
         write(File.join(dir, "config", "initializers", "trusted_proxies.cr"), initializer_trusted_proxies)
 
-        # Declarative per-environment YAML (G147/G148). Saci's env-var defaults
+        # Declarative per-environment YAML. Saci's env-var defaults
         # still work when these are deleted; the files document the supported
         # keys and are read with `Saci.config_for(:name)`.
         write(File.join(dir, "config", "database.yml"), database_yml(name, db, port: pg_port))
@@ -271,7 +271,7 @@ module Saci
           "authors:",
           "  - you",
           "",
-          "crystal: \">= 1.0.0\"",
+          "crystal: \">= 1.22.0\"",
           "",
           "dependencies:",
           "  saci:",
@@ -416,7 +416,7 @@ module Saci
         ## Configuration files
 
         Saci keeps working with env vars and no YAML. The generated files are
-        the declarative, per-`APP_ENV` surface (G147/G148):
+        the declarative, per-`APP_ENV` surface:
 
         | File | Read with | Notes |
         | --- | --- | --- |
@@ -529,7 +529,7 @@ module Saci
 
         ```sh
         docker build -t #{name} .
-        docker run --rm -p 3000:3000 --restart unless-stopped \\
+        docker run -p 3000:3000 --restart unless-stopped \\
           -e RAILS_MASTER_KEY="$(cat config/master.key)" \\
           -v #{name}_db:/app/db -v #{name}_storage:/app/storage \\
           #{name}
@@ -670,7 +670,7 @@ module Saci
         ```
 
         `render_geojson Sector.all` answers `application/geo+json`. See the
-        Saci geo guide (`docs/geo.md` in the framework) for every helper.
+        Saci geo guide (`docs/guides/geo.md` in the framework) for every helper.
         MD
       end
 
@@ -755,6 +755,7 @@ module Saci
       def self.application_controller : String
         <<-CRYSTAL
         class ApplicationController < Saci::Controller
+          protect_from_forgery
         end
         CRYSTAL
       end
@@ -835,6 +836,7 @@ module Saci
           Saci.log_requests = false
           Saci.show_detailed_exceptions = false
           Saci::Record.bcrypt_min_cost = true
+          Saci::CSRF.allow_forgery_protection = false
         end
         CRYSTAL
       end
@@ -870,15 +872,10 @@ module Saci
         # (Staging vs production: same hardening, more visibility. Staging
         # data is production-like — treat dumps, logs and secrets with
         # equal care. Framework-generic: no app-specific defaults here.)
-
-        # `Saci.staging?` mirrors `Saci.production?`/`Saci.test?` (defined
-        # here, outside the guard, so every scaffolded app has it in any env
-        # — this file always compiles in via the environments glob).
-        module Saci
-          def self.staging? : Bool
-            env == "staging"
-          end
-        end
+        #
+        # `Saci.staging?` is defined by the framework. Secrets are enforced in
+        # staging just like production: `Saci::Secrets.secret_key_base` refuses
+        # to boot without SECRET_KEY_BASE or a secret_key_base credential.
 
         if Saci.env == "staging"
           Saci.log_level = :info
@@ -888,19 +885,6 @@ module Saci
           # Opaque sessions (no downgrade: enable before launch, since
           # previously signed sessions stop being accepted).
           Saci::Session.encrypt = true
-          # Staging uses real secrets, like production: refuse to boot
-          # without one (the framework only enforces this for production,
-          # so staging enforces it here).
-          has_secret = !ENV.fetch("SECRET_KEY_BASE", "").empty? ||
-                       !(begin
-                         Saci::Credentials.dig("secret_key_base") rescue nil
-                       end).to_s.empty?
-          unless has_secret
-            raise Saci::Secrets::MissingSecretInProduction.new(
-              "SECRET_KEY_BASE is not set (and no secret_key_base in credentials). " +
-              "Refusing to boot in staging with a generated dev secret. " +
-              "Set SECRET_KEY_BASE (e.g. from `saci secret`) and restart.")
-          end
         end
         CRYSTAL
         ensure_newline(content)
@@ -1328,7 +1312,7 @@ module Saci
                   else                 "sqlite3"
                   end
         lines = [
-          "# config/database.yml — per-environment database settings (G147).",
+          "# config/database.yml — per-environment database settings.",
           "#",
           "# Saci connects from DATABASE_URL at boot. This file is the declarative",
           "# surface for apps that prefer YAML:",
@@ -1394,7 +1378,7 @@ module Saci
 
       def self.cache_yml(name : String) : String
         <<-YAML
-        # config/cache.yml — cache store per environment (G148).
+        # config/cache.yml — cache store per environment.
         #
         # Defaults to Saci's in-process MemoryStore. Read it with:
         #   Saci.config_for(:cache)["store"].as_s
@@ -1426,7 +1410,7 @@ module Saci
 
       def self.queue_yml : String
         <<-YAML
-        # config/queue.yml — job queue adapter per environment (G148).
+        # config/queue.yml — job queue adapter per environment.
         #
         # Values map to `Saci::Job.queue_adapter`: inline, async, test, db, redis.
         # `db` stores jobs in the database (see Saci::Job::Db) and needs its
@@ -1461,7 +1445,7 @@ module Saci
 
       def self.cable_yml(name : String) : String
         <<-YAML
-        # config/cable.yml — Action Cable pub/sub per environment (G148).
+        # config/cable.yml — Action Cable pub/sub per environment.
         #
         # The default server is in-process (single replica only). For multiple
         # replicas use the vendored Redis server:
@@ -1492,7 +1476,7 @@ module Saci
 
       def self.recurring_yml : String
         <<-YAML
-        # config/recurring.yml — recurring tasks per environment (G148).
+        # config/recurring.yml — recurring tasks per environment.
         #
         # This file is descriptive: register the matching block in code with
         # `Saci::Recurring.cron("0 3 * * *", "cleanup") { ... }`.
@@ -1525,8 +1509,8 @@ module Saci
 
       def self.storage_yml : String
         <<-YAML
-        # config/storage.yml — Active Storage-style service per environment
-        # (G148). Defaults to local disk under storage/. Read it with
+        # config/storage.yml — Active Storage-style service per environment.
+        # Defaults to local disk under storage/. Read it with
         # `Saci.config_for(:storage)["service"].as_s`.
         #
         # Cloud example (register the service before uploading):
@@ -1558,7 +1542,7 @@ module Saci
 
       def self.server_yml : String
         <<-YAML
-        # config/server.yml — HTTP server settings per environment (G138).
+        # config/server.yml — HTTP server settings per environment.
         #
         # Loaded by config/server.cr through Saci::Deploy::ServerConfig.
         # Durations are seconds (or "250ms"/"5s"/"2m" strings).
@@ -1606,7 +1590,7 @@ module Saci
 
       def self.server_cr : String
         <<-CRYSTAL
-        # config/server.cr — HTTP server settings (G138). Required explicitly by
+        # config/server.cr — HTTP server settings. Required explicitly by
         # src/<app>.cr (this is not an initializer).
         #
         # There is no Puma cluster mode: Crystal's stdlib server is one process.
@@ -1638,7 +1622,7 @@ module Saci
 
       def self.ci_config(name : String) : String
         <<-CRYSTAL
-        # config/ci.cr — local CI pipeline (G121/G178), run with `bin/ci` or
+        # config/ci.cr — local CI pipeline, run with `bin/ci` or
         # `saci ci`. `Saci::CI.step` runs compiled Crystal in-process;
         # `Saci::CI.run` shells out and fails on a non-zero exit status.
         Saci::CI.step "Format" do
@@ -1654,7 +1638,7 @@ module Saci
       def self.deploy_yml(name : String, db : String = "sqlite", geo : Bool = false) : String
         ndb = normalize_db(db)
         lines = [
-          "# config/deploy.yml — Kamal 2 deployment (G165).",
+          "# config/deploy.yml — Kamal 2 deployment.",
           "#",
           "# Kamal builds the image from ./Dockerfile and runs kamal-proxy in",
           "# front of the app (TLS/HTTP2, /up healthcheck). Saci does not bundle",
@@ -1816,7 +1800,7 @@ module Saci
 
       def self.doctor_script(name : String) : String
         <<-CRYSTAL
-        # script/doctor.cr — pre-flight deployment checks (G141/G142/G144).
+        # script/doctor.cr — pre-flight deployment checks.
         # Run with `bin/doctor` (the Docker image prebuilds bin/saci-doctor).
         require "saci"
         require "../config/environments/*"
@@ -2221,16 +2205,23 @@ module Saci
         <<-CRYSTAL
         # Cross-Origin Resource Sharing (CORS).
         #
-        # Saci does not ship a CORS middleware in the core scaffold yet. If
-        # your framework build provides `Saci::CORS`, configure it here:
+        # Saci ships a built-in CORS middleware, disabled until you set
+        # allowed origins. Uncomment and adjust to enable it:
         #
-        #   Saci::CORS.allow_origins = ["https://example.com"]
-        #   Saci::CORS.allow_methods = %w[GET POST PATCH DELETE OPTIONS]
-        #   Saci::CORS.allow_headers = %w[Content-Type Authorization]
+        #   Saci.configure do |config|
+        #     config.cors do |cors|
+        #       cors.allowed_origins = ["https://app.example.com"]
+        #       cors.allowed_methods = ["GET", "POST", "PATCH", "DELETE", "OPTIONS"]
+        #       cors.allowed_headers = ["Content-Type", "Authorization"]
+        #       cors.exposed_headers = ["X-Request-Id"]
+        #       cors.credentials = true
+        #       cors.max_age = 600
+        #     end
+        #   end
         #
-        # Until then, set the headers from a custom HTTP::Handler or a
-        # `before_action` in ApplicationController. This example stays
-        # comment-only so a fresh app always compiles.
+        # Origin entries are matched case-insensitively; `*` allows every
+        # origin and `https://*.example.com` matches subdomains. This example
+        # stays comment-only so a fresh app always compiles.
         CRYSTAL
       end
 
@@ -2277,7 +2268,7 @@ module Saci
         # it with a per-request nonce and adds the matching nonce to its
         # script tags. MapLibre GL's controls draw data: SVG images: uncomment
         # img-src for maps and serve its CSP build (maplibre-gl-csp.js with a
-        # same-origin worker; see docs/geo.md).
+        # same-origin worker; see docs/guides/geo.md).
         #
         # When you need more:
         #

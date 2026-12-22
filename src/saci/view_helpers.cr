@@ -454,7 +454,7 @@ module Saci
                   end
         value.to_s(pattern)
       else
-        translated
+        value.to_s(translated)
       end
     end
 
@@ -587,7 +587,7 @@ module Saci
     # Emits the CSP nonce meta tag when a nonce is available (explicit
     # `nonce:` or a `'nonce-...'` source in the configured policy). Returns
     # "" when no nonce is configured — safe to call unconditionally.
-    def self.csp_meta_tag(nonce : String? = nil, policy : String? = nil) : String
+    def self.csp_meta_tag(nonce : String? = nil, policy : String? = nil, name : String = "csp-nonce") : String
       value = nonce
       unless value
         source = policy || SecureHeaders.headers["Content-Security-Policy"]?
@@ -595,7 +595,7 @@ module Saci
           value = m[1]
         end
       end
-      value ? %(<meta name="csp-nonce" content="#{HTML.escape(value)}">) : ""
+      value ? %(<meta name="#{HTML.escape(name)}" content="#{HTML.escape(value)}">) : ""
     end
 
     # Normalizes a named-tuple/hash of HTML attributes into an explicitly
@@ -1255,10 +1255,6 @@ module Saci
 
     def csrf_meta_tags : String
       Views.csrf_meta_tags(form_authenticity_token)
-    end
-
-    def csp_meta_tag(nonce : String? = nil, policy : String? = nil) : String
-      Views.csp_meta_tag(nonce: nonce, policy: policy)
     end
 
     def number_to_currency(number : Int | Float, **options) : String

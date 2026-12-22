@@ -962,26 +962,17 @@ module Saci
       end
 
       # One command for the standard REST stack: model + migration +
-      # controller (all REST actions) + specs. Inserts the resource route
-      # into the app's draw block, or prints the hint when there is none.
+      # controller (all REST actions) + ECR views + request spec + resource
+      # route (the same files `scaffold_controller` writes). Inserts the
+      # resource route into the app's draw block, or prints the hint when
+      # there is none.
       def self.scaffold(args : Array(String)) : Nil
         raw_name = args.first? || raise Error.new("Usage: saci generate scaffold Name [field:type ...]")
         fields = args.size > 1 ? args[1..] : [] of String
         class_name = Util.class_name(Util.file_name(raw_name))
-        plural = Record::Inflector.pluralize(class_name)
-        table = Record::Inflector.pluralize(Record::Inflector.underscore(class_name))
 
         model([class_name] + fields, routes_hint: false) unless skip?(:model)
-        controller([plural, "index", "show", "create", "update", "destroy"], routes: false) unless skip?(:controller)
-
-        unless skip?(:route) || skip?(:controller)
-          line = %(r.resources "#{table}", #{plural}Controller, only: [:index, :show, :create, :update, :destroy])
-          unless add_routes([line])
-            puts ""
-            puts "Add to your router:"
-            puts "  #{line}"
-          end
-        end
+        scaffold_controller([class_name] + fields) unless skip?(:controller)
       end
 
       # Admin-namespace scaffold (RailsAdmin-flavored minimal): namespaced
@@ -2384,6 +2375,7 @@ module Saci
         require "./authentication"
 
         class ApplicationController < Saci::Controller
+          protect_from_forgery
           include Authentication
         end
         CRYSTAL
@@ -2423,7 +2415,8 @@ module Saci
       end
 
       def self.default_application_controller?(content : String) : Bool
-        content.strip == "class ApplicationController < Saci::Controller\nend".strip
+        content.strip == New.application_controller.strip ||
+          content.strip == "class ApplicationController < Saci::Controller\nend"
       end
 
       def self.auth_spec_source(user_class : String, scope : String? = nil) : String

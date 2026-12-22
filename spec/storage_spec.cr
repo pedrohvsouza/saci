@@ -40,6 +40,13 @@ describe Saci::Storage::DiskService do
   end
 end
 
+describe "storage content types" do
+  it "sniffs MP4 from the ftyp box type at offset 4" do
+    mp4 = Bytes[0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d]
+    Saci::Storage.content_type_for("", mp4).should eq("video/mp4")
+  end
+end
+
 describe "storage signing-key rotation" do
   it "keeps old urls valid until expiry, signs new with the new key, rejects unknown" do
     ENV["SECRET_KEY_BASE"] = "rotation-spec-secret"

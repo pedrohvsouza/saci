@@ -86,7 +86,7 @@ module Saci
       end
 
       def enabled? : Bool
-        !@config.exceptions_app.nil? || (@config.default_error_pages && Saci.production?)
+        !@config.exceptions_app.nil? || (@config.default_error_pages && (Saci.production? || Saci.staging?))
       end
 
       def call(context : HTTP::Server::Context) : Nil

@@ -27,16 +27,15 @@ module Saci
       # Adds `routes` (full DSL lines) before the draw block's `end`, and
       # `requires` after the file's last require. Returns `NotFound` when
       # no draw block exists (the caller prints the copy-paste hint).
+      # Resource routes replace an existing line for the same resource on the
+      # draw block's receiver instead of adding a duplicate.
       def self.add(routes : Array(String), requires : Array(String) = [] of String,
                    pretend : Bool = false, io : IO = STDOUT) : Result
         located = locate_for_add
         return Result::NotFound unless located
         path, lines, draw = located
 
-        missing = routes.reject { |route| present?(lines, route) }
         missing_requires = requires.reject { |req| present?(lines, req) }
-        return Result::Unchanged if missing.empty? && missing_requires.empty?
-
         updated = lines.dup
         unless missing_requires.empty?
           at = last_require_index(updated)
@@ -46,12 +45,36 @@ module Saci
           end
         end
 
+        draw = find_draw(updated) || draw
+        missing = [] of String
+        changes = [] of String
+        replaced = false
+        routes.each do |route|
+          if resource = resource_name(route)
+            if index = updated.index { |line| resource_line_match?(line, draw.var, resource) }
+              next if normalized(updated[index]) == normalized(route)
+              indent = indent_of(updated[index])
+              updated[index] = "#{indent}#{with_var(route, draw.var)}"
+              changes << route
+              replaced = true
+            else
+              missing << route
+              changes << route
+            end
+          elsif !present?(updated, route)
+            missing << route
+            changes << route
+          end
+        end
+        return Result::Unchanged if changes.empty? && missing_requires.empty?
+
         missing.each do |route|
           draw = find_draw(updated) || draw
           updated.insert(draw.close, "#{draw.indent}  #{with_var(route, draw.var)}")
         end
 
-        report(io, path, missing_requires + missing, pretend, "add")
+        action = replaced && missing.empty? ? "replace" : "add"
+        report(io, path, missing_requires + changes, pretend, action)
         write(path, updated) unless pretend
         Result::Updated
       end
@@ -176,6 +199,20 @@ module Saci
       # edits survive a renamed block variable.
       private def self.normalized(line : String) : String
         line.strip.sub(/\A[A-Za-z_]\w*\./, "").sub(/\(\w+\)\z/, "(__draw__)")
+      end
+
+      private def self.resource_name(line : String) : String?
+        if match = line.match(/\A\s*(?:[A-Za-z_]\w*\.)?resources\s+["']([^"']+)["']/)
+          match[1]
+        end
+      end
+
+      private def self.resource_line_match?(line : String, var : String, resource : String) : Bool
+        if match = line.match(/^\s*([A-Za-z_]\w*)\.resources\s+["']([^"']+)["']/)
+          match[1] == var && match[2] == resource
+        else
+          false
+        end
       end
 
       private def self.with_var(line : String, var : String) : String

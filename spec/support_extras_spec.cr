@@ -544,6 +544,7 @@ describe "Saci::I18n depth" do
     support_with_i18n({"en.yml" => SUPPORT_EN_YML, "es.yml" => SUPPORT_ES_YML}) do
       time = Time.utc(2024, 3, 15, 9, 30)
       Saci::I18n.l(time, format: :short, locale: :en).should eq("09:30 on 15 Mar")
+      Saci::Views.l(time, :short, :en).should eq("09:30 on 15 Mar")
       Saci::I18n.l(time, format: :short, locale: :es).should eq("09:30 on 15 Mar") # falls back to en pattern
       Saci::I18n.l(time, format: :long, locale: :en).should contain("2024")
       date = Date.new(2024, 3, 15)

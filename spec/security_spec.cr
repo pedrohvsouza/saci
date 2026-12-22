@@ -138,6 +138,19 @@ describe "CSRF protection" do
     Saci::CSRF.tokens_match?("", "").should be_false
     Saci::CSRF.generate_token.should_not eq(Saci::CSRF.generate_token)
   end
+
+  it "skips verification when allow_forgery_protection is off" do
+    Saci::CSRF.allow_forgery_protection.should be_true
+    begin
+      Saci::CSRF.allow_forgery_protection = false
+      Saci::CSRF.allow_forgery_protection.should be_false
+      Saci::TestSession.serve(security_router) do |app|
+        app.post("/items").status_code.should eq(201)
+      end
+    ensure
+      Saci::CSRF.allow_forgery_protection = true
+    end
+  end
 end
 
 describe "SecureHeaders" do

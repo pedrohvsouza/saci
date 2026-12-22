@@ -9,7 +9,7 @@ description: >
 authors:
   - Saci Contributors
 
-crystal: ">= 1.0.0"
+crystal: ">= 1.22.0"
 
 targets:
   saci:

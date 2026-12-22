@@ -809,6 +809,9 @@ module Saci
       Saci::Routes.current_router!
     end
 
+    # Overridable defaults for `full_url_for` (Rails `default_url_options`).
+    # The default delegates to `RouteHelpers.default_url_options`; missing
+    # host/protocol fall back to the current request.
     def default_url_options : Hash(String, String)
       RouteHelpers.default_url_options
     end

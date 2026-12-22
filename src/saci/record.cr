@@ -218,9 +218,10 @@ module Saci
     @@database_urls_mutex = Mutex.new
 
     # Detects the adapter from a connection URL scheme. Raises on unknown
-    # schemes (fail fast on typos like `postgress://`).
+    # schemes (fail fast on typos like `postgress://`). Accepts the SQLite
+    # `sqlite3::memory:` shorthand as well as URI forms.
     def self.adapter_for_url(url : String) : Adapter
-      case url.split("://", 2)[0].downcase
+      case url.split(':', 2).first.downcase
       when "sqlite3"                then :sqlite
       when "postgres", "postgresql" then :postgres
       when "mysql"                  then :mysql
@@ -556,7 +557,12 @@ module Saci
       if search_path && adapter != :postgres
         raise ArgumentError.new("search_path: is only supported on PostgreSQL (adapter: #{adapter})")
       end
-      db = DB.open(url)
+      open_url = if url.starts_with?("sqlite3://:memory:")
+                   "sqlite3::memory:" + url.byte_slice("sqlite3://:memory:".bytesize)
+                 else
+                   url
+                 end
+      db = DB.open(open_url)
       apply_sqlite_tuning(db, url) if adapter == :sqlite
       apply_search_path(db, search_path) if search_path
       cancel_pending_app_connection if name == "primary"

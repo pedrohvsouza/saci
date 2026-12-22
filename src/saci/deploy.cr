@@ -44,7 +44,9 @@ module Saci
       settings = Deploy::ServerConfig.current
       graceful = shutdown || Deploy::GracefulShutdown.new(timeout: settings.shutdown_timeout)
 
-      server = Saci::HTTPServer.new(graceful.handler(handler), @config.socket_buffer_size)
+      server = Saci::HTTPServer.new(graceful.handler(handler), @config.socket_buffer_size,
+        request_timeout: @config.request_timeout || settings.request_timeout,
+        keep_alive_timeout: @config.keep_alive_timeout || settings.keep_alive_timeout)
       if size = @config.max_headers_size
         server.max_headers_size = size
       end

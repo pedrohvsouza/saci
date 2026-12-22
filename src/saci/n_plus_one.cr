@@ -17,7 +17,7 @@ module Saci
   # ```
   # require "saci/n_plus_one"
   #
-  # Saci::NPlusOne.enable!(raise_errors: Saci.env.test?)
+  # Saci::NPlusOne.enable!(raise_errors: Saci.test?)
   # app.middleware.use(Saci::NPlusOne::Middleware.new) # HTML footer
   # ```
   #

@@ -433,6 +433,21 @@ describe "deployment/config scaffold" do
       end
     end
 
+    it "does not warn for features core already requires" do
+      with_deploy_app("corefeatures") do |dir|
+        db_url = Saci::ConfigFile.database_url("development", path: File.join(dir, "config", "database.yml"))
+        File.write(File.join(dir, "src", "cache_and_throttle.cr"), <<-CR)
+        Saci::Cache::DbStore.new(url: "sqlite3://./cache.db")
+        Saci::Cache.use_database!
+        Saci::Throttle::DbStore.new("sqlite3://./throttle.db")
+        CR
+        checks = Saci::Deploy.doctor_checks(root: dir, db_url: db_url, check_tools: false)
+        checks.find { |check| check.name == "feature cache_db" }.should be_nil
+        checks.find { |check| check.name == "feature throttle_db" }.should be_nil
+        checks.find { |check| check.name == "optional features" }.not_nil!.ok?.should be_true
+      end
+    end
+
     it "detects mold before ld.lld and warns on GNU ld fallback" do
       with_deploy_app("linkerdoctor") do |dir|
         db_url = Saci::ConfigFile.database_url("development", path: File.join(dir, "config", "database.yml"))

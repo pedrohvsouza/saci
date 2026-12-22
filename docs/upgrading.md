@@ -437,3 +437,40 @@ end
 Build mails through a named action method (e.g. `WelcomeMailer.welcome(user)`)
 rather than calling `mail(...)` directly from outside a mailer method/class
 body.
+
+## CSRF protection in generated apps
+
+New apps now generate `protect_from_forgery` in `ApplicationController` so
+state-changing requests require the authenticity token. Add it to existing
+apps too:
+
+```crystal
+class ApplicationController < Saci::Controller
+  protect_from_forgery
+end
+```
+
+`form_with`, `form_tag` and `button_to` already embed the token in non-GET
+forms. If your specs post directly without a token, disable the check in
+`config/environments/test.cr` (or `spec/spec_helper.cr`):
+
+```crystal
+Saci::CSRF.allow_forgery_protection = false
+```
+
+## HTTP server timeouts
+
+`config.request_timeout` and `config.keep_alive_timeout` (and the values from
+`config/server.yml` loaded by `Saci::Deploy::ServerConfig`) are now enforced
+by Saci's HTTP server. Generated apps use 5s keep-alive and 30s request
+timeouts:
+
+- an idle keep-alive connection is closed after `keep_alive_timeout`;
+- reading a request line, headers or body must finish within
+  `request_timeout`, so slow clients are disconnected (closed, or `408` from a
+  proxy).
+
+The timeouts only cover reading requests: long response writes, SSE/streaming,
+`send_file` and upgraded WebSocket connections are unaffected. Set either
+value to `nil` (or `off` in `config/server.yml`) to restore the previous
+no-timeout behavior in apps that stream very slow request bodies.

@@ -8,7 +8,7 @@ module Saci
     # Saci::Office::CSV.generate([["name", "note"], ["Ada", "a, b"]])
     # # => "name,note\r\nAda,\"a, b\"\r\n"
     #
-    # Saci::Office::CSV.open("export.csv") do |csv|
+    # Saci::Office::CSV::Writer.open("export.csv") do |csv|
     #   csv << ["name", "age"]
     #   csv << ["Ada", 36]
     # end
@@ -158,7 +158,7 @@ module Saci
         rows
       end
 
-      # Streaming CSV writer. Prefer `CSV.open` so the file is always closed.
+      # Streaming CSV writer. Prefer `CSV::Writer.open` so the file is always closed.
       class Writer
         getter io : IO
 

@@ -38,6 +38,26 @@ def with_adapter_app(name : String = "adapter_app", & : String ->) : Nil
   end
 end
 
+describe "CLI help topics" do
+  it "lists all saci new flags" do
+    help = Saci::CLI.help_text("new")
+    help.should contain("--geo")
+    help.should contain("--frontend=solid")
+    help.should contain("--devcontainer")
+  end
+
+  it "lists otp in generate help" do
+    Saci::CLI.help_text("generate").should contain("otp")
+  end
+
+  it "prints importmap help for saci help importmap" do
+    help = Saci::CLI.help_text("importmap")
+    help.should eq(Saci::CLI::ImportmapCommand.help)
+    help.should contain("importmap:install")
+    help.should contain("importmap:pin_all_from")
+  end
+end
+
 describe "Saci::CLI::Util" do
   it "validates app names" do
     Saci::CLI::Util.check_app_name!("blog").should eq("blog")
@@ -592,11 +612,26 @@ describe "saci generate" do
       Dir.cd(dir) do
         Saci::CLI::Generate.run(["scaffold", "Post", "title:string"])
         File.read("src/models/post.cr").should contain("class Post < ApplicationRecord")
-        File.read("src/controllers/posts_controller.cr").should contain("PostsController")
+        controller = File.read("src/controllers/posts_controller.cr")
+        controller.should contain("class PostsController < ApplicationController")
+        controller.should contain("def index")
+        controller.should contain("render_template :index")
+        controller.should contain("def create")
+        controller.should contain("def update")
+        controller.should contain("def destroy")
+        controller.should_not contain("PostsController#")
+        %w[index show new edit].each do |view|
+          File.exists?("src/views/posts/#{view}.ecr").should be_true
+        end
+        File.read("src/views/posts/new.ecr").should contain("form_with")
         Dir.glob("db/migrate/*_create_posts.cr").size.should eq(1)
         File.exists?("spec/models/post_spec.cr").should be_true
-        File.exists?("spec/requests/posts_controller_spec.cr").should be_true
+        req = File.read("spec/requests/posts_controller_spec.cr")
+        req.should contain("scaffold requests")
         File.read("db/migrations.cr").should contain("CreatePosts")
+        entry = File.read("src/cli_test_app.cr")
+        entry.should contain(%(r.resources "posts", PostsController))
+        entry.should_not contain("only: [:index, :show, :create, :update, :destroy]")
       end
     end
   end
@@ -1606,11 +1641,13 @@ describe "saci new staging environment" do
     staging.should contain("Staging vs production")
   end
 
-  it "defines Saci.staging? and refuses to boot in staging without a secret" do
+  it "uses the framework Saci.staging? and documents secret enforcement" do
     staging = Saci::CLI::New.env_staging
-    staging.should contain("def self.staging?")
-    staging.should contain("MissingSecretInProduction")
-    staging.should contain("Refusing to boot in staging")
+    staging.should_not contain("def self.staging?")
+    staging.should_not contain("MissingSecretInProduction")
+    staging.should contain("Saci.staging?")
+    staging.should contain("Saci::Secrets.secret_key_base")
+    staging.should contain("staging just like production")
     staging.should contain("SECRET_KEY_BASE")
   end
 
@@ -1684,6 +1721,7 @@ describe "saci new staging environment" do
         File.write("staging_secret_probe.cr", <<-CRYSTAL)
           require "#{rel}"
           require "./config/environments/staging"
+          Saci::Secrets.secret_key_base
           puts "booted (unexpected)"
           CRYSTAL
         err = IO::Memory.new

@@ -19,7 +19,7 @@ module Saci
   # class UserMailer < Saci::Mailer::Base
   #   default_from "noreply@example.com"
   #
-  #   def welcome(email : String) : Saci::Mailer::Mail
+  #   def self.welcome(email : String) : Saci::Mailer::Mail
   #     mail(to: email, subject: "Welcome!") do |format|
   #       format.text { "Welcome, #{email}!" }
   #       format.html { "<h1>Welcome, #{email}!</h1>" }

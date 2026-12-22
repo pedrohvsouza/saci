@@ -10,10 +10,10 @@ module Saci
     # rejected as soon as it exceeds the limit; the buffered body is then
     # replayed to the router, so `Params` parsing is unaffected.
     #
-    # `config.request_timeout` / `config.keep_alive_timeout` are exposed for
-    # deployment documentation, but stdlib `HTTP::Server` 1.22 has no hooks for
-    # them; set them at the proxy/container layer. `max_headers_size` and
-    # `max_request_line_size` *are* applied by `Saci::Application#listen`.
+    # `config.request_timeout` and `config.keep_alive_timeout` are enforced by
+    # `Saci::HTTPServer` on request reads. `max_headers_size` and
+    # `max_request_line_size` are applied by `Saci::Application#listen`; this
+    # middleware enforces the body-size limit.
     class RequestBodyLimit
       include HTTP::Handler
       include Conditional

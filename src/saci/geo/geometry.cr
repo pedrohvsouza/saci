@@ -76,11 +76,12 @@ module Saci
         GeoJSON.write(json, self)
       end
 
-      # Well-known text, prefixed with `SRID=n;` when the SRID is known.
+      # Plain well-known text (WKT); `to_s` adds `SRID=n;` when the SRID is known.
       def to_wkt : String
         String.build { |io| WKT.write(io, self) }
       end
 
+      # Well-known text prefixed with `SRID=n;` when the SRID is known.
       def to_s(io : IO) : Nil
         io << "SRID=" << srid << ';' if srid
         WKT.write(io, self)
