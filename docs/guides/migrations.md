@@ -591,8 +591,9 @@ chunk_time_interval: nil, if_not_exists: false, migrate_data: false)` (on
 a migration or `Record.create_hypertable`) turns a table into a
 hypertable. It raises `ArgumentError` on non-PostgreSQL adapters or when
 the `timescaledb` extension is not installed (`enable_extension
-"timescaledb"` first). Schema snapshots have no special TimescaleDB
-handling.
+"timescaledb"` first). Schema snapshots do not exclude hypertables;
+there is no special TimescaleDB handling, so they are dumped as ordinary
+tables.
 
 ## Running migrations
 
