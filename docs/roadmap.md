@@ -1,8 +1,8 @@
 # Roadmap
 
 Saci is at **0.13.0**. The 0.x line keeps the freedom to change APIs. The
-interfaces documented in the [README](README.md) are stable in practice,
-and breaking changes are listed in the [changelog](CHANGELOG.md).
+interfaces documented in the [guides](README.md) are stable in practice,
+and breaking changes are listed in the [changelog](../CHANGELOG.md).
 
 ## Toward 1.0
 

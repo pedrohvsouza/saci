@@ -277,5 +277,5 @@ type behind `Saci::`.
   async queries, `strict_loading`,
   `store_accessor` and `normalizes`.
 - GIS types in core. PostGIS columns, spatial queries and vector tiles
-  are the optional `saci/geo` module ([docs/geo.md](docs/geo.md)).
+  are the optional `saci/geo` module (see the [PostGIS guide](guides/geo.md)).
 - A bundled HTTP/2 proxy in place of Thruster.
