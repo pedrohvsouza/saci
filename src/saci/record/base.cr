@@ -1438,8 +1438,8 @@ module Saci
       private def __saci_write_record(was_new : Bool) : Nil
         touch_timestamps
         # Baseline for `previous_changes`: dirty changes captured after
-        # before_* callbacks/timestamps plus values just before the SQL write.
-        pre_values = __saci_snapshot_values_array
+        # before_* callbacks/timestamps. DB-generated writes during the SQL
+        # step track into the same map.
         pre_changes = __saci_changes_reference
         begin
           if __saci_assoc_writes_pending?
@@ -1462,7 +1462,7 @@ module Saci
         end
         # Commit dirty state before after_* callbacks so they can read
         # `previous_changes` / `saved_changes` (ActiveModel semantics).
-        __saci_dirty_commit!(pre_values, pre_changes, was_new)
+        __saci_dirty_commit!(pre_changes, was_new)
         self.__saci_reencrypt_columns = nil if self.class.__saci_encrypts?
       end
 
@@ -1639,6 +1639,19 @@ module Saci
         end
         sql = yield
         cache.store(key, sql)
+        sql
+      end
+
+      private def cached_write_sql(key : SqlCache::WriteKey, & : -> String) : String
+        unless Saci::Record.sql_cache_enabled
+          return yield
+        end
+        cache = self.class.__saci_sql_cache
+        if sql = cache.fetch_write(key)
+          return sql
+        end
+        sql = yield
+        cache.store_write(key, sql)
         sql
       end
 
@@ -1827,6 +1840,222 @@ module Saci
           __saci_set_attr("lock_version", 0)
         end
         cols = self.class.__saci_column_names
+        if cols.size > 128
+          insert_record_legacy
+          return
+        end
+        mask_lo = 0_u64
+        mask_hi = 0_u64
+        count = 0
+        i = 0
+        cols.each do |(n, _)|
+          selected = n == pk ? !pk_val.nil? : !__saci_get_attr(n).nil?
+          if selected
+            count += 1
+            if i < 64
+              mask_lo |= 1_u64 << i
+            else
+              mask_hi |= 1_u64 << (i - 64)
+            end
+          end
+          i += 1
+        end
+        shape = SqlCache::WriteKey.new('I', Record.adapter_cache_code(ad), mask_lo, mask_hi)
+        sql = cached_write_sql(shape) do
+          build_insert_sql(ad, pk, cols, mask_lo, mask_hi, count)
+        end
+        if count == 0
+          if ad == :postgres
+            new_id : Value = nil
+            Record.query_compat(conn, sql) do |rs|
+              rs.each { new_id = Record.read_typed(rs, pk_type, ad) }
+            end
+            __saci_set_attr(pk, new_id) if pk_val.nil?
+          else
+            res = Record.exec_compat(conn, sql)
+            __saci_set_attr(pk, res.last_insert_id) if pk_val.nil?
+          end
+        else
+          values = Array(Value).new(count)
+          i = 0
+          cols.each do |(n, _)|
+            selected = i < 64 ? (mask_lo & (1_u64 << i)) != 0 : (mask_hi & (1_u64 << (i - 64))) != 0
+            if selected
+              values << Record.to_db(self.class.__saci_encode_column(n, __saci_get_attr(n)), ad)
+            end
+            i += 1
+          end
+          if ad == :postgres
+            new_id = nil
+            Record.query_compat(conn, sql, values) do |rs|
+              rs.each { new_id = Record.read_typed(rs, pk_type, ad) }
+            end
+            __saci_set_attr(pk, new_id) if pk_val.nil?
+          else
+            res = Record.exec_compat(conn, sql, values)
+            __saci_set_attr(pk, res.last_insert_id) if pk_val.nil?
+          end
+        end
+        @new_record = false
+      end
+
+      private def build_insert_sql(ad : Adapter, pk : String, cols : Array(Tuple(String, String)), mask_lo : UInt64, mask_hi : UInt64, count : Int32) : String
+        if count == 0
+          table = Record.quote(self.class.table_name, ad)
+          if ad == :postgres
+            return "INSERT INTO #{table} DEFAULT VALUES RETURNING #{Record.quote(pk, ad)}"
+          elsif ad == :mysql
+            return "INSERT INTO #{table} () VALUES ()"
+          else
+            return "INSERT INTO #{table} DEFAULT VALUES"
+          end
+        end
+        String.build do |io|
+          io << "INSERT INTO "
+          Record.quote_into(io, self.class.table_name, ad)
+          io << " ("
+          first = true
+          i = 0
+          cols.each do |(n, _)|
+            selected = i < 64 ? (mask_lo & (1_u64 << i)) != 0 : (mask_hi & (1_u64 << (i - 64))) != 0
+            if selected
+              io << ", " unless first
+              first = false
+              Record.quote_into(io, n, ad)
+            end
+            i += 1
+          end
+          io << ") VALUES ("
+          j = 0
+          while j < count
+            io << ", " if j > 0
+            io << '?'
+            j += 1
+          end
+          io << ')'
+          if ad == :postgres
+            io << " RETURNING "
+            Record.quote_into(io, pk, ad)
+          end
+        end
+      end
+
+      private def update_record : Nil
+        pk = self.class.__saci_primary_key
+        pk_val = __saci_get_attr(pk)
+        raise RecordNotSaved.new("Cannot update #{self.class} without primary key") if pk_val.nil?
+        conn = self.class.connection
+        ad = Record.adapter_of(conn)
+        lock_col = __saci_lock_column
+        lock_val = lock_col ? __saci_get_attr(lock_col) : nil
+        if lock_col && lock_val.nil?
+          raise StaleObjectError.new("#{self.class} has a nil #{lock_col}; cannot update with optimistic locking")
+        end
+        # Partial UPDATE: only dirty columns are sent to the database, plus
+        # encrypted columns still sealed with a rotated previous key.
+        changed = dirty_changes
+        reencrypt = __saci_reencrypt_columns
+        cols = self.class.__saci_column_names
+        if cols.size > 128
+          update_record_legacy
+          return
+        end
+        mask_lo = 0_u64
+        mask_hi = 0_u64
+        count = 0
+        i = 0
+        cols.each do |(n, _)|
+          if n != pk && n != lock_col
+            if (changed && changed.has_key?(n)) || (reencrypt && reencrypt.includes?(n))
+              count += 1
+              if i < 64
+                mask_lo |= 1_u64 << i
+              else
+                mask_hi |= 1_u64 << (i - 64)
+              end
+            end
+          end
+          i += 1
+        end
+        return if count == 0 && lock_col.nil?
+        shape = SqlCache::WriteKey.new('U', Record.adapter_cache_code(ad), mask_lo, mask_hi)
+        sql = cached_write_sql(shape) do
+          build_update_sql(ad, pk, lock_col, cols, mask_lo, mask_hi, count)
+        end
+        values = Array(Value).new(count + (lock_col ? 2 : 0) + 1)
+        i = 0
+        cols.each do |(n, _)|
+          selected = i < 64 ? (mask_lo & (1_u64 << i)) != 0 : (mask_hi & (1_u64 << (i - 64))) != 0
+          if selected
+            values << Record.to_db(self.class.__saci_encode_column(n, __saci_get_attr(n)), ad)
+          end
+          i += 1
+        end
+        if lock_col
+          new_lock = (Record.to_i64(lock_val) || 0_i64) + 1
+          values << new_lock
+        end
+        values << Record.to_db(pk_val, ad)
+        values << Record.to_db(lock_val, ad) if lock_col
+        res = Record.exec_compat(conn, sql, values)
+        if lock_col
+          if res.rows_affected == 0
+            raise StaleObjectError.new("Attempted to update a stale object: #{self.class}##{pk_val}")
+          end
+          # Reflect the bumped version in memory; the dirty commit after the
+          # write records it in `previous_changes` like any other attribute.
+          __saci_set_attr(lock_col, (Record.to_i64(lock_val) || 0_i64) + 1)
+        end
+      end
+
+      private def build_update_sql(ad : Adapter, pk : String, lock_col : String?, cols : Array(Tuple(String, String)), mask_lo : UInt64, mask_hi : UInt64, count : Int32) : String
+        String.build do |io|
+          io << "UPDATE "
+          Record.quote_into(io, self.class.table_name, ad)
+          io << " SET "
+          first = true
+          i = 0
+          cols.each do |(n, _)|
+            selected = i < 64 ? (mask_lo & (1_u64 << i)) != 0 : (mask_hi & (1_u64 << (i - 64))) != 0
+            if selected
+              io << ", " unless first
+              first = false
+              Record.quote_into(io, n, ad)
+              io << " = ?"
+            end
+            i += 1
+          end
+          if lc = lock_col
+            io << ", " unless first
+            Record.quote_into(io, lc, ad)
+            io << " = ?"
+          end
+          io << " WHERE "
+          Record.quote_into(io, pk, ad)
+          io << " = ?"
+          if lc = lock_col
+            io << " AND "
+            Record.quote_into(io, lc, ad)
+            io << " = ?"
+          end
+        end
+      end
+
+      private def insert_record_legacy : Nil
+        pk = self.class.__saci_primary_key
+        pk_type = self.class.__saci_column_type(pk) || "Int64"
+        conn = self.class.connection
+        ad = Record.adapter_of(conn)
+        if pk_type == "UUID" && ad != :postgres && __saci_get_attr(pk).nil?
+          __saci_set_attr(pk, UUID.v4)
+        end
+        pk_val = __saci_get_attr(pk)
+        # Optimistic locking (G20): a new record starts at version 0 unless
+        # the caller assigned one explicitly.
+        if __saci_lock_column && __saci_get_attr("lock_version").nil?
+          __saci_set_attr("lock_version", 0)
+        end
+        cols = self.class.__saci_column_names
         # Skip the nil primary key (autoincrement) and nil-valued columns so
         # DB-level DEFAULTs apply — Rails inserts only set attributes.
         use_cols = cols.reject do |(n, _)|
@@ -1892,7 +2121,7 @@ module Saci
         @new_record = false
       end
 
-      private def update_record : Nil
+      private def update_record_legacy : Nil
         pk = self.class.__saci_primary_key
         pk_val = __saci_get_attr(pk)
         raise RecordNotSaved.new("Cannot update #{self.class} without primary key") if pk_val.nil?

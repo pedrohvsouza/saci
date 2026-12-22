@@ -147,6 +147,19 @@ describe "Saci::Record callbacks and scopes" do
     end
   end
 
+  describe "saved_changes" do
+    it "includes timestamp bumps from the update" do
+      post = CbPost.create!(title: "a")
+      post.update_columns(updated_at: Time.utc(2020, 1, 1))
+      post.update!(title: "b")
+      saved = post.saved_changes
+      saved["title"].should eq(["a", "b"])
+      saved.has_key?("updated_at").should be_true
+      saved["updated_at"][0].should_not be_nil
+      saved["updated_at"][1].should eq(post.updated_at)
+    end
+  end
+
   describe "throw_abort" do
     {"before_validation", "before_save", "before_create"}.each do |hook|
       it "halts a create from #{hook}" do
