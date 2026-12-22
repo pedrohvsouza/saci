@@ -3,8 +3,6 @@ require "./inspect_command"
 module Saci
   module CLI
     module Inspect
-      # Reopened with richer argument parsing while keeping the original
-      # `saci runner` interface (`-e CODE`, `FILE [args]`, `-- crystal flags`).
       module Runner
         ENV_NAMES = %w[development test production staging]
 
@@ -28,8 +26,7 @@ module Saci
         ]
 
         # Parse runner arguments into env/source/script args/compiler flags.
-        # `-e` accepts an environment name (`test`, `development`, ...) for
-        # compatibility with `--env`; otherwise it is the legacy eval flag.
+        # `-e` accepts an environment name (`test`, `development`, ...) or eval code.
         def self.parse(args : Array(String)) : NamedTuple(
           env: String?, code: String?, file: String?, stdin: Bool,
           script_args: Array(String), crystal_flags: Array(String))
@@ -159,8 +156,6 @@ module Saci
           CRYSTAL_VALUE_FLAGS.includes?(arg)
         end
 
-        # Temporarily sets `APP_ENV` (and reloads dotenv for it) while the
-        # block runs, restoring the previous environment afterwards.
         def self.with_env(env : String?, & : -> T) : T forall T
           return yield if env.nil? || env.empty?
           previous = ENV["APP_ENV"]?
@@ -235,9 +230,8 @@ module Saci
         end
       end
 
-      # Reopened with multi-line input, meta-commands and persistent history.
-      # Non-interactive stdin still works: every submitted expression is
-      # compiled and run in app context (Crystal has no runtime eval).
+      # Non-interactive stdin works: every submitted expression is compiled
+      # and run in app context (Crystal has no runtime eval).
       module Console
         HISTORY_FILE  = File.join("tmp", ".saci_console_history")
         HISTORY_LIMIT = 500
@@ -288,7 +282,6 @@ module Saci
           "saci(#{short_env(env)})#{continuation ? "*" : ">"} "
         end
 
-        # Returns `{command, arguments}` for a `:meta` line, or nil for code.
         def self.parse_meta(line : String) : Tuple(String, Array(String))?
           stripped = line.strip
           return nil unless stripped.starts_with?(":")

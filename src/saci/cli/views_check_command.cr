@@ -273,9 +273,7 @@ module Saci
         head.includes?("template:") || head.includes?("action:")
       end
 
-      # Removes Crystal `#` comments while leaving string literals and newlines
-      # intact, so line numbers still match the file and `#` inside a string is
-      # not treated as a comment.
+      # Removes Crystal `#` comments, preserving strings and line numbers.
       def self.strip_code_comments(code : String) : String
         String.build do |io|
           quote = nil
@@ -365,8 +363,7 @@ module Saci
         reference.includes?("\#{")
       end
 
-      # `render_partial("shared/row")` resolves to `src/views/shared/row.ecr`;
-      # dynamic paths (`"#{...}"`) are skipped by `partial_issues`.
+      # `render_partial("shared/row")` resolves to `src/views/shared/row.ecr`.
       def self.partial_path(views_root : String, reference : String) : String?
         return nil if dynamic_reference?(reference)
         relative = reference.lchop('/')
@@ -374,8 +371,7 @@ module Saci
         File.join(views_root, relative)
       end
 
-      # `layout: "admin"` resolves to `src/views/layouts/admin.ecr`, exactly
-      # like `render_template`'s macro expansion.
+      # `layout: "admin"` resolves to `src/views/layouts/admin.ecr`.
       def self.layout_path(views_root : String, reference : String) : String?
         return nil if dynamic_reference?(reference)
         File.join(views_root, "layouts", "#{reference.lchop('/')}.ecr")

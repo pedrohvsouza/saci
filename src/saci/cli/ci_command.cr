@@ -61,12 +61,10 @@ module Saci
         "Usage: saci ci [-- crystal flags]\n\nRuns config/ci.cr (Saci::CI.step / Saci::CI.run) with timing and a failure summary.\nExits 1 when any step fails."
       end
 
-      # `config/ci.cr` wins over `config/ci.rb`.
       def self.locate : String?
         ["config/ci.cr", "config/ci.rb"].find { |path| File.exists?(path) }
       end
 
-      # Conventional starter (also printed when no config exists).
       def self.template : String
         <<-CRYSTAL
         # config/ci.cr — local CI steps, run with `saci ci`.

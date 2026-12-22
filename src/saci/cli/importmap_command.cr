@@ -5,8 +5,7 @@ module Saci
   module CLI
     # `saci importmap:install` / `saci importmap:json`.
     #
-    # The coordinator wires dispatch in `src/saci/cli.cr`; this file contains
-    # the implementation only, so it can be required independently by specs.
+    # Implementation only; can be required independently by specs.
     #
     # ```
     # saci importmap:install                 # write config/importmap.json
@@ -127,8 +126,6 @@ module Saci
         JS
       end
 
-      # Tiny flag parser: `--flag`, `--flag=value`, `--flag value`, and
-      # positionals. Flags are returned without leading dashes.
       private def self.parse_options(args : Array(String), allow_positionals : Bool = true) : Hash(String, String)
         options = {} of String => String
         positionals = [] of String

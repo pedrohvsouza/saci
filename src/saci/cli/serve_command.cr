@@ -190,8 +190,7 @@ module Saci
         nil
       end
 
-      # Runs the built app as a child while keeping Saci alive to stop the
-      # Vite process on exit. Returns the app's exit code (0 on INT/TERM).
+      # Returns the app's exit code (0 on INT/TERM), stopping Vite on exit.
       def self.supervise_app(bin : String, env : Hash(String, String), output : IO = STDOUT) : Int32
         child = Process.new(bin, env: env, output: output, error: STDERR)
         shutting_down = false

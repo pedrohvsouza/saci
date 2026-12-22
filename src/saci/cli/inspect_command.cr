@@ -1,12 +1,10 @@
 module Saci
   module CLI
-    # `saci routes` / `runner` / `console` / `db:seed` (Task D: CLI gaps).
+    # `saci routes` / `runner` / `console` / `db:seed`.
     #
-    # All four share one rule: the web server is never booted. `routes` is
-    # a static parse (no compile at all); `runner`/`console`/`db:seed`
-    # compile a temp wrapper under `tmp/` (deleted after, Db.run pattern)
-    # that loads models + connects the DB, then runs code — the Rails
-    # runner/seeds equivalent and the only way to run ops scripts.
+    # The web server is never booted. `routes` is a static parse (no compile);
+    # `runner`/`console`/`db:seed` compile a temp wrapper under `tmp/` (deleted
+    # after) that loads models + connects the DB, then runs code.
     module Inspect
       # `saci routes` — prints `VERB PATH -> Controller#action` WITHOUT
       # booting the server (or compiling anything).
@@ -91,7 +89,7 @@ module Saci
         end
 
         # `--grep PATTERN` filters the combined "VERB PATH TARGET" line
-        # (case-insensitive regular expression, Rails `routes --grep`).
+        # (case-insensitive regular expression).
         def self.filter(rows : Array(Row), pattern : String) : Array(Row)
           regex = begin
             Regex.new(pattern, Regex::Options::IGNORE_CASE)
@@ -241,8 +239,7 @@ module Saci
 
       # `saci runner -e CODE` / `saci runner FILE [args] [-- crystal flags]`
       # — runs code/file in app context (models loaded, DB connected, server
-      # never booted). The Rails runner equivalent; this is how apps run
-      # seeds and ops scripts. Compiles a temp wrapper under `tmp/`
+      # never booted). Compiles a temp wrapper under `tmp/`
       # (deleted after, Db.run pattern). Args after the file are passed
       # through as ARGV; everything after `--` is forwarded to `crystal`
       # as compiler flags.
@@ -394,7 +391,7 @@ module Saci
 
         # Driver require, plus every opt-in feature the app's entrypoint
         # requires (models may declare geometry columns, job classes, ...).
-        # `saci/geo` stays last for the historical runner line shape.
+        # `saci/geo` stays last to keep the runner require order stable.
         def self.driver_require_line(name : String) : String
           line = New.db_driver_require(db_kind(name))
           features = optional_features(name)

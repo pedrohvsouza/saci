@@ -104,7 +104,6 @@ module Saci
         old_snapshot.any? { |path, mtime| new_snapshot[path]? != mtime }
       end
 
-      # Paths added, removed or modified between two snapshots, sorted.
       def self.diff_paths(old_snapshot : Snapshot, new_snapshot : Snapshot) : Array(String)
         paths = [] of String
         old_snapshot.each do |path, mtime|
@@ -153,7 +152,6 @@ module Saci
         ok
       end
 
-      # Atomically moves the staging binary into place.
       def self.promote_binary(bin_path : String) : Nil
         staging = staging_path(bin_path)
         File.rename(staging, bin_path)
@@ -276,7 +274,6 @@ module Saci
         output.flush
       end
 
-      # Blocks until the child dies, files change, or shutdown is requested.
       private def self.monitor(child : Process, baseline : Snapshot, interval : Float64, shutdown_flag : -> Bool) : Symbol
         loop do
           return :shutdown if shutdown_flag.call
@@ -286,8 +283,7 @@ module Saci
         end
       end
 
-      # Blocks until files change or shutdown is requested. Returns the
-      # fresh baseline.
+      # Blocks until files change or shutdown is requested.
       private def self.wait_for_change(baseline : Snapshot, interval : Float64, shutdown_flag : -> Bool) : Snapshot
         loop do
           return baseline if shutdown_flag.call

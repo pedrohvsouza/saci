@@ -168,8 +168,6 @@ module Saci
         write(File.join(dir, "spec", "system", ".gitkeep"), "")
         write(File.join(dir, "spec", "fixtures", ".gitkeep"), "")
 
-        # Rails-like operating surface. Tests are Crystal specs, not minitest:
-        # the directories above mirror test/{controllers,models,...}.
         write(File.join(dir, "public", "400.html"), public_error_page(400, "Bad Request"))
         write(File.join(dir, "public", "404.html"), public_error_page(404, "Not Found"))
         write(File.join(dir, "public", "422.html"), public_error_page(422, "Unprocessable Content"))
@@ -682,10 +680,6 @@ module Saci
         end
       end
 
-      # Saci boots from this Crystal file; there is intentionally no
-      # `config.ru` (Saci is not Rack) and no generated `Rakefile` (tasks are
-      # `saci db:migrate`, `saci db:seed`, ...). Keep the comment so new
-      # contributors do not hunt for either.
       def self.entrypoint(name : String, db : String = "sqlite", geo : Bool = false) : String
         ndb = normalize_db(db)
         url_default = db_url_default(name, ndb, "\#{env_name}")
@@ -771,10 +765,9 @@ module Saci
         CRYSTAL
       end
 
-      # Dependency-free liveness/readiness endpoint (Rails' `GET /up`).
-      # Registered as an explicit route so it works even when the framework
-      # build has no health middleware, and the built-in middleware yields to
-      # this route when it is present.
+      # Dependency-free liveness/readiness endpoint. Registered as an explicit
+      # route so it works even when the framework build has no health
+      # middleware, and the built-in middleware yields to this route.
       def self.health_controller : String
         <<-CRYSTAL
         class HealthController < ApplicationController
@@ -787,8 +780,7 @@ module Saci
         CRYSTAL
       end
 
-      # App-wide parents for jobs, mailers and channels (Rails' ApplicationJob
-      # / ApplicationMailer / ApplicationCable::Channel). Generators subclass
+      # App-wide parents for jobs, mailers and channels. Generators subclass
       # these, so `Saci::` appears once per kind, as in ApplicationRecord.
       def self.application_job : String
         <<-CRYSTAL
@@ -1015,7 +1007,6 @@ module Saci
       end
 
       # Conventional seed starter (kept in sync with CLI::Inspect::Seed.template).
-      # Run with: saci db:seed
       def self.seed_file : String
         <<-CRYSTAL
         # db/seed.cr — conventional seed file.
@@ -1162,9 +1153,9 @@ module Saci
         SH
       end
 
-      # Mirrors `bin/ci` in Rails 8: `config/ci.cr` is the pipeline when the
-      # global Saci binary is available; a plain `crystal spec` remains the
-      # fallback so a fresh checkout still works without `saci` installed.
+      # `config/ci.cr` is the pipeline when the global Saci binary is
+      # available; a plain `crystal spec` remains the fallback so a fresh
+      # checkout still works without `saci` installed.
       # Opt into multithreaded specs with SACI_EXECUTION_CONTEXT=1 or
       # `bin/ci --execution-context`.
       def self.bin_ci : String
@@ -1220,9 +1211,8 @@ module Saci
         SH
       end
 
-      # Saci does not bundle an HTTP/2 proxy (Rails' Thruster) or Kamal's
-      # proxy. Do not pretend otherwise: this script only documents the
-      # supported topology and the generated deploy files.
+      # Saci does not bundle an HTTP/2 proxy or Kamal's proxy; this script
+      # only documents the supported topology and the generated deploy files.
       def self.bin_thrust : String
         <<-SH
         #!/usr/bin/env bash
@@ -1300,10 +1290,9 @@ module Saci
         SH
       end
 
-      # `database.yml` follows Rails' shape but uses Saci adapter names
-      # (`sqlite3`, `postgres`, `mysql`). The `default:` anchor keeps the four
-      # env sections small; `Saci::ConfigFile` interpolates `<%= ENV[...] %>`
-      # before YAML parsing.
+      # `database.yml` uses Saci adapter names (`sqlite3`, `postgres`, `mysql`).
+      # The `default:` anchor keeps the four env sections small;
+      # `Saci::ConfigFile` interpolates `<%= ENV[...] %>` before YAML parsing.
       def self.database_yml(name : String, db : String = "sqlite", *, port : Int32? = nil) : String
         ndb = normalize_db(db)
         adapter = case ndb

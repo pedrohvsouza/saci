@@ -1,9 +1,9 @@
 module Saci
   module CLI
-    # `saci db:schema:dump [--all]` / `saci db:schema:load`.
-    # Rails `schema.rb` equivalent: dump writes a standalone runnable
-    # `db/schema.cr` (adapter-aware data + loader call, portable across
-    # SQLite / PostgreSQL / MySQL); load replays it with `crystal run`.
+    # `saci db:schema:dump [--all]` / `db:schema:load`. Dump writes a
+    # standalone runnable `db/schema.cr` (adapter-aware data + loader call,
+    # portable across SQLite / PostgreSQL / MySQL); load replays it with
+    # `crystal run`.
     #
     # Like `Db`, this shells out to committed/temp runner scripts rather
     # than booting the app: dump connects exactly like `db/migrate.cr`
@@ -16,7 +16,7 @@ module Saci
     # own section of `db/schema.cr`, and loading re-establishes each
     # one the same way. With `--database=NAME`, only that named database
     # (whose migrations live in `db/<name>_migrate/`) is dumped, into its
-    # own `db/<name>_schema.cr` (Rails' `<name>_schema.rb`), and
+    # own `db/<name>_schema.cr`, and
     # `db:schema:load --database=NAME` replays that file.
     module Schema
       RUNNER_PATH = File.join("tmp", ".saci-schema-dump.cr")

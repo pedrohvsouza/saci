@@ -32,7 +32,6 @@ module Saci
         io.is_a?(IO::FileDescriptor) && io.tty?
       end
 
-      # "4.2s", or "1m 07s" past a minute.
       def self.format_elapsed(span : Time::Span) : String
         seconds = span.total_seconds
         return "%.1fs" % seconds if seconds < 60
@@ -202,8 +201,6 @@ module Saci
         [] of String
       end
 
-      # `crystal build <args>`; true when it succeeded. Automatically uses
-      # `lld` when available (see `default_link_flags`).
       def self.build(args : Array(String), name : String) : Bool
         crystal = Util.crystal_bin!
         full_args = default_link_flags(args) + args
@@ -269,7 +266,6 @@ module Saci
         end
       end
 
-      # Same as `run_status`, as a CLI exit code (0 or 1).
       def self.run(entry : String, flags : Array(String) = [] of String, args : Array(String) = [] of String,
                    name : String = entry, env : Hash(String, String)? = nil,
                    output : Process::Stdio = Process::Redirect::Inherit) : Int32
@@ -337,8 +333,6 @@ module Saci
         digest.hexfinal[0, 16]
       end
 
-      # Files under the current directory that can end up in a binary,
-      # sorted.
       def self.input_files : Array(String)
         files = [] of String
         seen = Set(String).new

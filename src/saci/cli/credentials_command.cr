@@ -134,7 +134,6 @@ module Saci
         end
       end
 
-      # Decrypted YAML text (empty mapping when nothing stored yet).
       def self.decrypted_yaml : String
         data = Saci::Credentials.read
         data.empty? ? "{}\n" : data.to_yaml
