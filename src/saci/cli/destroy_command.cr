@@ -1,6 +1,6 @@
 module Saci
   module CLI
-    # `saci destroy KIND NAME` — inverse of the generators (G115).
+    # `saci destroy KIND NAME` — inverse of the generators.
     #
     # Safety rules (documented because Rails' destroy is unconditional):
     # * only files the matching generator owns are considered;

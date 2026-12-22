@@ -1,6 +1,6 @@
 module Saci
   module CLI
-    # `saci ci` — runs the app's local CI script (G121).
+    # `saci ci` — runs the app's local CI script.
     #
     # `config/ci.cr` (or `config/ci.rb`, copied to a temp `.cr` because
     # Crystal only requires `.cr`) registers steps with `Saci::CI.step` /
