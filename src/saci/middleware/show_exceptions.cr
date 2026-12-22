@@ -96,7 +96,7 @@ module Saci
         if app.nil?
           # Built-in production pages only; the local development error page
           # keeps precedence when detailed exceptions are enabled.
-          if Saci.show_detailed_exceptions? && Middleware.local_request?(context.request)
+          if Saci.show_detailed_exceptions? && Middleware.local_request?(context.request) && Middleware.wants_html?(context.request)
             return call_next(context)
           end
           app = Saci::Exceptions.default_app

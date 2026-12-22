@@ -1744,18 +1744,15 @@ module Saci
     private def render_server_error(context : HTTP::Server::Context, request : HTTP::Request, path : String, ex : Exception) : Nil
       return if context.response.@wrote_headers
       context.response.status_code = 500
-      if Saci.show_detailed_exceptions?
-        context.response.content_type = "text/html; charset=utf-8"
-        backtrace = (ex.backtrace? || [] of String).first(15).map { |line| HTML.escape(line) }.join("<br>")
-        context.response.print(<<-HTML)
-          <html><head><title>#{HTML.escape(ex.class.to_s)} (Saci dev page)</title></head>
-          <body style="font-family: monospace; padding: 2em">
-          <h1>#{HTML.escape(ex.class.to_s)}</h1>
-          <p><strong>#{HTML.escape(request.method)} #{HTML.escape(path)}</strong></p>
-          <p>#{HTML.escape(ex.message || "")}</p>
-          <pre>#{backtrace}</pre>
-          </body></html>
-          HTML
+      if Saci.show_detailed_exceptions? && Middleware.local_request?(request) && Middleware.wants_html?(request)
+        response = context.response
+        response.content_type = "text/html; charset=utf-8"
+        response.headers.delete("Content-Encoding")
+        response.headers.delete("Content-Length")
+        response.headers.delete("ETag")
+        response.headers.delete("Last-Modified")
+        response.headers.delete("Content-Security-Policy")
+        response.print(Exceptions.dev_page(context, ex, 500))
       else
         context.response.content_type = "application/json"
         context.response.print({error: "Internal Server Error"}.to_json)
