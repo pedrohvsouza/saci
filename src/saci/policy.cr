@@ -157,8 +157,7 @@ module Saci
 
   # Base policy class. Associate it with a model through `resource Post`;
   # scopes override `resolve(scope)`. Policies are non-generic so the same
-  # class name can be used as the base for every resource (Crystal has no
-  # "generic and non-generic class with the same name").
+  # class name works for every resource.
   class Policy
     class Rule
       getter action : String
@@ -230,8 +229,8 @@ module Saci
       raise Authorization::NotAuthorizedError.new(action.to_s, normalize_resource(resource))
     end
 
-    # Row-level scope. Override via the `scope do ... end` macro; the base
-    # implementation is intentionally a no-op.
+    # Row-level scope. Override via the `scope do ... end` macro; base is a
+    # no-op.
     def resolve(scope : Saci::Record::Query(T)) : Saci::Record::Query(T) forall T
       scope
     end

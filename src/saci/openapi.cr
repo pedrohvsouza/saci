@@ -2,20 +2,11 @@ require "json"
 require "./router"
 
 module Saci
-  # Minimal OpenAPI 3 document builder (G302).
-  #
-  # It intentionally only emits what the router can prove at runtime: HTTP
-  # method, path template, and path parameter names. Controller/action names
-  # and request/response schemas are not retained by `Saci::Router::Route`,
-  # so `operationId`/`summary` are derived from the method and path instead
-  # of pretending to know the handler.
+  # Minimal OpenAPI 3 document builder. Only emits what the router knows at
+  # runtime: HTTP method, path template, and path parameter names.
   #
   # ```
-  # router = Saci::Router.new
-  # router.get "/posts/:id", PostsController, :show
-  #
-  # puts Saci::OpenAPI.json(router, title: "Blog API", version: "1.0.0")
-  # File.write("openapi.json", Saci::OpenAPI.json(router))
+  # File.write("openapi.json", Saci::OpenAPI.json(router, title: "Blog API"))
   # ```
   module OpenAPI
     def self.document(

@@ -6,31 +6,23 @@ require "json"
 require "socket"
 
 module Saci
-  # Browser-driven system tests: boots the real router over HTTP and
-  # drives a headless Chrome/Chromium through the DevTools protocol, with
-  # a Capybara-flavored DSL.
+  # Browser-driven system tests: boots the real router over HTTP and drives
+  # headless Chrome/Chromium through the DevTools protocol with a
+  # Capybara-flavored DSL.
   #
   # ```
   # Saci::SystemTest.serve(router) do |page|
   #   page.visit "/login"
   #   page.fill_in "Email", with: "ada@example.com"
-  #   page.fill_in "Password", with: "secret123"
   #   page.click_on "Sign in"
   #   page.assert_text "Welcome"
-  #   page.assert_selector "h1"
   # end
   # ```
   #
-  # Chrome comes from `CHROME_BIN` or the usual `google-chrome` /
-  # `chromium` commands. `SystemTest.available?` tells specs whether to
-  # run or mark the example pending. Each test launches one browser; use
-  # `Saci::SystemTest.serve` so it is closed even when an assertion fails.
-  #
-  # The implementation uses `Runtime.evaluate` for most DOM queries and
-  # the DevTools DOM domain only to set file inputs. Native JS dialogs
-  # (`alert`, `confirm`, `prompt`) are accepted automatically so they do
-  # not block `click_on`; call `dismiss_dialog` before the action to
-  # dismiss the next one.
+  # Chrome comes from `CHROME_BIN` or `google-chrome`/`chromium`;
+  # `SystemTest.available?` tells specs whether to run. `serve` closes the
+  # browser even on failure. Native JS dialogs are accepted automatically
+  # unless `dismiss_dialog` is called before the action.
   class SystemTest
     class Error < Exception
     end
@@ -189,12 +181,9 @@ module Saci
       raise Error.new("No option #{value.inspect} for #{field.inspect}") unless selected
     end
 
-    # Attaches the file at *path* to a file input found by label text,
-    # name, id or placeholder.
-    #
-    # Uses `DOM.setFileInputFiles`. When the browser cannot read *path*
-    # (sandboxed browsers such as the Chromium snap see a private `/tmp`),
-    # it falls back to assigning a `File` through `DataTransfer`.
+    # Attaches the file at `path` to an input found by label/name/id/
+    # placeholder. Falls back to `DataTransfer` when the browser cannot read
+    # host temp files (e.g. snap Chromium).
     def attach_file(field : String, path : String) : Nil
       absolute = File.expand_path(path)
       raise Error.new("File not found: #{path}") unless File.file?(absolute)
@@ -344,8 +333,6 @@ module Saci
       FileUtils.rm_rf(@profile)
     end
 
-    # --- internals ---------------------------------------------------
-
     private def toggle_checkbox(field : String, checked : Bool) : Nil
       changed = evaluate_bool(<<-JS)
       (() => {
@@ -360,8 +347,7 @@ module Saci
       raise Error.new("No checkbox matching #{field.inspect}") unless changed
     end
 
-    # Size of the file currently selected in the input matching *selector*,
-    # or -1 when the input is empty.
+    # Selected file size in the matching input, or -1 when empty.
     private def file_input_size(selector : String) : Int64
       result = evaluate(<<-JS)
       (() => {
@@ -372,7 +358,7 @@ module Saci
       result["value"]?.try(&.as_i64?) || -1_i64
     end
 
-    # In-page fallback for browsers that cannot read the host's temp files.
+    # Fallback for browsers that cannot read host temp files.
     private def fill_file_input_via_data_transfer(field : String, absolute : String) : Nil
       encoded = Base64.strict_encode(File.read(absolute))
       filename = File.basename(absolute)
@@ -524,9 +510,8 @@ module Saci
       id
     end
 
-    # Runs handlers for DevTools events that arrive while a command is in
-    # flight. Native dialogs must be answered here: Chrome blocks the
-    # renderer until `Page.handleJavaScriptDialog` arrives.
+    # Handles DevTools events arriving mid-command; native dialogs must be
+    # answered here or Chrome blocks the renderer.
     private def dispatch_event(message : JSON::Any) : Nil
       case message["method"]?.try(&.as_s)
       when "Page.javascriptDialogOpening"
@@ -598,9 +583,8 @@ module Saci
       args
     end
 
-    # Chrome picks a free port itself (no race for a port chosen up front)
-    # and reports it in DevToolsActivePort and on stderr; sandboxed builds
-    # such as snap's Chromium only show the stderr line.
+    # Chrome picks a free port and reports it in DevToolsActivePort or stderr;
+    # snap Chromium only shows the stderr line.
     private def self.wait_for_page(process : Process, profile : String, timeout : Time::Span, log : IO::Memory) : {Int32, String}
       deadline = Time.instant + [timeout, 10.seconds].max
       port_file = File.join(profile, "DevToolsActivePort")

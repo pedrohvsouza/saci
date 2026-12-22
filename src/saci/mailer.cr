@@ -13,7 +13,7 @@ require "./mailer/providers"
 require "./mailer/view_helpers"
 
 module Saci
-  # ActionMailer-style mailers (file/test/sendmail/SMTP delivery).
+  # Mailer classes with file/test/sendmail/SMTP/HTTP delivery.
   #
   # ```
   # class UserMailer < Saci::Mailer::Base
@@ -28,36 +28,13 @@ module Saci
   # end
   #
   # UserMailer.welcome("a@b.c").deliver_now
-  # UserMailer.welcome("a@b.c").deliver_later # via Saci::Job
   # UserMailer.welcome("a@b.c").deliver_later(wait: 5.minutes)
-  # UserMailer.welcome("a@b.c").deliver_later(wait_until: at, queue: "mailers")
   # ```
   #
-  # Configure SMTP once at boot (`:smtp` adapter):
-  #
-  # ```
-  # Saci::Mailer.delivery_adapter = :smtp
-  # Saci::Mailer.smtp_settings = Saci::Mailer::SmtpSettings.new(
-  #   host: "smtp.example.com", port: 587,
-  #   username: "user", password: "secret", tls: :auto)
-  # ```
-  #
-  # HTTP providers use `delivery_method =` (or the older
-  # `delivery_adapter =`) plus env credentials:
-  #
-  # ```
-  # Saci::Mailer.delivery_method = :sendgrid # SENDGRID_API_KEY
-  # Saci::Mailer.delivery_method = :mailgun  # MAILGUN_API_KEY + MAILGUN_DOMAIN
-  # Saci::Mailer.delivery_method = :postmark # POSTMARK_API_KEY
-  # Saci::Mailer.delivery_method = :ses      # AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY
-  # ```
-  #
-  # Attachments can be added before calling `mail`:
-  #
-  # ```
-  # attachments["report.pdf"] = {mime_type: "application/pdf", path: path}
-  # attachments.inline["logo.png"] = {mime_type: "image/png", content: png}
-  # ```
+  # Configure with `Saci::Mailer.delivery_method` (`:file`, `:test`,
+  # `:sendmail`, `:smtp`, `:sendgrid`, `:mailgun`, `:postmark`, `:ses`);
+  # SMTP uses `smtp_settings = SmtpSettings.new(...)`. Add attachments with
+  # `attachments["report.pdf"] = {mime_type: ..., path: ...}`.
   module Mailer
     @@delivery_adapter : Symbol = :file
     @@adapter_mutex = Mutex.new
@@ -115,14 +92,8 @@ module Saci
       @@deliveries_mutex.synchronize { @@deliveries << mail }
     end
 
-    # Named mailer layouts (`layout "mailer"` in a mailer class wraps the
-    # text/html parts with the registered templates' `<%= content %>`).
-    #
-    # ```
-    # Saci::Mailer.register_layout("mailer",
-    #   text: "== MyApp ==\n<%= content %>",
-    #   html: "<div class=\"mail\"><%= content %></div>")
-    # ```
+    # Named mailer layouts; `layout "mailer"` wraps parts with registered
+    # templates' `<%= content %>`.
     alias LayoutEntry = NamedTuple(text: String?, html: String?)
 
     @@layouts = {} of String => LayoutEntry
@@ -140,15 +111,8 @@ module Saci
       @@layouts_mutex.synchronize { @@layouts.clear }
     end
 
-    # File-based layout registration for apps that keep mailer layouts on
-    # disk. Files are read once (at registration); pass a placeholder
-    # `<%= content %>` to position the body (otherwise the body is appended).
-    #
-    # ```
-    # Saci::Mailer.register_layout_file("mailer",
-    #   text_path: "app/views/layouts/mailer.text",
-    #   html_path: "app/views/layouts/mailer.html")
-    # ```
+    # Registers layouts from files on disk, read once. Pass `<%= content %>`
+    # to position the body (otherwise the body is appended).
     def self.register_layout_file(name : String, *, text_path : String? = nil, html_path : String? = nil) : Nil
       text = text_path ? File.read(text_path) : nil
       html = html_path ? File.read(html_path) : nil
@@ -167,12 +131,8 @@ module Saci
       )
     end
 
-    # RFC 2047 encoded-word subject handling. In-memory `Mail#subject`
-    # stays readable Unicode; the wire form (`to_mime`, hence the
-    # `:file`/`:sendmail`/`:smtp` adapters) uses `encode_subject`:
-    # pure-ASCII subjects are folded at 75 chars, anything else becomes
-    # `=?UTF-8?B?...?=` words folded at 75 chars. `decode_subject`
-    # reverses the encoding (B and Q words).
+    # Encodes the subject as RFC 2047 encoded-words at 75 chars for the wire:
+    # pure-ASCII subjects are folded, anything else becomes `=?UTF-8?B?...?=`.
     def self.encode_subject(subject : String) : String
       clean = subject.includes?('\r') || subject.includes?('\n') ? subject.gsub(/\r\n|\r|\n/, " ") : subject
       return fold_ascii_subject(clean) if clean.ascii_only?
@@ -254,8 +214,6 @@ module Saci
       String.new(io.to_slice)
     end
 
-    # Folds a pure-ASCII header value so every emitted line (including
-    # the `Subject: ` prefix on the first) stays within 75 chars.
     private def self.fold_ascii_subject(clean : String) : String
       return clean if "Subject: ".size + clean.size <= 75
       lines = [] of String
@@ -291,9 +249,7 @@ module Saci
     @@date_header_second = -1_i64
     @@date_header_value = ""
 
-    # RFC 2822 date header for the current UTC second. Cached per second:
-    # the header has one-second resolution and mails are commonly built in
-    # bursts, so formatting is shared instead of re-allocated per message.
+    # RFC 2822 date header for the current UTC second (cached per second).
     def self.date_header : String
       @@date_header_mutex.synchronize do
         now = Time.utc
@@ -413,13 +369,12 @@ module Saci
         end
       end
 
-      # Wire-ready (RFC 2047, folded at 75 chars) Subject header value.
+      # Wire-ready subject header value.
       def encoded_subject : String
         Mailer.encode_subject(@subject)
       end
 
-      # Decodes RFC 2047 encoded-words in `#subject` (round-trips
-      # `#encoded_subject`; equals `#subject` for readable in-memory mail).
+      # Decodes RFC 2047 encoded-words in the subject.
       def decoded_subject : String
         Mailer.decode_subject(@subject)
       end
@@ -497,7 +452,7 @@ module Saci
         )
       end
 
-      # Strips CR/LF so custom headers can never inject extra MIME lines.
+      # Strips CR/LF to prevent MIME header injection.
       private def sanitize_header(value : String) : String
         return value unless value.includes?('\r') || value.includes?('\n')
         value.gsub(/\r\n|\r|\n/, " ")
@@ -745,8 +700,8 @@ module Saci
     class Base
       extend Saci::Mailer::ViewHelpers
 
-      # Draft accessors used from callbacks and mail actions. They are
-      # fiber-local, so concurrent deliveries never share headers/attachments.
+      # Fiber-local draft state; concurrent deliveries never share
+      # headers/attachments.
       def self.params : Saci::Mailer::Params
         Saci::Mailer::Context.current.try(&.params) || Saci::Mailer::Params.empty
       end
@@ -787,17 +742,15 @@ module Saci
         nil
       end
 
-      # Wraps the text/html parts with the named layout (registered via
-      # `Saci::Mailer.register_layout`). Each kind uses its own template;
-      # missing kinds pass through unwrapped, as do unknown layout names.
+      # Wraps parts with the named layout; missing kinds or unknown layout
+      # names pass through unwrapped.
       macro layout(name)
         def self.mailer_layout_name : String?
           {{name}}
         end
       end
 
-      # File-based layout: loads `<directory>/<name>.text` and
-      # `<directory>/<name>.html` (either may be missing).
+      # Loads `<directory>/<name>.text` and `.html` (either may be missing).
       macro layout_file(name, directory = "app/views/layouts/mailer")
         {% layout_name = name.is_a?(StringLiteral) ? name.string : name.id.stringify %}
         {% layout_dir = directory.is_a?(StringLiteral) ? directory.string : directory.id.stringify %}
@@ -847,7 +800,7 @@ module Saci
         end
       end
 
-      # Convenience for code that used a separate deliver hand-off.
+      # Delivers a built mail now.
       def self.deliver(mail : Mail) : Nil
         mail.deliver_now
       end
@@ -866,9 +819,7 @@ module Saci
         {ctx, created}
       end
 
-      # Creates/adopts a fiber-local context, runs before/after callbacks, and
-      # tears down a context that this mail build owns. Forwarding the block
-      # with `yield` avoids allocating a Proc for the common no-around case.
+      # Runs callbacks with a fiber-local context, tearing down one it owns.
       private def self.__saci_run_mail(action : String?, & : -> Mail) : Mail
         ctx, created = __saci_prepare_mail_context(action)
         begin
@@ -966,23 +917,15 @@ module Saci
       end
     end
 
-    # Dev-only mailer previews (Rails-style, without the Rails path).
+    # Dev-only mailer previews.
     #
     # ```
     # Saci::Mailer::Preview.register("welcome") { UserMailer.welcome("demo@example.com") }
-    #
-    # router = Saci::Router.new.draw do |r|
-    #   r.get "/saci/mailers", Saci::Mailer::PreviewController, :index
-    #   r.get "/saci/mailers/:name", Saci::Mailer::PreviewController, :show
-    # end
     # ```
     #
-    # Deliberately mounted at `/saci/mailers` rather than
-    # `/rails/mailers*` to avoid confusion with Rails. Enabled by
-    # default outside production (`Preview.enabled = Saci.env !=
-    # "production"`); both actions 404 when disabled. No auth is
-    # built-in — put the routes behind an admin gate if you enable
-    # them outside development.
+    # Enabled by default outside production (`Preview.enabled = Saci.env !=
+    # "production"`); both actions 404 when disabled. No built-in auth — put
+    # the routes behind an admin gate if enabled outside development.
     module Preview
       @@mutex = Mutex.new
       @@entries = {} of String => Proc(Mail)

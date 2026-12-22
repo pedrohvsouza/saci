@@ -3,28 +3,22 @@ require "uri"
 require "./i18n"
 
 module Saci
-  # Kaminari/pagy-like pagination over `Saci::Record::Query`.
+  # Pagination over `Saci::Record::Query`.
   #
   # ```
   # page = Saci::Pagination.paginate(
   #   Post.where(published: true).order(created_at: :desc),
-  #   page: params.int("page", 1) || 1, # non-numeric query values fall back
-  #   per_page: 25                      # to the default via `params.int`
+  #   page: params.int("page", 1) || 1,
+  #   per_page: 25
   # )
   # page.records     # => Array(Post) for the current page
   # page.total_count # => Int64 across all pages
   # render html: Saci::Pagination.paginate_nav(page, "/posts")
   # ```
   #
-  # `paginate` accepts `Int` only — non-numeric input is the caller's job
-  # (`params.int("page", 1) || 1` returns the fallback for missing or
-  # non-numeric values). Out-of-range pages clamp to the last page;
-  # `per_page` clamps to `1..max_per_page` (default `MAX_PER_PAGE`, 100;
-  # values below 1 fall back to `DEFAULT_PER_PAGE`).
-  #
-  # Exactly two queries run per call: one `COUNT(*)` (filters/joins apply,
-  # `ORDER`/`LIMIT`/`OFFSET` do not — same as `Query#count`) and one page
-  # fetch. Filters and ordering on the given query are preserved.
+  # `paginate` accepts `Int` only. Out-of-range pages clamp to the last page;
+  # `per_page` clamps to `1..max_per_page` (default 100). Runs exactly two
+  # queries: `COUNT(*)` and one page fetch, preserving filters and ordering.
   module Pagination
     MAX_PER_PAGE     = 100
     DEFAULT_PER_PAGE =  25
@@ -61,12 +55,9 @@ module Saci
       Page(T).new(records, total, total_pages, current, pp, next_page, prev_page)
     end
 
-    # Paginates a raw SQL `SELECT` with positional *args* (same bind values
-    # as `Record.select_all`). The total comes from a wrapped `COUNT(*)`, so
-    # grouped and aggregate queries work; the page slice is the original
-    # statement plus `LIMIT`/`OFFSET`. Rows are returned as
-    # `Hash(String, Record::Value)` by default; pass `as:` to read typed
-    # tuples or named tuples like `Record.select_rows`.
+    # Paginates a raw SQL `SELECT` with positional args. The total comes from
+    # a wrapped `COUNT(*)`; the page slice adds `LIMIT`/`OFFSET`. Rows are
+    # `Hash(String, Record::Value)` by default; pass `as:` for typed rows.
     #
     # ```
     # page = Saci::Pagination.paginate_sql(
@@ -74,7 +65,6 @@ module Saci
     #   [] of Saci::Record::Value,
     #   page: 2, per: 20
     # )
-    # page.records # => [{"year" => 2025_i64, "total" => 12_i64}, ...]
     # ```
     def self.paginate_sql(sql : String, args : Array = [] of Record::Value, *, page : Int = 1, per : Int = DEFAULT_PER_PAGE,
                           max_per : Int = MAX_PER_PAGE, db : DB::Database | DB::Connection = Record.connection) : Page(Hash(String, Record::Value))
@@ -116,11 +106,10 @@ module Saci
       Page(T).new(records, total, total_pages, current, pp, next_page, prev_page)
     end
 
-    # Builds a page URL for *request*, preserving its path and all query
-    # parameters except an existing `page`, which is replaced with *page*.
+    # Builds a page URL preserving path and query parameters, replacing any
+    # existing `page`.
     #
     # ```
-    # request = HTTP::Request.new("GET", "/posts?year=2026&q=x")
     # Saci::Pagination.page_url(request, 2) # => "/posts?year=2026&q=x&page=2"
     # ```
     def self.page_url(request : HTTP::Request, page : Int) : String
@@ -144,25 +133,11 @@ module Saci
       page_url(context.request, page)
     end
 
-    # Windowed page navigation (`/base`, `/base/page/N`, ...), mirroring
-    # `Saci::Views.page_numbers` semantics: first/last plus a `window`
-    # around the current page, `…` gaps, `rel="prev"`/`rel="next"` links,
-    # and the current page marked with `aria-current="page"`.
-    # `base_path` honors `:page` / `%{page}` placeholders and `?`-style
-    # query strings, exactly like `page_numbers`. Returns `""` when there
-    # is one page or less (empty result sets render nothing).
-    #
-    # Link texts go through `Saci::I18n` (see `Pagination.label`):
-    #
-    # ```yaml
-    # pt-BR:
-    #   saci:
-    #     pagination:
-    #       prev: "← Anterior"
-    #       next: "Próxima →"
-    #       gap: "…"
-    #       label: "Páginas"   # optional aria-label for the <nav>
-    # ```
+    # Windowed page navigation (`/base`, `/base/page/N`, ...): first/last plus
+    # a window around the current page, `…` gaps, `rel="prev"`/`rel="next"`
+    # links, and `aria-current="page"`. Honors `:page`/`%{page}` placeholders
+    # and `?`-style query strings. Returns `""` for one page or less. Labels
+    # come from `saci.pagination.*` I18n keys.
     def self.paginate_nav(page : Page(T), base_path : String, window : Int32 = 2) : String forall T
       total = page.total_pages
       return "" if total <= 1
@@ -199,8 +174,7 @@ module Saci
     LABEL_DEFAULTS = {prev: "« Prev", next: "Next »", gap: "…"}
 
     # HTML-escaped link text for `:prev`, `:next` or `:gap`, from
-    # `saci.pagination.<name>` in the current locale (English defaults).
-    # Shared by `paginate_nav` and `Saci::Views.page_numbers`.
+    # `saci.pagination.<name>` (English defaults).
     def self.label(name : Symbol) : String
       default = case name
                 when :prev then LABEL_DEFAULTS[:prev]
@@ -235,9 +209,6 @@ module Saci
       page.to_i32
     end
 
-    # Same URL conventions as `Saci::Views.page_numbers`: `:page` /
-    # `%{page}` placeholders, `?page=N` when a query string is present,
-    # otherwise `base` for page 1 and `base/page/N` for the rest.
     private def self.nav_url(base : String, page : Int32) : String
       if base.includes?(":page")
         base.sub(":page", page.to_s)

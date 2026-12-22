@@ -4,37 +4,21 @@ require "socket"
 require "uri"
 
 module Saci
-  # Live-request test helper for request specs — exercises the full
-  # router/controller/middleware stack over real HTTP without a deployment.
-  #
-  # A private `Saci::Configuration` can be passed so examples do not mutate the
-  # process-wide configuration:
-  #
-  # ```
-  # config = Saci::Configuration.new
-  # config.public_file_server.root = "spec/fixtures/public"
-  #
-  # Saci::TestSession.serve(router, config: config) do |app|
-  #   app.get("/assets/app.css")
-  # end
-  # ```
-  #
-  # `sign_in_as(user)` logs a user in for the following requests, the way
-  # `Controller#login` would, without posting a login form:
+  # Live-request test helper for request specs; exercises the full stack over
+  # real HTTP.
   #
   # ```
   # Saci::TestSession.serve(router) do |app|
-  #   app.sign_in_as(User.create!(email: "a@example.com", password: "secret123"))
+  #   app.sign_in_as(user)
   #   app.get("/posts").status_code.should eq(200)
   # end
   # ```
   #
-  # Cookies in `cookies` are sent with every request. Once `track_cookies`
-  # is on (`sign_in_as` turns it on), `Set-Cookie` responses update the
-  # jar like a browser, so a logout or a session rotation sticks.
-  #
-  # NOTE: the underlying `HTTP::Client` is not shareable — drive
-  # concurrent load with one client (or session) per fiber.
+  # A private `Configuration` can be passed via `config:`. `sign_in_as` writes
+  # the session `Controller#login` would and enables the cookie jar; `cookies`
+  # are sent with every request. `track_cookies` updates the jar from
+  # `Set-Cookie` responses so logout/rotation sticks.
+  # NOTE: the underlying `HTTP::Client` is not shareable; use one per fiber.
   class TestSession
     getter host : String
     getter port : Int32
@@ -140,17 +124,9 @@ module Saci
       {headers, body}
     end
 
-    # Logs `user` in for the following requests: writes the session
-    # `Controller#login` would (the id, as a String, under the scope's
-    # `session_key`, plus `session_token` when the record has one) through
-    # the active `Session.store`, puts its cookie in `cookies` and turns on
-    # `track_cookies`. Duck-typed like `login`: any object with `id` works.
-    # Signing in to another scope keeps the scopes already signed in:
-    #
-    # ```
-    # app.sign_in_as(staff, scope: :staff)
-    # app.sign_in_as(citizen, scope: :citizen)
-    # ```
+    # Logs `user` in for following requests: writes the session `login` would,
+    # stores its cookie in `cookies` and enables `track_cookies`; any object with
+    # `id` works. Signing in to another scope keeps existing scopes signed in.
     def sign_in_as(user, scope : Symbol = Saci::Auth::DEFAULT_SCOPE) : self
       config = Saci::Auth.config(scope)
       data = current_session_data
