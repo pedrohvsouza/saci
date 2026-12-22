@@ -197,8 +197,25 @@ files = Dir.glob("bench/*.cr").select { |path| File.file?(path) }.sort
 files.reject! { |path| path == "bench/check.cr" }
 fail_with "no benchmarks found under bench/" if files.empty?
 
+def default_link_flags : Array(String)
+  {% if flag?(:linux) %}
+    linker = ENV["SACI_LINKER"]?
+    return [] of String if linker == "default" || ENV["SACI_NO_LLD"]? == "1"
+    case linker
+    when "mold"
+      return Process.find_executable("mold") ? ["--link-flags=-fuse-ld=mold"] : [] of String
+    when "lld"
+      return Process.find_executable("ld.lld") ? ["--link-flags=-fuse-ld=lld"] : [] of String
+    end
+    return ["--link-flags=-fuse-ld=mold"] if Process.find_executable("mold")
+    return ["--link-flags=-fuse-ld=lld"] if Process.find_executable("ld.lld")
+  {% end %}
+  [] of String
+end
+
 work_dir = ENV["SACI_BENCH_WORK"]? || File.join(Dir.tempdir, "saci-bench-check-#{Process.pid}")
 Dir.mkdir_p(work_dir)
+link_flags = default_link_flags
 
 results = Results.new
 failed = false
@@ -211,7 +228,7 @@ files.each do |file|
   build_err = IO::Memory.new
   build_status = Process.run(
     ENV["CRYSTAL"]? || "crystal",
-    ["build", "--release", file, "-o", binary],
+    ["build", "--release"] + link_flags + [file, "-o", binary],
     output: build_out,
     error: build_err,
   )
