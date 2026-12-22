@@ -189,6 +189,10 @@ class GqlQueryType < Saci::GraphQL::ObjectType
     "world"
   end
 
+  field :contextTag, String, null: false do |_source, _args, ctx|
+    ctx["tag"].try(&.as_s) || "none"
+  end
+
   field :fromProc, String, null: false,
     resolver: ->(args : Saci::GraphQL::Arguments, ctx : Saci::GraphQL::Context) { "proc" }
 end
@@ -342,6 +346,13 @@ end
 describe "Saci::GraphQL executor" do
   before_all { gql_db_open }
   after_all { gql_db_close }
+
+  it "forwards an explicit execution context through Saci::GraphQL.execute" do
+    context = Saci::GraphQL::Context.new(GqlTestSchema.new, state: {"tag" => JSON::Any.new("from-context")})
+    result = Saci::GraphQL.execute(GqlTestSchema, "{ contextTag }", context: context)
+    result.errors.should be_empty
+    gql_data(result)["contextTag"].should eq("from-context")
+  end
 
   it "executes a simple query and a proc resolver" do
     result = GqlTestSchema.execute("{ hello fromProc }")

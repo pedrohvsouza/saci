@@ -72,11 +72,12 @@ module Saci
       variables : Hash(String, JSON::Any) | JSON::Any | String | Nil = nil,
       operation_name : String? = nil,
       root_value : Saci::GraphQL::Box? = nil,
+      context : Saci::GraphQL::Context? = nil,
       request : HTTP::Request? = nil,
       controller : Saci::Controller? = nil,
     ) : Saci::GraphQL::ExecutionResult
       schema.execute(query, variables: variables, operation_name: operation_name,
-        root_value: root_value, request: request, controller: controller)
+        root_value: root_value, context: context, request: request, controller: controller)
     end
 
     # Builds the introspection document (`{ __schema { ... } }`) result.
