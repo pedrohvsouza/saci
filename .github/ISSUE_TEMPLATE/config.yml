@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Documentation
+    url: https://github.com/pedrohvsouza/saci/tree/master/docs
+    about: Guides, the CLI reference and the upgrade guide.
+  - name: Report a security vulnerability
+    url: https://github.com/pedrohvsouza/saci/security/advisories/new
+    about: Report vulnerabilities privately, not as public issues.

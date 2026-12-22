@@ -1,0 +1,58 @@
+name: Bug report
+description: Something in Saci does not work as documented.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Security issues: do not file them here. See SECURITY.md.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: A minimal app, spec or snippet is the fastest way to a fix.
+      render: crystal
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Error output
+      description: Compiler errors, backtraces or logs.
+      render: text
+  - type: input
+    id: saci
+    attributes:
+      label: Saci version
+      placeholder: "0.14.0, or a commit"
+    validations:
+      required: true
+  - type: input
+    id: crystal
+    attributes:
+      label: Crystal version and OS
+      placeholder: "Crystal 1.22.0, Ubuntu 24.04"
+    validations:
+      required: true
+  - type: dropdown
+    id: database
+    attributes:
+      label: Database
+      options:
+        - Not database related
+        - SQLite
+        - PostgreSQL
+        - MySQL
+  - type: checkboxes
+    id: mt
+    attributes:
+      label: Runtime
+      options:
+        - label: The app is compiled with multithreading (-Dexecution_context / saci serve --mt)
