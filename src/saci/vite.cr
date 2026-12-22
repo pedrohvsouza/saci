@@ -18,11 +18,68 @@ module Saci
   # `build.manifest`): the entry script, `modulepreload` links for its
   # static imports and its CSS. With `SACI_VITE_DEV_SERVER` set (for
   # example `http://localhost:5173`), they point at the Vite dev server.
+  #
+  # `saci serve --vite` starts `npm run dev` in `frontend/` (installing
+  # dependencies when needed), detects its URL, sets `SACI_VITE_DEV_SERVER`
+  # for the app process and stops Vite when Saci exits. `--watch` uses Vite
+  # automatically when `frontend/package.json` has a `dev` script
+  # (`--no-vite` disables that, `--vite-port` sets the fallback port,
+  # default 5173).
+  #
+  # In development, when `dev_server` is set, Saci's CSP automatically
+  # allows that origin in `script-src`, `style-src` (when the policy has
+  # that directive), `connect-src`, and its `ws://`/`wss://` origin in
+  # `connect-src`. The nonce placeholder and custom policies keep working.
+  # Set `Saci::Vite.csp_auto = false` to opt out; `true` forces the behavior
+  # outside development (for example in test). The default `nil` follows
+  # the environment: enabled only in development.
   module Vite
     class_property root : String = "public/islands"
     class_property base : String = "/islands/"
     class_property default_entry : String = "src/islands.ts"
     class_property dev_server : String? = ENV["SACI_VITE_DEV_SERVER"]?.presence
+    class_property csp_auto : Bool? = nil
+
+    # Effective value of `csp_auto`: `nil` follows the environment
+    # (development only) and an explicit bool overrides it.
+    def self.csp_enabled? : Bool
+      value = csp_auto
+      value.nil? ? Saci.development? : value
+    end
+
+    # Origin (`scheme://host[:port]`) of *server*, without path or trailing
+    # slash; nil when unset. A missing scheme defaults to `http://`.
+    def self.dev_origin(server : String? = dev_server) : String?
+      return nil unless server
+      raw = server.strip
+      lower = raw.downcase
+      raw = "http://#{raw}" unless lower.starts_with?("http://") || lower.starts_with?("https://")
+      if match = raw.match(/^(https?):\/\/(\[[^\]]+\]|[^\/:?#]+)(?::(\d+))?/i)
+        scheme = match[1].downcase
+        host = match[2]
+        port = match[3]?
+        origin = "#{scheme}://#{host}"
+        if port && !((scheme == "http" && port == "80") || (scheme == "https" && port == "443"))
+          origin = "#{origin}:#{port}"
+        end
+        origin
+      else
+        raw.rstrip.rchop('/')
+      end
+    end
+
+    # WebSocket origin matching *origin* (`ws://` for HTTP, `wss://` for
+    # HTTPS).
+    def self.dev_ws_origin(origin : String? = dev_origin) : String?
+      return nil unless origin
+      if origin.starts_with?("https://")
+        "wss://#{origin[8..]}"
+      elsif origin.starts_with?("http://")
+        "ws://#{origin[7..]}"
+      else
+        origin
+      end
+    end
 
     record Chunk, file : String, imports : Array(String), css : Array(String)
 

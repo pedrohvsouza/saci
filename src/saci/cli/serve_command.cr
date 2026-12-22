@@ -1,11 +1,15 @@
 require "socket"
 require "./watch"
+require "./frontend"
 
 module Saci
   module CLI
     # `saci serve` — runs the app with `crystal run` (dev) or `--release`.
     # Everything after `--` is forwarded to `crystal run` (e.g. link flags).
     # With `--watch`, rebuilds + restarts on file changes (hot-reload).
+    # With `--vite`, starts the Vite dev server from `frontend/` and exports
+    # `SACI_VITE_DEV_SERVER` to the app. `--watch` enables `--vite`
+    # automatically when `frontend/package.json` has a `dev` script.
     # With `--mt`, compiles with multithreading and enables it at boot.
     module Serve
       alias Options = NamedTuple(
@@ -16,6 +20,9 @@ module Saci
         interval: Float64,
         mt: Bool,
         workers: Int32?,
+        vite: Bool,
+        vite_port: Int32,
+        no_vite: Bool,
         crystal_extra: Array(String),
       )
 
@@ -27,6 +34,9 @@ module Saci
         interval = Watch::DEFAULT_INTERVAL
         mt = false
         workers = nil
+        vite = false
+        vite_port = ENV["SACI_VITE_PORT"]?.try(&.to_i?) || Frontend::DEV_PORT
+        no_vite = false
         crystal_extra = [] of String
         forward = false
 
@@ -60,6 +70,16 @@ module Saci
             watch = true
           elsif a.starts_with?("--watch-interval=")
             interval = a.split("=", 2)[1].to_f
+          elsif a == "--vite"
+            vite = true
+          elsif a == "--no-vite"
+            no_vite = true
+          elsif a.starts_with?("--vite-port=")
+            vite_port = parse_vite_port(a.split("=", 2)[1])
+          elsif a == "--vite-port"
+            value = args[i + 1]? || raise Error.new("Missing value for --vite-port")
+            vite_port = parse_vite_port(value)
+            i += 1
           elsif a == "--mt"
             mt = true
           elsif a.starts_with?("--workers=")
@@ -76,7 +96,14 @@ module Saci
         end
 
         {port: port, host: host, release: release, watch: watch,
-         interval: interval, mt: mt, workers: workers, crystal_extra: crystal_extra}
+         interval: interval, mt: mt, workers: workers, vite: vite, vite_port: vite_port,
+         no_vite: no_vite, crystal_extra: crystal_extra}
+      end
+
+      def self.parse_vite_port(value : String) : Int32
+        port = value.to_i?
+        raise Error.new("Invalid --vite-port '#{value}' (expected 1..65535).") unless port && port > 0 && port <= 65535
+        port
       end
 
       def self.run(args : Array(String)) : Int32
@@ -103,27 +130,82 @@ module Saci
         end
 
         if opts[:watch]
+          vite = start_vite_if_requested(opts)
+          env["SACI_VITE_DEV_SERVER"] = vite.url if vite
           puts "Serving #{name} with hot-reload (PORT=#{opts[:port]} HOST=#{opts[:host]}#{opts[:mt] ? " MT" : ""})"
           out_path = File.join("tmp", ".saci-serve-#{name}")
-          frontend = Frontend.spawn_watch
           begin
-            Watch.serve(entry, out_path, env, build_base, opts[:interval])
+            if vite
+              Watch.serve(entry, out_path, env, build_base, opts[:interval])
+            else
+              frontend = Frontend.spawn_watch
+              begin
+                Watch.serve(entry, out_path, env, build_base, opts[:interval])
+              ensure
+                Frontend.stop(frontend)
+              end
+            end
           ensure
-            Frontend.stop(frontend)
+            Frontend.stop(vite) if vite
           end
         else
-          return 1 unless build_frontend_if_present
-          puts "Serving #{name} (PORT=#{opts[:port]} HOST=#{opts[:host]}#{opts[:mt] ? " MT" : ""})"
-          if Compile.cache?
-            bin = Compile.cached_binary(entry, build_base[2..], name, key: "serve-#{name}")
-            return 1 unless bin
-          else
-            Dir.mkdir_p("tmp")
-            bin = File.join("tmp", ".saci-serve-#{name}")
-            return 1 unless Compile.build(build_base[2..] + ["-o", bin, entry], name)
+          vite = start_vite_if_requested(opts)
+          begin
+            if vite
+              env["SACI_VITE_DEV_SERVER"] = vite.url
+            else
+              return 1 unless build_frontend_if_present
+            end
+            puts "Serving #{name} (PORT=#{opts[:port]} HOST=#{opts[:host]}#{opts[:mt] ? " MT" : ""})"
+            if Compile.cache?
+              bin = Compile.cached_binary(entry, build_base[2..], name, key: "serve-#{name}")
+              return 1 unless bin
+            else
+              Dir.mkdir_p("tmp")
+              bin = File.join("tmp", ".saci-serve-#{name}")
+              return 1 unless Compile.build(build_base[2..] + ["-o", bin, entry], name)
+            end
+            if vite
+              supervise_app(bin, env)
+            else
+              Process.exec(bin, env: env)
+            end
+          ensure
+            Frontend.stop(vite) if vite
           end
-          Process.exec(bin, env: env)
         end
+      end
+
+      # Starts Vite when `--vite` was requested, or automatically for
+      # `--watch` when `frontend/package.json` has a `dev` script (unless
+      # `--no-vite`). Prints a fallback message and returns nil otherwise.
+      def self.start_vite_if_requested(opts : Options, output : IO = STDOUT) : Frontend::DevServer?
+        requested = opts[:vite] || (opts[:watch] && !opts[:no_vite] && Frontend.dev?)
+        return nil unless requested
+        if server = Frontend.spawn_dev(Frontend::DIR, port: opts[:vite_port], output: output)
+          return server
+        end
+        output.puts %([saci] frontend/: no "dev" script — Vite dev server not started; falling back to the current frontend behavior)
+        output.flush
+        nil
+      end
+
+      # Runs the built app as a child while keeping Saci alive to stop the
+      # Vite process on exit. Returns the app's exit code (0 on INT/TERM).
+      def self.supervise_app(bin : String, env : Hash(String, String), output : IO = STDOUT) : Int32
+        child = Process.new(bin, env: env, output: output, error: STDERR)
+        shutting_down = false
+        Signal::INT.trap { shutting_down = true }
+        Signal::TERM.trap { shutting_down = true }
+        until shutting_down || child.terminated?
+          sleep 0.05.seconds
+        end
+        if shutting_down
+          Frontend.stop(child)
+          return 0
+        end
+        status = child.wait
+        status.exit_code? || 1
       end
 
       # Plain `saci serve` builds `frontend/` once before starting the app

@@ -1,6 +1,7 @@
 require "./permissions_policy"
 require "./csp_nonce"
 require "./csp_check"
+require "./vite"
 
 module Saci
   # Secure response headers, applied to every controller response unless
@@ -123,6 +124,99 @@ module Saci
       end
       apply_permissions_policy(response)
       apply_hsts(response)
+      apply_vite_dev_csp!(response)
+    end
+
+    # Allows the Vite dev server's origin in the response's CSP (and its
+    # matching ws:// origin in connect-src) in development. No-op when no
+    # dev server is configured or `Saci::Vite.csp_auto` is false.
+    def self.apply_vite_dev_csp!(response : HTTP::Server::Response) : Nil
+      server = Vite.dev_server
+      return if server.nil?
+      return unless Vite.csp_enabled?
+      origin = Vite.dev_origin(server)
+      return if origin.nil?
+      ws_origin = Vite.dev_ws_origin(origin) || origin
+      {CSP_HEADER, CSP_REPORT_ONLY_HEADER}.each do |name|
+        next unless policy = response.headers[name]?
+        updated = allow_vite_origin(policy, origin, ws_origin)
+        response.headers[name] = updated if updated != policy
+      end
+    end
+
+    # Rewrites *policy* to add *origin* to script-src/style-src/connect-src
+    # and *ws_origin* to connect-src. style-src is only created when already
+    # present; otherwise default-src carries the origin for the style
+    # fallback. Existing directive order and sources are preserved.
+    private def self.allow_vite_origin(policy : String, origin : String, ws_origin : String) : String
+      directives = [] of Tuple(String, Array(String))
+      policy.split(';').each do |part|
+        tokens = part.strip.split(/\s+/).reject(&.empty?)
+        next if tokens.empty?
+        name = tokens.shift
+        directives << {name, tokens}
+      end
+      return policy if directives.empty?
+
+      index = {} of String => Int32
+      directives.each_with_index do |(name, _), i|
+        key = name.downcase
+        index[key] = i unless index.has_key?(key)
+      end
+      default_index = index["default-src"]?
+
+      if i = index["script-src"]?
+        append_csp_source(directives[i][1], origin)
+      elsif di = default_index
+        sources = without_none(directives[di][1])
+        append_csp_source(sources, origin)
+        directives << {"script-src", sources}
+      end
+
+      if i = index["style-src"]?
+        append_csp_source(directives[i][1], origin)
+      elsif di = default_index
+        append_csp_source(directives[di][1], origin)
+      end
+
+      if i = index["connect-src"]?
+        append_csp_source(directives[i][1], origin)
+        append_csp_source(directives[i][1], ws_origin)
+      elsif di = default_index
+        sources = without_none(directives[di][1])
+        append_csp_source(sources, origin)
+        append_csp_source(sources, ws_origin)
+        directives << {"connect-src", sources}
+      end
+
+      String.build do |io|
+        directives.each_with_index do |(name, sources), i|
+          io << "; " if i > 0
+          io << name
+          unless sources.empty?
+            io << ' '
+            sources.each_with_index do |source, j|
+              io << ' ' if j > 0
+              io << source
+            end
+          end
+        end
+      end
+    end
+
+    private def self.without_none(sources : Array(String)) : Array(String)
+      sources.reject { |s| s.downcase == "'none'" }
+    end
+
+    private def self.append_csp_source(sources : Array(String), source : String) : Nil
+      return if sources.any? { |s| s == source || s == "#{source}/" }
+      sources.reject! { |s| s.downcase == "'none'" }
+      sources << source
+    end
+
+    def self.set_csp_header(response : HTTP::Server::Response, policy : String) : Nil
+      previous_def
+      apply_vite_dev_csp!(response)
     end
 
     def self.hsts : Bool?
@@ -238,6 +332,13 @@ module Saci
 
     private def __saci_set_csp_header(value : String) : Nil
       SecureHeaders.set_csp_header(response, value)
+    end
+
+    # Apply the dev server's CSP allowance after every action override
+    # (including direct response header assignments and after_actions).
+    def run_after_filters(action_name : Symbol) : Nil
+      previous_def
+      SecureHeaders.apply_vite_dev_csp!(response)
     end
 
     macro skip_csp(only = nil, except = nil)
