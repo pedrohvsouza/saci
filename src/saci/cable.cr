@@ -1357,8 +1357,10 @@ module Saci
 
       @publish_queue : ::Channel({String, String, ::Channel(Exception?)})
 
-      def initialize(@url : String = ENV.fetch("REDIS_URL", "redis://127.0.0.1:6379"), @redis_channel : String = "saci:cable")
-        super()
+      def initialize(@url : String = ENV.fetch("REDIS_URL", "redis://127.0.0.1:6379"), @redis_channel : String = "saci:cable",
+                     max_connections : Int32 = 0,
+                     message_buffer_size : Int32 = Connection::DEFAULT_MESSAGE_BUFFER_SIZE)
+        super(max_connections: max_connections, message_buffer_size: message_buffer_size)
         @info = RedisWire.parse_url(@url)
         @id = Random::Secure.hex(8)
         @pub_mutex = Mutex.new

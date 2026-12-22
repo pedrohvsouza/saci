@@ -374,6 +374,17 @@ describe "Saci::Cable Redis wire protocol" do
 end
 
 describe "Saci::Cable::RedisServer" do
+  it "forwards max_connections and message_buffer_size" do
+    srv = Saci::Cable::RedisServer.new("redis://127.0.0.1:63981", "saci:spec-options",
+      max_connections: 3, message_buffer_size: 12)
+    begin
+      srv.max_connections.should eq(3)
+      srv.message_buffer_size.should eq(12)
+    ensure
+      srv.close
+    end
+  end
+
   it "subscribes a stream's redis channel only while it has local subscribers" do
     fake = FakeCableRedis.new
     begin
