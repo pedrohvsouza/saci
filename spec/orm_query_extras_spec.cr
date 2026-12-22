@@ -318,7 +318,11 @@ describe "Saci::Record query/bulk extras" do
       QxItem.left_joins(:qx_group).count.should eq(3_i64)
       QxItem.left_outer_joins(:qx_group).count.should eq(3_i64)
       QxItem.associated(:qx_group).pluck(:sku).map(&.to_s).should eq(["a"])
+      QxItem.associated(:qx_group).count.should eq(1_i64)
       QxItem.missing(:qx_group_id).count.should eq(2_i64)
+      QxItem.distinct.count.should eq(3_i64)
+      QxItem.select(:category).distinct.count.should eq(2_i64)
+      QxItem.select(:category, :published).distinct.count.should eq(3_i64)
     end
 
     it "supports pick / ids / in_order_of / excluding" do
@@ -332,6 +336,13 @@ describe "Saci::Record query/bulk extras" do
 
     it "supports from/reselect/regroup/annotate/readonly/lock/optimizer_hints/references" do
       QxItem.from("qx_items").where(published: true).count.should eq(2_i64)
+      QxItem.distinct.__saci_count_sql(:sqlite).should eq(%(SELECT COUNT(DISTINCT "qx_items"."id") FROM "qx_items"))
+      QxItem.distinct.__saci_count_sql(:postgres).should eq(%(SELECT COUNT(DISTINCT "qx_items"."id") FROM "qx_items"))
+      QxItem.distinct.__saci_count_sql(:mysql).should eq("SELECT COUNT(DISTINCT `qx_items`.`id`) FROM `qx_items`")
+      QxItem.select(:category).distinct.__saci_count_sql(:postgres).should contain(%(COUNT(DISTINCT "qx_items"."category")))
+      QxItem.select(:category, :published).distinct.__saci_count_sql(:postgres).should contain(%(COUNT(DISTINCT ("qx_items"."category", "qx_items"."published"))))
+      QxItem.select(:category, :published).distinct.__saci_count_sql(:sqlite).should contain("SELECT DISTINCT")
+      QxItem.select(:category, :published).distinct.__saci_count_sql(:mysql).should contain("COUNT(DISTINCT ")
       partial = QxItem.select(:id).reselect(:name).first.not_nil!
       partial.name.should_not be_nil
       partial.id.should be_nil

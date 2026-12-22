@@ -184,7 +184,9 @@ Post.ids                                  # primary keys as Array(Value)
 
 `pluck` returns `Array(Saci::Record::Value)`; order, limit and offset
 apply, a single column is selected, and an encrypted column is decrypted.
-`ids` uses `pluck` on the primary key without loading models.
+`ids` uses `pluck` on the primary key without loading models. On a
+`distinct` relation, `count` counts distinct rows: the base primary key by
+default, or the selected columns when `select` is set.
 
 `group` returns a `GroupedQuery` with Rails-style hashes keyed by the group
 values. A single group column keeps its column type as the key;

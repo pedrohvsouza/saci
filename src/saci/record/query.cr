@@ -375,8 +375,7 @@ module Saci
       end
 
       # `"table"."col"` — base-table references stay unambiguous under `joins`.
-      private def qualified(col : String | Symbol) : String
-        ad = adapter
+      private def qualified(col : String | Symbol, ad : Adapter = adapter) : String
         name = col.is_a?(String) ? col : col.to_s
         table = @klass.table_name
         q = ad == :mysql ? '`' : '"'
@@ -2984,10 +2983,13 @@ module Saci
             @conditions, @order, extras_joins, extras_group_cols, extras_having, extras_annotations,
             extras_select_cols, nil, nil, extras_from_clause, extras_lock_clause)
         else
-          flags = extras_from_clause.nil? ? 0_u8 : 1_u8
+          flags = 0_u8
+          flags |= 1_u8 if @distinct_flag
+          flags |= 2_u8 unless extras_from_clause.nil?
+          flags |= 4_u8 unless __saci_eager_loads.empty?
           SqlCache::ShapeKey.new('c', adapter_code, flags, nil, nil, nil,
             @conditions, EMPTY_STRINGS, extras_joins, EMPTY_STRINGS, extras_having, extras_annotations,
-            nil, nil, nil, extras_from_clause, nil)
+            extras_select_cols, nil, nil, extras_from_clause, nil)
         end
       end
 
@@ -3136,26 +3138,66 @@ module Saci
         end
       end
 
+      private def count_distinct_exprs(ad : Adapter) : Array(String)?
+        if @distinct_flag
+          if sc = extras_select_cols
+            exprs = sc.map { |e| e.sub(/\s+AS\s+[A-Za-z_][A-Za-z0-9_]*\s*\z/i, "") }
+            return exprs unless exprs.empty?
+          end
+          return primary_key_count_exprs(ad)
+        end
+        if !__saci_eager_loads.empty? && !extras_joins.empty?
+          return primary_key_count_exprs(ad)
+        end
+        nil
+      end
+
+      private def primary_key_count_exprs(ad : Adapter) : Array(String)?
+        pk = @klass.__saci_primary_key
+        return nil unless @klass.__saci_column_names.any? { |(n, _)| n == pk }
+        [qualified(pk, ad)]
+      end
+
+      private def write_count_from(io : IO, ad : Adapter) : Nil
+        if from = extras_from_clause
+          io << from
+        else
+          Record.quote_into(io, @klass.table_name, ad)
+        end
+        write_joins_sql(io, ad)
+        write_where_sql(io, ad)
+        unless extras_having.empty?
+          io << " HAVING "
+          write_joined(io, extras_having, " AND ")
+        end
+      end
+
       private def build_count_sql(ad : Adapter) : String
         String.build do |io|
           ann = annotation_sql
           io << ann unless ann.empty?
-          if !__saci_eager_loads.empty? && !extras_joins.empty? &&
-             @klass.__saci_column_names.any? { |(n, _)| n == @klass.__saci_primary_key }
-            io << "SELECT COUNT(DISTINCT " << qualified(@klass.__saci_primary_key) << ") FROM "
+          if exprs = count_distinct_exprs(ad)
+            multi = exprs.size > 1 || exprs.any? { |e| e.includes?(",") }
+            if ad == :sqlite && multi
+              io << "SELECT COUNT(*) FROM (SELECT DISTINCT "
+              write_joined(io, exprs, ", ")
+              io << " FROM "
+              write_count_from(io, ad)
+              io << ") AS " << Record.quote("__saci_distinct_count", ad)
+            elsif ad == :postgres && multi
+              io << "SELECT COUNT(DISTINCT ("
+              write_joined(io, exprs, ", ")
+              io << ")) FROM "
+              write_count_from(io, ad)
+            else
+              io << "SELECT COUNT(DISTINCT "
+              write_joined(io, exprs, ", ")
+              io << ") FROM "
+              write_count_from(io, ad)
+            end
           else
             io << "SELECT COUNT(*) FROM "
-          end
-          if from = extras_from_clause
-            io << from
-          else
-            Record.quote_into(io, @klass.table_name, ad)
-          end
-          write_joins_sql(io, ad)
-          write_where_sql(io, ad)
-          unless extras_having.empty?
-            io << " HAVING "
-            write_joined(io, extras_having, " AND ")
+            write_count_from(io, ad)
           end
         end
       end

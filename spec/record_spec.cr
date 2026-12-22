@@ -948,7 +948,8 @@ describe "Saci::Record" do
     OrmPost.create!(title: "sel-d3", views: 3, published: false, orm_user_id: u.id)
     flags = OrmPost.where("title LIKE 'sel-d%'").select(:published).distinct.to_a.map(&.published)
     flags.compact.map(&.to_s).sort.should eq(["false", "true"])
-    OrmPost.where("title LIKE 'sel-d%'").select(:published).distinct.count.should eq(3)
+    OrmPost.where("title LIKE 'sel-d%'").select(:published).distinct.count.should eq(2)
+    OrmPost.where("title LIKE 'sel-d%'").distinct.count.should eq(3)
   end
 
   it "supports group and scalar aggregates" do

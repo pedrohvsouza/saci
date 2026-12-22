@@ -258,6 +258,19 @@ private def v014a_seed : Nil
   AaTagging.create!(aa_post_id: p3.id, aa_tag_id: t1.id)
 end
 
+private def v014a_check_distinct_counts : Nil
+  v014a_seed
+  AaPost.joins(:aa_comments).count.should eq(3)
+  AaPost.joins(:aa_comments).distinct.count.should eq(2)
+  AaPost.associated(:aa_comments).count.should eq(2)
+  AaPost.distinct.count.should eq(5)
+  AaPost.select(:title).distinct.count.should eq(5)
+  AaPost.select(:aa_author_id).distinct.count.should eq(3)
+  AaPost.where("aa_author_id IS NOT NULL").select(:aa_author_id, :title).distinct.count.should eq(4)
+  AaPost.eager_load(:aa_comments).count.should eq(5)
+  AaAuthor.eager_load(:aa_posts).count.should eq(3)
+end
+
 private def v014a_check_eager_basics : Nil
   v014a_seed
   posts = [] of AaPost
@@ -522,6 +535,10 @@ macro v014a_adapter_specs(label, conn_name, adapter)
 
     it "eager-loads associations keeping base rows" do
       Saci::Record.connected_to({{conn_name}}) { v014a_check_eager_basics }
+    end
+
+    it "counts distinct rows and selected columns" do
+      Saci::Record.connected_to({{conn_name}}) { v014a_check_distinct_counts }
     end
 
     it "keeps base rows on every eager_load fallback path" do
