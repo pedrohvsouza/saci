@@ -1045,21 +1045,9 @@ module Saci
               size: size, generated_as: generated ? generation : nil, stored: extra.includes?("stored"))
           end
         end
-        grouped = {} of String => NamedTuple(unique: Bool, cols: Array(Tuple(Int64, String)))
-        Record.query_compat(db, "SELECT index_name, non_unique, seq_in_index, column_name FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = ? AND index_name != 'PRIMARY' ORDER BY index_name, seq_in_index", [table] of Value) do |rs|
-          rs.each do
-            name = any_to_str(rs.read) || next
-            non_unique = any_to_i64(rs.read) != 0
-            seq = any_to_i64(rs.read)
-            col = any_to_str(rs.read) || next
-            entry = grouped[name]? || {unique: !non_unique, cols: [] of Tuple(Int64, String)}
-            entry[:cols] << {seq, col}
-            grouped[name] = {unique: entry[:unique], cols: entry[:cols]}
-          end
+        idxs = Introspection.indexes(db, table).map do |ix|
+          IndexInfo.new(ix.name, ix.columns, ix.unique, where: ix.where)
         end
-        idxs = grouped.map do |name, entry|
-          IndexInfo.new(name, entry[:cols].sort_by(&.[0]).map(&.[1]), entry[:unique])
-        end.sort_by!(&.name)
         columns, timestamps = extract_timestamps(cols)
         checks = Introspection.check_constraints(db, table).map { |c| CheckInfo.new(c.name, c.expression) }
         TableInfo.new(table, columns, idxs, timestamps, checks)

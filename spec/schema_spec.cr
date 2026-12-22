@@ -455,6 +455,17 @@ class SchemaMyCreateThings < Saci::Record::Migration
   end
 end
 
+class SchemaMyCreateExprIndex < Saci::Record::Migration
+  def change
+    create_table :schema_my_expr_indexes do |t|
+      t.string :email, null: false
+      t.string :name
+      t.index "lower(email)", name: "idx_my_expr_lower_email"
+      t.index :name
+    end
+  end
+end
+
 def schema_tables_equal(a : Array(Saci::Record::Schema::TableInfo), b : Array(Saci::Record::Schema::TableInfo)) : Nil
   a.map(&.name).sort.should eq(b.map(&.name).sort)
   a.each do |ta|
@@ -587,6 +598,51 @@ end
         end
         db.close
         Saci::Record.remove_connection("schema_spec_mysql")
+      end
+    end
+
+    it "introspects and round-trips MySQL expression indexes" do
+      url = ENV["MYSQL_URL"]?
+      next if url.nil?
+      db : DB::Database? = nil
+      begin
+        db = Saci::Record.establish_connection("schema_spec_mysql_expr", url)
+      rescue
+        next
+      end
+      db = db.as(DB::Database)
+      begin
+        begin
+          Saci::Record.exec_compat(db, "DELETE FROM `schema_migrations` WHERE `name` = ?", ["SchemaMyCreateExprIndex"] of Saci::Record::Value)
+        rescue
+        end
+        db.exec("DROP TABLE IF EXISTS `schema_my_expr_indexes`")
+        Saci::Record::Migrator.migrate(db, [SchemaMyCreateExprIndex] of Saci::Record::Migration.class)
+
+        idx = Saci::Record::Introspection.indexes(db, "schema_my_expr_indexes")
+        lower = idx.find! { |i| i.name == "idx_my_expr_lower_email" }
+        lower.columns.size.should eq(1)
+        lower.columns.first.downcase.should contain("lower(")
+        lower.expression?.should be_true
+        idx.find! { |i| i.name == "index_schema_my_expr_indexes_on_name" }.columns.should eq(["name"])
+
+        tables = Saci::Record::Schema.introspect(db)
+        snap = tables.find! { |t| t.name == "schema_my_expr_indexes" }
+        snap.indexes.find! { |i| i.name == "idx_my_expr_lower_email" }.columns.should eq(lower.columns)
+        dump = Saci::Record::Schema.dump(db, url)
+        dump.should contain(%Q{Saci::Record::Schema::IndexInfo.new("idx_my_expr_lower_email", ["})
+        dump.should contain(lower.columns.first.inspect)
+
+        db.exec("DROP TABLE `schema_my_expr_indexes`")
+        Saci::Record::Schema.load(db, tables)
+        Saci::Record::Schema.dump(db, url).should eq(dump)
+      ensure
+        begin
+          db.exec("DROP TABLE IF EXISTS `schema_my_expr_indexes`")
+        rescue
+        end
+        db.close
+        Saci::Record.remove_connection("schema_spec_mysql_expr")
       end
     end
   end
