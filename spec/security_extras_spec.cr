@@ -75,12 +75,8 @@ class ExtrasSessionController < Saci::Controller
   end
 
   def signed_write
-    cookies.signed(purpose: "extras", serializer: :hybrid)[:tok] = "abc123"
+    cookies.signed(purpose: "extras")[:tok] = "abc123"
     render text: "signed"
-  end
-
-  def signed_read_hybrid
-    render json: {tok: cookies.signed(purpose: "extras", serializer: :hybrid)[:tok]}
   end
 
   def signed_read_json
@@ -115,7 +111,6 @@ def extras_router : Saci::Router
     r.get "/session/profile", ExtrasSessionController, :profile
     r.post "/session/logout", ExtrasSessionController, :logout
     r.get "/cookies/signed", ExtrasSessionController, :signed_write
-    r.get "/cookies/signed_hybrid", ExtrasSessionController, :signed_read_hybrid
     r.get "/cookies/signed_json", ExtrasSessionController, :signed_read_json
     r.get "/cookies/encrypted", ExtrasSessionController, :encrypted_write
     r.get "/cookies/unseal", ExtrasSessionController, :encrypted_read
@@ -189,17 +184,14 @@ describe "cookie serializers" do
     Saci::TestSession.serve(extras_router) do |app|
       client = ExtrasCookieClient.new(app)
       client.get("/cookies/signed")
-      JSON.parse(client.get("/cookies/signed_hybrid").body)["tok"].as_s.should eq("abc123")
+      JSON.parse(client.get("/cookies/signed_json").body)["tok"].as_s.should eq("abc123")
     end
   end
 
-  it "reads legacy raw values in :hybrid mode but not in :json mode" do
+  it "ignores legacy raw values" do
     Saci::TestSession.serve(extras_router) do |app|
       legacy = Saci::Cookies.sign_with_secret("legacy-value", Saci::Secrets.secret_key_base, "extras")
       headers = HTTP::Headers{"Cookie" => "tok=#{legacy}"}
-
-      hybrid = JSON.parse(app.get("/cookies/signed_hybrid", headers).body)
-      hybrid["tok"].as_s.should eq("legacy-value")
 
       strict = JSON.parse(app.get("/cookies/signed_json", headers).body)
       (strict["tok"]?.try(&.raw)).should be_nil
@@ -213,6 +205,13 @@ describe "cookie serializers" do
     expect_raises(ArgumentError, /Unknown cookie serializer/) do
       Saci::Cookies.normalize_serializer(:yaml)
     end
+    expect_raises(ArgumentError, /removed in Saci 0\.14/) do
+      Saci::Cookies.serializer = :hybrid
+    end
+    expect_raises(ArgumentError, /removed in Saci 0\.14/) do
+      Saci::Cookies.serializer = "hybrid"
+    end
+    Saci::Cookies.serializer_supported?(:hybrid).should be_false
     Saci::Cookies.serializer_supported?(:json).should be_true
     Saci::Cookies.serializer_supported?(:marshal).should be_false
   end
@@ -236,8 +235,8 @@ describe "cookie rotations" do
     old_secret = "old-secret-123"
     Saci::Cookies.rotations = [old_secret]
     Saci::TestSession.serve(extras_router) do |app|
-      legacy = Saci::Cookies.sign_with_secret("rotated-value", old_secret, "extras")
-      resp = app.get("/cookies/signed_hybrid", HTTP::Headers{"Cookie" => "tok=#{legacy}"})
+      legacy = Saci::Cookies.sign_with_secret("rotated-value".to_json, old_secret, "extras")
+      resp = app.get("/cookies/signed_json", HTTP::Headers{"Cookie" => "tok=#{legacy}"})
       JSON.parse(resp.body)["tok"].as_s.should eq("rotated-value")
 
       rotated = extras_set_cookie(resp, "tok")
@@ -245,7 +244,7 @@ describe "cookie rotations" do
       raw = rotated.not_nil!
       verified = Saci::Cookies.verify_signed(raw, "extras")
       verified.should_not be_nil
-      Saci::Cookies.deserialize(verified.not_nil!, :hybrid).should eq("rotated-value")
+      Saci::Cookies.deserialize(verified.not_nil!, :json).should eq("rotated-value")
       Saci::Cookies.verify_signed_with_secret(raw, old_secret, "extras").should be_nil
     end
   end
