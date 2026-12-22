@@ -213,7 +213,7 @@ module Saci
     @@databases_mutex = Mutex.new
 
     # Connection URLs per database name (adapter detection; see
-    # `adapter_for_url`). `connection=` records the URL when given it.
+    # `adapter_for_url`).
     @@database_urls = {} of String => String
     @@database_adapters = Atomic(Hash(String, Adapter)).new({} of String => Adapter)
     @@database_urls_mutex = Mutex.new
@@ -245,8 +245,7 @@ module Saci
       end
     end
 
-    # Adapter of a named database (`:sqlite` when no URL was recorded —
-    # e.g. `connection=` without one — preserving single-DB behavior).
+    # Adapter of a named database (`:sqlite` when nothing was recorded for it).
     def self.adapter_for_name(name : String) : Adapter
       if adapter = @@database_adapters.get(:acquire)[name]?
         return adapter
@@ -283,11 +282,7 @@ module Saci
         if found_name
           adapter_for_name(found_name)
         else
-          case db.saci_uri.try(&.scheme).try(&.downcase)
-          when "postgres", "postgresql" then :postgres
-          when "mysql"                  then :mysql
-          else                               :sqlite
-          end
+          adapter_of_handle(db)
         end
       else
         owner = Fiber.current.__saci_tx_stack.try do |stack|
@@ -301,6 +296,25 @@ module Saci
           adapter_for_name(current_database_name)
         end
       end
+    end
+
+    private def self.adapter_of_handle(db : DB::Database) : Adapter
+      if uri = db.saci_uri
+        case scheme = uri.scheme.try(&.downcase)
+        when "postgres", "postgresql" then return :postgres
+        when "mysql"                  then return :mysql
+        when "sqlite3", "sqlite"      then return :sqlite
+        end
+      end
+      adapter : Adapter = :sqlite
+      unless db.saci_closed?
+        db.using_connection do |conn|
+          name = conn.class.name
+          adapter = :postgres if name.starts_with?("PG::")
+          adapter = :mysql if name.starts_with?("MySQL::")
+        end
+      end
+      adapter
     end
 
     # Writes a quoted identifier straight to *io* (no intermediate strings).
@@ -634,14 +648,20 @@ module Saci
     def self.connection=(db : DB::Database) : Nil
       raise ArgumentError.new("Saci::Record.connection= got a closed database; open a new one with DB.open") if db.saci_closed?
       cancel_pending_app_connection
+      adapter = adapter_of_handle(db)
       @@connection = db
-      if adapter_for_name("primary") == :sqlite
-        apply_sqlite_tuning(db, @@database_urls_mutex.synchronize { @@database_urls["primary"]? })
-      end
       @@databases_mutex.synchronize do
         updated = @@databases.get(:relaxed).dup
         updated["primary"] = db
         @@databases.set(updated, :release)
+      end
+      @@database_urls_mutex.synchronize do
+        updated = @@database_adapters.get(:relaxed).dup
+        updated["primary"] = adapter
+        @@database_adapters.set(updated, :release)
+      end
+      if adapter == :sqlite
+        apply_sqlite_tuning(db, @@database_urls_mutex.synchronize { @@database_urls["primary"]? })
       end
     end
 
@@ -651,17 +671,21 @@ module Saci
     # pool mutex in that situation).
     def self.assign_primary(db : DB::Database) : Nil
       cancel_pending_app_connection
+      adapter = adapter_of_handle(db)
       @@connection = db
       @@databases_mutex.synchronize do
         updated = @@databases.get(:relaxed).dup
         updated["primary"] = db
         @@databases.set(updated, :release)
       end
+      @@database_urls_mutex.synchronize do
+        updated = @@database_adapters.get(:relaxed).dup
+        updated["primary"] = adapter
+        @@database_adapters.set(updated, :release)
+      end
     end
 
-    # Opens a URL and assigns it as the primary database, recording the URL
-    # so the adapter is detected (unlike `connection=`, which keeps the
-    # SQLite default for backward compatibility).
+    # Opens a URL and assigns it as the primary database.
     def self.connect(url : String, search_path : String | Array(String) | Nil = nil) : DB::Database
       db = establish_connection("primary", url, search_path)
       @@connection = db

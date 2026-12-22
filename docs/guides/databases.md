@@ -26,11 +26,9 @@ Saci::Record.connect(db_url)
 `"primary"` database and records its adapter. `Record.establish_connection(name,
 url, search_path: nil)` registers any named database and returns the
 `DB::Database`; passing `"primary"` replaces the primary. `Record.connection
-= DB.open(url)` assigns a primary handle directly. Assigning a closed database raises
-`ArgumentError`. For PostgreSQL and MySQL, use `Record.connect` or
-`Record.establish_connection`: `connection=` currently classifies a
-previously unseen primary handle as SQLite and runs SQLite pragmas on it.
-`Record.adapter_for_url` detects `sqlite3:` (including `sqlite3::memory:`),
+= DB.open(url)` assigns a primary handle directly; its adapter is detected
+from the handle (URI scheme or driver class). Assigning a closed database
+raises `ArgumentError`. `Record.adapter_for_url` detects `sqlite3:` (including `sqlite3::memory:`),
 `postgres://`/`postgresql://` and `mysql://` and raises `ArgumentError` for
 any other scheme before opening anything.
 
@@ -105,8 +103,9 @@ Every SQLite connection to `:memory:` is a separate, empty database, so
 (`max_pool_size=1`) unless the URL sets one.
 
 SQLite tuning: `Record.connect`/`establish_connection` and
-`Record.connection=` install a setup hook on every current and future
-pooled SQLite connection that runs `PRAGMA journal_mode=WAL`,
+`Record.connection=` (when the assigned handle is SQLite) install a setup
+hook on every current and future pooled SQLite connection that runs
+`PRAGMA journal_mode=WAL`,
 `PRAGMA busy_timeout=5000` and `PRAGMA foreign_keys=ON`. A file-backed
 database switches to WAL; an in-memory database reports `memory` instead.
 Set `Saci::Record.sqlite_foreign_keys = false` before connecting to stop

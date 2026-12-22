@@ -876,6 +876,29 @@ end
         db2.close
       end
     end
+
+    it "classifies a live DB.open handle assigned through connection=" do
+      url = ENV["PG_URL"]?
+      next if url.nil?
+      db : DB::Database? = nil
+      begin
+        db = DB.open(url)
+      rescue
+        next
+      end
+      db = db.as(DB::Database)
+      had_primary = Saci::Record.configuration_names.includes?("primary")
+      previous = had_primary ? Saci::Record.database("primary") : nil
+      begin
+        Saci::Record.connection = db
+        Saci::Record.adapter_for_name("primary").should eq(:postgres)
+        Saci::Record.adapter_of(db).should eq(:postgres)
+        db.scalar("SELECT 1").should eq(1)
+      ensure
+        previous.try { |p| Saci::Record.assign_primary(p) }
+        db.close
+      end
+    end
   end
 {% else %}
   pending "live PostgreSQL adapter inference (set PG_URL at compile time)" do
@@ -897,6 +920,29 @@ end
       begin
         Saci::Record.adapter_of(db).should eq(:mysql)
       ensure
+        db.close
+      end
+    end
+
+    it "classifies a live DB.open handle assigned through connection=" do
+      url = ENV["MYSQL_URL"]?
+      next if url.nil?
+      db : DB::Database? = nil
+      begin
+        db = DB.open(url)
+      rescue
+        next
+      end
+      db = db.as(DB::Database)
+      had_primary = Saci::Record.configuration_names.includes?("primary")
+      previous = had_primary ? Saci::Record.database("primary") : nil
+      begin
+        Saci::Record.connection = db
+        Saci::Record.adapter_for_name("primary").should eq(:mysql)
+        Saci::Record.adapter_of(db).should eq(:mysql)
+        db.scalar("SELECT 1").should eq(1)
+      ensure
+        previous.try { |p| Saci::Record.assign_primary(p) }
         db.close
       end
     end
