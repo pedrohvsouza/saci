@@ -4,9 +4,8 @@ module Saci
     # concrete class such as `Saci::Geo::Point`). PostgreSQL receives hex
     # EWKB, which both `geometry` and `geography` columns parse, and returns
     # EWKB. Other adapters store EWKB in a BLOB, without spatial functions.
-    # Column converters for geometry columns. Non-generic so requiring
-    # `saci/geo` does not instantiate `Record::Type(T)` for every geometry
-    # type unless a model actually uses one.
+    # Non-generic so requiring `saci/geo` does not instantiate `Record::Type(T)`
+    # for every geometry type unless a model actually uses one.
     module ColumnTypes
       abstract class Base < Saci::Record::TypeBase
         abstract def matches?(geom : Geometry) : Bool

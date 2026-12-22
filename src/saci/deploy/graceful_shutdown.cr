@@ -2,7 +2,7 @@ require "http/server"
 
 module Saci
   module Deploy
-    # Drains in-flight requests on SIGTERM/SIGINT (G139).
+    # Drains in-flight requests on SIGTERM/SIGINT.
     #
     # Crystal's `HTTP::Server#close` stops accepting new connections and lets
     # already-accepted requests finish, but it does not wait for them. This
@@ -16,8 +16,8 @@ module Saci
     # ```
     #
     # There is intentionally no cluster/worker management here: Crystal has no
-    # Puma cluster mode. Run several processes behind a proxy (systemd units,
-    # Kamal replicas or Docker) and let each one drain independently.
+    # cluster mode. Run several processes behind a proxy (systemd units, Kamal
+    # replicas or Docker) and let each one drain independently.
     class GracefulShutdown
       # Wraps a handler chain, counting requests that have entered but not yet
       # returned (the response is flushed just after the handler returns).
