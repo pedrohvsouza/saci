@@ -342,7 +342,7 @@ module Saci
         @headers[name.downcase]?.try { |value| HeaderDecoder.decode(HeaderDecoder.unfold(value)) }
       end
 
-      # Alias for `text_body` (Rails' `mail.body.decoded`-style convenience).
+      # Alias for `text_body`.
       def body : String
         @text_body
       end
@@ -755,7 +755,7 @@ module Saci
       end
     end
 
-    # Rails' `Mail::Message` counterpart; a short alias for application code.
+    # Short alias for application code.
     alias Mail = Message
   end
 end

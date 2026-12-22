@@ -10,7 +10,7 @@ module Saci
     class AssertionFailed < Error
     end
 
-    # Action Mailbox/Action Mailer-flavored testing helpers.
+    # Testing helpers for inbound email and mail delivery.
     #
     # Include at the top of a spec file (or inside a `describe`):
     #
