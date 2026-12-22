@@ -1151,7 +1151,7 @@ both single-threaded and with `-Dexecution_context`.
   dbconsole/dev:cache/log:clear/tmp:clear/time:zones/restart/routes --grep`;
   `credentials:fetch`; local CI DSL; `app:update`.
 
-See [ROADMAP.md](ROADMAP.md) for what is still open.
+See [ROADMAP.md](docs/roadmap.md) for what is still open.
 
 ## 0.4.0 — Metrics, schema snapshots, Redis fan-out
 
