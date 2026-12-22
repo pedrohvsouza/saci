@@ -38,6 +38,26 @@ def with_adapter_app(name : String = "adapter_app", & : String ->) : Nil
   end
 end
 
+describe "CLI help topics" do
+  it "lists all saci new flags" do
+    help = Saci::CLI.help_text("new")
+    help.should contain("--geo")
+    help.should contain("--frontend=solid")
+    help.should contain("--devcontainer")
+  end
+
+  it "lists otp in generate help" do
+    Saci::CLI.help_text("generate").should contain("otp")
+  end
+
+  it "prints importmap help for saci help importmap" do
+    help = Saci::CLI.help_text("importmap")
+    help.should eq(Saci::CLI::ImportmapCommand.help)
+    help.should contain("importmap:install")
+    help.should contain("importmap:pin_all_from")
+  end
+end
+
 describe "Saci::CLI::Util" do
   it "validates app names" do
     Saci::CLI::Util.check_app_name!("blog").should eq("blog")

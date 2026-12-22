@@ -208,7 +208,7 @@ module Saci
     def self.help_text(topic : String?) : String
       case topic
       when "new"
-        "Usage: saci new APP_NAME [--db=sqlite|postgres|mysql] [--saci-path PATH] [--skip-shards] [--skip-git]\n\nGenerates a runnable app skeleton in ./APP_NAME (--db picks driver deps + require lines + URL defaults).\nCustom app templates (`--template`) are not supported; use `saci new` then `saci app:update` for existing apps."
+        "Usage: saci new APP_NAME [--db=sqlite|postgres|mysql] [--geo] [--frontend=solid] [--saci-path PATH] [--skip-shards] [--skip-git] [--devcontainer]\n\nGenerates a runnable app skeleton in ./APP_NAME (--db picks driver deps + require lines + URL defaults; --geo adds the PostGIS geo feature; --frontend=solid adds a SolidJS frontend; --devcontainer writes a .devcontainer setup).\nCustom app templates (`--template`) are not supported; use `saci new` then `saci app:update` for existing apps."
       when "generate", "g"
         <<-HELP
         Usage:
@@ -226,6 +226,7 @@ module Saci
           job NAME                             job (+ spec)
           mailer NAME                          mailer (+ spec)
           authentication [USER]                sessions + password reset + User model/migration
+          otp                                  OTP codes table migration
           task NAME                            lib/tasks/<name>.cr (reports:daily -> subdirs)
           helper NAME                          src/helpers/<name>_helper.cr
           test NAME                            spec/models/<name>_test.cr skeleton
@@ -262,6 +263,8 @@ module Saci
         "Usage: saci db:schema:check [--all] [--ignore=SCHEMA_OR_TABLE]...\n\nWarns when the database and the models disagree (missing tables/columns on either side). Exits 1 when drift is found, 0 when clean. With --all, checks primary + all named DBs. --ignore skips schemas or tables meant to have no models (repeatable or comma-separated)."
       when "secret"
         "Usage: saci secret\n\nPrints a random secret for SECRET_KEY_BASE."
+      when "importmap", "importmap:help", "importmap:install", "importmap:json", "importmap:pin", "importmap:pin_all_from"
+        ImportmapCommand.help
       when "routes"
         Inspect::Routes.help
       when "views:check"
