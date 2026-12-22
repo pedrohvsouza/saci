@@ -7,7 +7,7 @@ require "./record"
 module Saci
   # :nodoc:
   # Runtime DB-maintenance operations shared by the `saci db:*` commands
-  # (G39/G40/G113) and the temporary runners used for PostgreSQL/MySQL.
+  # and the temporary runners used for PostgreSQL/MySQL.
   #
   # SQLite paths run in-process (the framework already links the sqlite
   # driver); PG/MySQL commands compile a tiny runner that requires the
@@ -46,7 +46,7 @@ module Saci
       end
     end
 
-    # Migration directory per database (Rails' `migrations_paths`):
+    # Migration directory per database:
     # `db/migrate` for primary, `db/<name>_migrate` for a named one.
     def self.migrations_dir(database : String? = nil) : String
       database.nil? || database == "primary" ? "db/migrate" : "db/#{database}_migrate"
@@ -73,7 +73,7 @@ module Saci
       Saci::Record::Migrator.applied_names(db)
     end
 
-    # Rails `db:version`: the timestamp of the last applied migration.
+    # Timestamp of the last applied migration.
     # Returns "0" when nothing ran; falls back to the class name when the
     # migration file no longer exists.
     def self.version_for(applied : Array(String), entries : Array(MigrationEntry)) : String
@@ -88,7 +88,7 @@ module Saci
       io.puts "#{prefix}Current version: #{version_for(applied, entries)}"
     end
 
-    # Rails `db:migrate:status` rows. Applied migrations that no longer
+    # Rows for `db:migrate:status`. Applied migrations that no longer
     # have a file on disk are reported as `up` with their class name.
     def self.status_rows(entries : Array(MigrationEntry), applied : Array(String)) : Array(Tuple(MigrationEntry, Bool))
       rows = entries.map { |entry| {entry, applied.includes?(entry.class_name)} }
@@ -111,7 +111,7 @@ module Saci
       io.puts ""
     end
 
-    # Schema-cache snapshot (Rails `db:schema:cache:dump` equivalent).
+    # Schema-cache snapshot.
     # The file is plain YAML so it can be committed and inspected offline.
     def self.schema_cache_content(names : Array(String) = ["primary"]) : String
       String.build do |io|
@@ -153,7 +153,7 @@ module Saci
     # `spec/fixtures` then `test/fixtures`). Each file maps to a table;
     # files in subdirectories join the path with underscores
     # (`admin/users.yml` -> `admin_users`). Existing rows in each touched
-    # table are deleted first (Rails fixture semantics).
+    # table are deleted first.
     def self.load_fixtures(db : DB::Database | DB::Connection, dir : String, io : IO = STDOUT) : Int32
       files = Dir.glob(File.join(dir, "**", "*.yml")).sort +
               Dir.glob(File.join(dir, "**", "*.yaml")).sort
@@ -186,8 +186,7 @@ module Saci
           next unless fields
           names = fields.keys.map(&.to_s)
           values = fields.values.map { |value| fixture_value(value) }
-          # Rails fixtures fill timestamps through Active Record; this raw
-          # loader does the same for conventional timestamp columns.
+          # Fill conventional timestamp columns unless supplied by the fixture.
           now = Time.utc
           if columns.includes?("created_at") && !names.includes?("created_at")
             names << "created_at"

@@ -3,8 +3,7 @@ require "json"
 require "uri"
 
 module Saci
-  # Open-redirect protection switch (Rails
-  # `config.action_controller.raise_on_open_redirects`). Enabled by default;
+  # Open-redirect protection switch. Enabled by default;
   # `allow_other_host: true` on a single redirect remains the preferred
   # escape hatch. Disable globally only for legacy applications:
   #
@@ -17,7 +16,7 @@ end
 
 module Saci
   class Controller
-    # Module-level switch exposed on the controller for Rails parity.
+    # Same switch as `Saci.raise_on_open_redirects`.
     def self.raise_on_open_redirects : Bool
       Saci.raise_on_open_redirects
     end
@@ -26,8 +25,8 @@ module Saci
       Saci.raise_on_open_redirects = value
     end
 
-    # Absolute URL for a relative path (Rails `url_for`-lite; named routes
-    # live in the router/URL-helpers layer). Absolute URLs pass through.
+    # Absolute URL for a relative path (named routes live in the
+    # router/URL-helpers layer). Absolute URLs pass through.
     #
     # ```
     # full_url_for("/posts") # => "https://example.com/posts"
@@ -42,7 +41,7 @@ module Saci
       "#{protocol}://#{host}#{target}"
     end
 
-    # Rails `render` keyword surface. The macro resolves literal
+    # `render` keyword surface. The macro resolves literal
     # `template:`, `action:` and `partial:` options at compile time (Crystal
     # cannot evaluate a runtime template name); everything else forwards to
     # `__saci_render`.
@@ -128,15 +127,13 @@ module Saci
       {% end %}
     end
 
-    # Turbo Stream compatibility overload (turbo.cr historically defined a
-    # `render` method; the `render` macro now owns the name, so forward its
-    # options here).
+    # Turbo Stream compatibility: forward `turbo_stream` options to the
+    # response.
     def __saci_render(*, turbo_stream : String | Array(String), status : Int32 | Symbol = 200, content_type : String? = nil) : Nil
       body = turbo_stream.is_a?(Array) ? turbo_stream.join : turbo_stream
       __saci_render(html: body, status: status, content_type: content_type || "text/vnd.turbo-stream.html")
     end
 
-    # Method half of `render_to_string` (see the macro above).
     def __saci_render_to_string(*, json : Object? = nil, html : String? = nil, text : String? = nil, plain : String? = nil, xml : String? = nil, body : String? = nil, file : String? = nil, template : String | Symbol | Nil = nil, action : String | Symbol | Nil = nil, partial : String | Symbol | Nil = nil, status : Int32 | Symbol = 200, content_type : String? = nil, location : String? = nil) : String
       if !json.nil?
         json.to_json
@@ -305,7 +302,7 @@ module Saci
     end
 
     # `http_basic_authenticate_with name: "admin", password: "secret"`
-    # installs a before filter (Rails G60 convenience macro).
+    # installs a before filter.
     #
     # `name:` / `password:` are evaluated on every request and may be
     # `String?`; a nil or empty expected value denies everyone (fails
@@ -403,9 +400,8 @@ module Saci
       before_action :{{filter_name.id}}, only: {{options[:only]}}, except: {{options[:except]}}
     end
 
-    # Conservative "modern" preset (Rails 8-ish): current-ish evergreen
-    # browser versions. Unknown/bot UAs are blocked, matching Rails'
-    # `versions: :modern` intent.
+    # Conservative "modern" preset: current-ish evergreen browser versions.
+    # Unknown/bot UAs are blocked.
     def self.modern_browser?(ua : String) : Bool
       return false if ua.empty?
       return false if ua.matches?(/MSIE|Trident/)
@@ -567,7 +563,7 @@ module Saci
     end
 
     # Wraps JSON request bodies under a root key derived from the controller
-    # name (`UsersController` -> `user`), Rails `wrap_parameters`:
+    # name (`UsersController` -> `user`):
     #
     # ```
     # wrap_parameters format: :json
@@ -714,8 +710,8 @@ module Saci
   end
 end
 
-# Seed the common Rails mappings (exact names; subclasses can register their
-# own with `rescue_responses`).
+# Common rescue mappings (exact names; subclasses can register their own with
+# `rescue_responses`).
 Saci::Controller.register_rescue_response("Saci::ParameterMissing", 400)
 Saci::Controller.register_rescue_response("Saci::Controller::UnsafeRedirectError", 500)
 Saci::Controller.register_rescue_response("Saci::Controller::UnknownFormat", 406)

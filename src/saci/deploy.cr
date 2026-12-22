@@ -5,7 +5,7 @@ require "./deploy/graceful_shutdown"
 require "./deploy/environment_check"
 
 module Saci
-  # Deployment helpers for the generated scaffold (G138/G139/G141/G142/G144).
+  # Deployment helpers for the generated scaffold.
   #
   # * `ServerConfig` loads `config/server.yml` (host/port/threads/timeouts).
   # * `GracefulShutdown` drains in-flight requests on SIGTERM/SIGINT.

@@ -1,12 +1,10 @@
 require "./http_request_ext"
 
 module Saci
-  # Rails-like base controller (ActionController::Base equivalent).
+  # Base controller with callbacks, `render`, `redirect_to`, `rescue_from`,
+  # CSRF protection and content negotiation.
   #
   # ```
-  # class ApplicationController < Saci::Controller
-  # end
-  #
   # class UsersController < ApplicationController
   #   before_action :require_token, only: [:show]
   #
@@ -20,46 +18,19 @@ module Saci
   # end
   # ```
   #
-  # How it works in Crystal (statically compiled, no Ruby-style `send`):
-  # * `before_action` generates a per-class filter-chain fragment. Fragments
-  #   chain with `previous_def` (same-type chaining, which Crystal supports)
-  #   onto a per-class chain base injected by the `inherited` hook.
-  #   `run_before_filters` calls `super` (parent filters first, Rails order)
-  #   then its own class's chain method *statically*, so private filter
-  #   methods and filter inheritance both work.
-  # * `after_action` mirrors it, except `run_after_filters` runs the class's
-  #   own chain *before* `super` (Rails runs afters child-first).
-  # * `rescue_from` generates a per-class rescue chain the same way;
-  #   `run_rescue` tries the class's own handlers before `super`.
-  # * Action dispatch (`call_action`) is generated per controller subclass by
-  #   the `inherited` hook using `{% verbatim %}` (deferred expansion, the
-  #   same technique `JSON::Serializable` uses). At instantiation time the
-  #   full method list is known, so a `case` over action names calling each
-  #   action *statically* is generated, walking up the superclass chain
-  #   (inherited actions work, most-derived override wins).
-  #
-  # Constraints (compared to Rails):
-  # * Any public zero-argument instance method is dispatchable as an action
-  #   (same as Rails). Keep helpers private or give them parameters.
-  #   (`respond_to`/`request_format` are excluded explicitly.)
-  # * Methods that take a block (`def with_locale(&)`, or any method that
-  #   `yield`s) are never actions, public or not: the dispatcher could not
-  #   call them without one. That keeps named `around_action` filters, which
-  #   must take a block, safe to declare public (the Rails idiom).
-  # * Avoid public zero-argument `def self.x` methods; they may confuse the
-  #   dispatcher. Regular `def self.x` helpers *with* parameters are fine.
+  # Any public zero-argument instance method is dispatchable as an action
+  # (keep helpers private or give them parameters). Methods that take a block
+  # are never actions.
   class Controller
     alias FilterTarget = Symbol | Array(Symbol) | Nil
 
     # Raised when `respond_to` has no handler for the request format
-    # (rendered as 406 by the router; `rescue_from` can catch it, like
-    # Lobsters' `UnknownFormat` handler rendering a 404 page).
+    # (rendered as 406 by the router; `rescue_from` can catch it).
     class UnknownFormat < Exception
     end
 
     # Raised when `redirect_to` is given a cross-host URL and open-redirect
-    # protection is enabled (the default). Rails calls this
-    # `ActionController::Redirecting::UnsafeRedirectError`.
+    # protection is enabled (the default).
     class UnsafeRedirectError < Exception
     end
 
@@ -68,8 +39,7 @@ module Saci
     class UnsafeFilePath < Exception
     end
 
-    # Raised by `render file:` when the file does not exist (Rails:
-    # `ActionController::MissingFile`).
+    # Raised by `render file:` when the file does not exist.
     class MissingFile < Exception
     end
 
@@ -219,13 +189,10 @@ module Saci
       Saci::Controller.filter_applies?({{only_target}}, {{except_target}}, action_name)
     end
 
-    # Registers a before filter. Chained onto the class's own filter chain
-    # via `previous_def` (same-type chaining). The filter method itself may
-    # be private, like in Rails. A filter that renders or redirects halts
-    # the remaining filters of the same controller too (Rails semantics).
-    #
-    # Symbol and block forms are supported; blocks honor `only:`/`except:`
-    # and run in controller context:
+    # Registers a before filter. The filter method may be private. A filter
+    # that renders or redirects halts the remaining filters of the same
+    # controller. Symbol and block forms are supported; blocks honor
+    # `only:`/`except:` and run in controller context:
     #
     # ```
     # before_action :require_token, only: [:show]
@@ -259,8 +226,7 @@ module Saci
       end
     end
 
-    # Inserts a before filter *ahead of inherited filters* (Rails
-    # `prepend_before_action`). Same symbol/block/`only:`/`except:` forms as
+    # Inserts a before filter ahead of inherited filters. Same forms as
     # `before_action`; the filter also runs before the parent controller's
     # before filters.
     macro prepend_before_action(name = nil, only = nil, except = nil, &block)
@@ -290,10 +256,9 @@ module Saci
     end
 
     # Runs after the action (and after any `rescue_from` handler), even when
-    # a before filter halted the chain — Rails `after_action` equivalent.
-    # Parent filters run *after* child filters (Rails reverse order).
-    # Symbol form (`after_action :touch`) or block form, both honoring
-    # `only:`/`except:`:
+    # a before filter halted the chain. Parent filters run *after* child
+    # filters. Symbol form (`after_action :touch`) or block form, both
+    # honoring `only:`/`except:`:
     #
     # ```
     # after_action :clear_session_cookie
@@ -317,7 +282,7 @@ module Saci
     end
 
     # Inserts an after filter ahead of this class's normal after filters and
-    # of inherited filters (Rails `prepend_after_action`).
+    # of inherited filters.
     macro prepend_after_action(name = nil, only = nil, except = nil, &block)
       def __saci_prepend_after_for_{{@type.name.stringify.gsub(/::/, "_").id}}(action_name : Symbol) : Nil
         previous_def
@@ -333,8 +298,8 @@ module Saci
       end
     end
 
-    # Wraps the action (Rails `around_action`). Symbol form requires the
-    # method to accept a block and `yield` into it:
+    # Wraps the action. Symbol form requires the method to accept a block and
+    # `yield` into it:
     #
     # ```
     # around_action :with_timing, only: [:index]
@@ -397,7 +362,7 @@ module Saci
     end
 
     # Like `around_action`, but the filter executes outside inherited around
-    # filters (Rails `prepend_around_action`).
+    # filters.
     macro prepend_around_action(name = nil, only = nil, except = nil, &block)
       {% if name %}
         def __saci_prepend_around_for_{{@type.name.stringify.gsub(/::/, "_").id}}(action_name : Symbol, &__saci_inner : -> Nil) : Nil
@@ -443,8 +408,7 @@ module Saci
       end
     end
 
-    # Suppresses an inherited filter for this controller (Rails
-    # `skip_before_action` / `skip_after_action`, with `only:`/`except:`).
+    # Suppresses an inherited filter for this controller (`only:`/`except:`).
     macro skip_before_action(name, only = nil, except = nil)
       Saci::Controller.register_skip(:before, {{@type.name.stringify}}, {{name}}, {{only}}, {{except}})
     end
@@ -508,8 +472,7 @@ module Saci
       end
     end
 
-    # Rails `protect_from_forgery` (double-submit-cookie CSRF defense,
-    # `with: :exception` strategy — the Rails default).
+    # Double-submit-cookie CSRF protection.
     # Safe methods (GET/HEAD/OPTIONS/TRACE) ensure the cookie exists and
     # pass; state-changing requests must echo the token back via the
     # `authenticity_token` param or `X-CSRF-Token` header, else
@@ -555,7 +518,7 @@ module Saci
 
       # Around chain, two layers:
       # * `__saci_local_around_for_*` holds this class's normal around
-      #   filters (they run inside inherited around filters, like Rails).
+      #   filters (they run inside inherited around filters).
       # * `__saci_around_for_*` wraps the parent chain around the local one;
       #   `prepend_around_action` overrides this layer so it runs outside.
       def __saci_local_around_for_{{sab_id.id}}(action_name : Symbol, &__saci_inner : -> Nil) : Nil
@@ -585,8 +548,8 @@ module Saci
 
       def run_before_filters(action_name : Symbol) : Bool
         # Prepended filters run before inherited ones; normal filters run
-        # after the parent chain (Rails ordering). A filter returning `false`
-        # halts the chain as well as one that rendered/redirected.
+        # after the parent chain. A filter returning `false` halts the chain
+        # as well as one that rendered/redirected.
         __saci_prepend_chain_for_{{sab_id.id}}(action_name)
         return false if performed? || __saci_filter_halted?
         parent_ok = super
@@ -614,7 +577,6 @@ module Saci
         __saci_rescue_for_{{sab_id.id}}(__saci_exc) || super
       end
 
-      # Action body dispatch (generated case over statically known actions).
       def __saci_dispatch_{{sab_id.id}}(name : Symbol) : Nil
         {% verbatim do %}
           {% begin %}
@@ -654,8 +616,7 @@ module Saci
       Saci::Controller.inherit_wrap_parameters({{@type.name.stringify}}, {{@type.superclass.name.stringify}})
     end
 
-    # Base implementations (used when a controller defines no filters or
-    # when dispatch reaches Saci::Controller itself).
+    # Base implementations (used when a controller defines no filters).
     def run_before_filters(_action : Symbol) : Bool
       true
     end
@@ -672,7 +633,7 @@ module Saci
     end
 
     # Used by the before-filter chains: a filter returning `false` halts the
-    # remaining filters and the action (Rails semantics).
+    # remaining filters and the action.
     private def __saci_filter_halted? : Bool
       @__saci_filter_halted
     end
@@ -685,10 +646,10 @@ module Saci
       raise Saci::ActionNotFound.new("Unknown action #{self.class}##{name}")
     end
 
-    # Content negotiation (Rails `respond_to` equivalent). The request format
-    # comes from `params["format"]` (`.json` URLs, `?format=rss`) or the
-    # `Accept` header; raises `UnknownFormat` (router renders 406) when no
-    # handler matches and no `any` fallback was given.
+    # Content negotiation. The request format comes from
+    # `params["format"]` (`.json` URLs, `?format=rss`) or the `Accept`
+    # header; raises `UnknownFormat` (router renders 406) when no handler
+    # matches and no `any` fallback was given.
     def respond_to(& : Responder ->) : Nil
       responder = Responder.new
       yield responder
@@ -728,19 +689,10 @@ module Saci
       end
     end
 
-    # Implementation behind the `render` macro (see `controller_extras.cr`).
-    # Kept as a method so the macro can forward arbitrary keyword options;
-    # literals for `template:`/`action:`/`partial:` never reach this method
-    # (the macro resolves them at compile time).
-    #
-    # Rails-style keyword API:
-    #   render json: {...}, status: :created, location: "/things/1"
-    #   render html: "<h1>hi</h1>"
-    #   render plain: "ok" / render text: "ok" / render body: "raw"
-    #   render xml: "<rss/>"          # `application/xml`
-    #   render file: "path"           # confined to render_file_root
-    #
-    # `content_type:` overrides the default for the chosen body type.
+    # Implementation behind the `render` macro. Literal
+    # `template:`/`action:`/`partial:` options never reach this method (the
+    # macro resolves them at compile time). `content_type:` overrides the
+    # default for the chosen body type.
     def __saci_render(*, json = nil, html : String? = nil, text : String? = nil, plain : String? = nil, xml : String? = nil, body : String? = nil, file : String? = nil, template : String | Symbol | Nil = nil, action : String | Symbol | Nil = nil, partial : String | Symbol | Nil = nil, status : Int32 | Symbol = 200, content_type : String? = nil, location : String? = nil) : Nil
       code = normalize_status(status)
       response.headers["Location"] = location if location
@@ -772,10 +724,10 @@ module Saci
     end
 
     # Redirects to `location`. Cross-host absolute URLs are rejected by
-    # default (open-redirect protection, G288): same-host absolute URLs and
+    # default (open-redirect protection): same-host absolute URLs and
     # relative paths pass. `allow_other_host: true` is the explicit escape
-    # hatch; setting `Saci.raise_on_open_redirects = false` restores the
-    # legacy "redirect anywhere" behavior.
+    # hatch; setting `Saci.raise_on_open_redirects = false` disables the
+    # check.
     #
     # ```
     # redirect_to "/posts", status: :see_other
@@ -792,7 +744,7 @@ module Saci
     end
 
     # Redirects back to the `Referer` when present, same-host and allowed;
-    # otherwise redirects to `fallback_location` (Rails `redirect_back`).
+    # otherwise redirects to `fallback_location`.
     def redirect_back(*, fallback_location : String, status : Int32 | Symbol = 302, allow_other_host : Bool = false) : Nil
       target = fallback_location
       if referer = request.headers["Referer"]?
@@ -807,8 +759,6 @@ module Saci
       redirect_to target, status: status, allow_other_host: allow_other_host
     end
 
-    # Returns a safe location or raises `UnsafeRedirectError`. Kept private
-    # because callers should use `redirect_to`/`redirect_back`.
     private def __saci_safe_redirect_location(location : String, allow_other_host : Bool) : String
       raise UnsafeRedirectError.new("Cannot redirect to an empty location") if location.strip.empty?
       if location.includes?('\0') || location.includes?('\r') || location.includes?('\n')
@@ -823,8 +773,8 @@ module Saci
         if Saci.raise_on_open_redirects
           raise UnsafeRedirectError.new("Unsafe redirect to #{location.inspect} (host is not this application's host)")
         else
-          # Legacy mode: apps that disable the protection intentionally
-          # allow external redirects (Rails pre-7 behavior).
+          # Apps that disable the protection intentionally allow external
+          # redirects.
           return location
         end
       end
@@ -912,12 +862,11 @@ module Saci
       session.commit! if session_used?
     end
 
-    # The CSRF token for this client (sets the cookie when absent). Embed
-    # it in forms as `authenticity_token` or send it as `X-CSRF-Token`.
-    # The CSRF token for forms and `csrf_meta_tags`. The `saci_csrf`
-    # cookie is only issued here, i.e. when a page actually embeds the
-    # token, so pages without forms stay free of `Set-Cookie` and remain
-    # cacheable by shared caches and CDNs.
+    # The CSRF token for this client (sets the `saci_csrf` cookie when
+    # absent). Embed it in forms as `authenticity_token` or send it as
+    # `X-CSRF-Token`. The cookie is only issued here, so pages without forms
+    # stay free of `Set-Cookie` and remain cacheable by shared caches and
+    # CDNs.
     def form_authenticity_token : String
       if existing = CSRF.cookie_token(request)
         existing

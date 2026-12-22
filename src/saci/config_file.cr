@@ -2,7 +2,7 @@ require "uri"
 require "yaml"
 
 module Saci
-  # Declarative, per-environment YAML configuration (G147/G148).
+  # Declarative, per-environment YAML configuration.
   #
   # Rails apps read `config/database.yml`, `config/cache.yml`, ... with
   # `Rails.application.config_for`. Saci keeps its env-var defaults, but apps
