@@ -454,7 +454,7 @@ module Saci
                   end
         value.to_s(pattern)
       else
-        translated
+        value.to_s(translated)
       end
     end
 
