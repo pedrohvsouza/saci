@@ -16,8 +16,8 @@
  *
  * Inline <script> elements inside the new <body> are re-created so they run
  * after a swap, carrying the nonce from `<meta name="csp-nonce">` (the
- * current page's, which its Content-Security-Policy accepts) when present. There is no prefetch cache and no morphing: the entire body
- * is replaced, which is the documented G70 subset.
+ * current page's, which its Content-Security-Policy accepts) when present.
+ * There is no prefetch cache and no morphing: the entire body is replaced.
  */
 (function () {
   "use strict";

@@ -180,7 +180,7 @@ def route_helpers_router : Saci::Router
   end
 end
 
-describe "compile-time named route helpers (G4)" do
+describe "compile-time named route helpers" do
   it "generates Rails-style helpers for resources" do
     RouteHelpersApp.posts_path.should eq("/posts")
     RouteHelpersApp.new_post_path.should eq("/posts/new")
@@ -233,7 +233,7 @@ describe "compile-time named route helpers (G4)" do
   end
 end
 
-describe "runtime named routes (G4)" do
+describe "runtime named routes" do
   it "builds paths positionally, by name, and with a query string" do
     router = route_helpers_router
     router.path_for(:root).should eq("/")
@@ -297,7 +297,7 @@ describe "runtime named routes (G4)" do
   end
 end
 
-describe "route mapper depth (G255)" do
+describe "route mapper depth" do
   it "supports scope module/as, shallow blocks, path overrides and nested singular resources" do
     router = Saci::Router.new.draw do |r|
       r.scope(path: "admin", module: "Admin", as: :admin) do |s|
@@ -367,7 +367,7 @@ describe "route mapper depth (G255)" do
   end
 end
 
-describe "route introspection (G256)" do
+describe "route introspection" do
   it "recognizes paths with the HTTP method" do
     router = route_helpers_router
     recognized = router.recognize_path("/posts/9", method: "GET").not_nil!
@@ -393,7 +393,7 @@ describe "route introspection (G256)" do
   end
 end
 
-describe "request/URL helpers (G253/G257/G258)" do
+describe "request/URL helpers" do
   it "reads domain, subdomain, port and SSL state" do
     req = HTTP::Request.new("GET", "/", HTTP::Headers{
       "Host"              => "api.example.com:8443",

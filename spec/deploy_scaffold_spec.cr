@@ -28,7 +28,7 @@ private def deploy_config(dir : String, name : String | Symbol, env : String = "
 end
 
 describe "deployment/config scaffold" do
-  describe "config/database.yml (G147)" do
+  describe "config/database.yml" do
     it "generates the four environments with the selected adapter" do
       {"sqlite" => "sqlite3", "postgres" => "postgres", "mysql" => "mysql"}.each do |flavor, adapter|
         with_deploy_app("dbconf#{flavor}", db: flavor) do |dir|
@@ -122,7 +122,7 @@ describe "deployment/config scaffold" do
     end
   end
 
-  describe "declarative config files (G148)" do
+  describe "declarative config files" do
     it "generates parseable per-environment cache/queue/cable/recurring/storage/server files" do
       with_deploy_app("configs") do |dir|
         {"cache" => "store", "queue" => "adapter", "cable" => "adapter",
@@ -150,7 +150,7 @@ describe "deployment/config scaffold" do
     end
   end
 
-  describe "server config and graceful shutdown (G138/G139)" do
+  describe "server config and graceful shutdown" do
     it "generates config/server.cr and loads config/server.yml" do
       with_deploy_app("serverconf") do |dir|
         server_cr = deploy_file(dir, "config", "server.cr")
@@ -234,7 +234,7 @@ describe "deployment/config scaffold" do
     end
   end
 
-  describe "ops hooks (G141/G142/G144)" do
+  describe "ops hooks" do
     it "checks secrets, database URL and writable directories" do
       with_deploy_app("doctor") do |dir|
         db_url = Saci::ConfigFile.database_url("development", path: File.join(dir, "config", "database.yml"))
@@ -488,7 +488,7 @@ describe "deployment/config scaffold" do
     end
   end
 
-  describe "Kamal 2 and Thruster (G165/G166)" do
+  describe "Kamal 2 and Thruster" do
     it "generates a Kamal 2 config aligned with the Dockerfile and /up" do
       with_deploy_app("kamalpg", db: "postgres") do |dir|
         deploy = YAML.parse(deploy_file(dir, "config", "deploy.yml"))
@@ -541,7 +541,7 @@ describe "deployment/config scaffold" do
     end
   end
 
-  describe "config/ci.cr and bin/ci (G121)" do
+  describe "config/ci.cr and bin/ci" do
     it "generates Saci::CI steps and keeps the plain-spec fallback" do
       with_deploy_app("ciconf") do |dir|
         ci = deploy_file(dir, "config", "ci.cr")
@@ -558,7 +558,7 @@ describe "deployment/config scaffold" do
     end
   end
 
-  describe "devcontainer (G174)" do
+  describe "devcontainer" do
     it "is opt-in and emits parseable JSON plus a Dockerfile" do
       with_deploy_app("nodev") do |dir|
         File.exists?(File.join(dir, ".devcontainer")).should be_false

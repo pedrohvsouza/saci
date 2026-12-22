@@ -341,7 +341,7 @@ class MxRenameIndex < Saci::Record::Migration
   end
 end
 
-describe "migration DSL depth (G35)" do
+describe "migration DSL depth" do
   it "executes raw SQL and refuses to invert execute inside change" do
     with_mx_db do |db|
       Saci::Record::Migrator.migrate(db, [MxExecute] of Saci::Record::Migration.class)
@@ -507,7 +507,7 @@ describe "migration DSL depth (G35)" do
   end
 end
 
-describe "column helpers (G36)" do
+describe "column helpers" do
   it "changes nullability on SQLite (table rebuild) with backfill and index/check preservation" do
     with_mx_db do |db|
       m = MxCreateCols.new(db)
@@ -623,7 +623,7 @@ describe "column helpers (G36)" do
   end
 end
 
-describe "idempotent DDL (G37)" do
+describe "idempotent DDL" do
   it "makes create_table/add_column/add_index/drop_column/remove_index rerunnable" do
     with_mx_db do |db|
       m = MxIdempotent.new(db)
@@ -654,7 +654,7 @@ describe "idempotent DDL (G37)" do
   end
 end
 
-describe "PostgreSQL/MySQL SQL generation (G37/G38)" do
+describe "PostgreSQL/MySQL SQL generation" do
   it "generates concurrent/idempotent index DDL" do
     sql = Saci::Record::Migration.create_index_sql(:postgres, :users, ["email"], "index_users_on_email",
       unique: true, if_not_exists: true, algorithm: :concurrently, where: "email IS NOT NULL")
@@ -805,7 +805,7 @@ describe "introspection (P1)" do
   end
 end
 
-describe "UUID columns and primary keys (G283)" do
+describe "UUID columns and primary keys" do
   it "renders UUID DDL per adapter" do
     id = Saci::Record::ColumnDef.new("id", :uuid, false, nil, true)
     id.to_sql(:postgres).should eq(%("id" UUID PRIMARY KEY NOT NULL DEFAULT gen_random_uuid()))
@@ -848,7 +848,7 @@ describe "UUID columns and primary keys (G283)" do
   end
 end
 
-describe "native PostgreSQL types (G284/G286)" do
+describe "native PostgreSQL types" do
   it "maps extended types per adapter" do
     Saci::Record.native_db_type(:binary, :postgres).should eq("BYTEA")
     Saci::Record.native_db_type(:bytea, :postgres).should eq("BYTEA")
@@ -904,7 +904,7 @@ describe "native PostgreSQL types (G284/G286)" do
   end
 end
 
-describe "views, check constraints and generated columns (G32)" do
+describe "views, check constraints and generated columns" do
   it "creates and drops views on SQLite (and auto-inverts in change)" do
     with_mx_db do |db|
       m = MxViews.new(db)

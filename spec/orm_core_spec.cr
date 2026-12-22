@@ -114,7 +114,7 @@ describe "Saci::Record ORM core gaps" do
     core_db.close
   end
 
-  describe "dirty tracking (G10)" do
+  describe "dirty tracking" do
     it "tracks mass-assignment changes until save" do
       p = CoreProduct.new(name: "Widget")
       p.changed?.should be_true
@@ -305,7 +305,7 @@ describe "Saci::Record ORM core gaps" do
     end
   end
 
-  describe "exact decimal (G297)" do
+  describe "exact decimal" do
     it "uses TEXT_DECIMAL on SQLite and native NUMERIC/DECIMAL elsewhere" do
       type = core_db.scalar(
         "SELECT type FROM pragma_table_info('core_products') WHERE name = 'price'"
@@ -401,7 +401,7 @@ describe "Saci::Record ORM core gaps" do
     end
   end
 
-  describe "assigned timestamps (G299)" do
+  describe "assigned timestamps" do
     it "preserves explicit created_at/updated_at on create" do
       created = Time.utc(2020, 1, 2, 3, 4, 5)
       updated = Time.utc(2021, 2, 3, 4, 5, 6)
@@ -440,7 +440,7 @@ describe "Saci::Record ORM core gaps" do
     end
   end
 
-  describe "persistence helpers (G294)" do
+  describe "persistence helpers" do
     it "update_attribute skips validations but runs callbacks" do
       p = CoreProduct.create!(name: "Valid")
       before = p.save_callback_count
@@ -524,7 +524,7 @@ describe "Saci::Record ORM core gaps" do
     end
   end
 
-  describe "model enum (G13)" do
+  describe "model enum" do
     it "generates predicates, bang methods, status_value and a class hash" do
       p = CoreProduct.new(name: "Enum")
       p.status.should eq(0)

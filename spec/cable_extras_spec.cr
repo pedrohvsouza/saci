@@ -169,7 +169,7 @@ def cable_extras_subscribe(server : Saci::Cable::Server, channel_class : Saci::C
   server.subscribe(channel_class, connection, identifier, {} of String => JSON::Any)
 end
 
-describe "Saci::Cable record-derived streams (G94)" do
+describe "Saci::Cable record-derived streams" do
   it "derives default and custom-prefix stream names" do
     post = CableExtrasPost.new(id: 5_i64, title: "hello")
     article = CableExtrasArticle.new(id: 2_i64, title: "news")
@@ -229,7 +229,7 @@ describe "Saci::Cable record-derived streams (G94)" do
   end
 end
 
-describe "Saci::Cable periodically timers (G95)" do
+describe "Saci::Cable periodically timers" do
   it "runs every declared timer and cancels them on unsubscribe" do
     CableTimerChannel.reset!
     handled = Atomic(Int32).new(0)
@@ -272,7 +272,7 @@ describe "Saci::Cable periodically timers (G95)" do
   end
 end
 
-describe "Saci::Cable identifiers and remote disconnect (G96/G203)" do
+describe "Saci::Cable identifiers and remote disconnect" do
   it "exposes typed identifiers to channels" do
     server = Saci::Cable::Server.new
     connection, _io = cable_extras_fake_connection(server)
@@ -358,7 +358,7 @@ describe "Saci::Cable identifiers and remote disconnect (G96/G203)" do
   end
 end
 
-describe "Saci::Cable test helpers (G97)" do
+describe "Saci::Cable test helpers" do
   it "captures broadcasts in the test adapter" do
     server = Saci::Cable::TestServer.new
     server.broadcast("room:1", {n: 1})
@@ -416,7 +416,7 @@ def cable_extras_db : DB::Database
   Saci::Record.database("primary").as(DB::Database)
 end
 
-describe "Saci::Cable DB adapter (G93/G164) and PostgreSQL entry (G282)" do
+describe "Saci::Cable DB adapter and PostgreSQL entry" do
   before_all do
     File.delete(CABLE_EXTRAS_DB_PATH) if File.exists?(CABLE_EXTRAS_DB_PATH)
     Saci::Record.connection = DB.open("sqlite3://#{CABLE_EXTRAS_DB_PATH}")
@@ -613,7 +613,7 @@ describe "Saci::Cable DB adapter (G93/G164) and PostgreSQL entry (G282)" do
   end
 end
 
-describe "Saci::Cable concurrency model (G281)" do
+describe "Saci::Cable concurrency model" do
   it "bounds connections and buffers outbound frames" do
     server = Saci::Cable::Server.new(max_connections: 1)
     first, io = cable_extras_fake_connection(server)

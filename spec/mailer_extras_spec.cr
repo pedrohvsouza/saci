@@ -279,7 +279,7 @@ def extras_dkim_key : String
   io.to_s
 end
 
-describe "mailer attachments (G77)" do
+describe "mailer attachments" do
   before_each do
     Saci::Mailer.delivery_adapter = :test
     Saci::Mailer.clear_deliveries!
@@ -398,7 +398,7 @@ describe "mailer attachments (G77)" do
   end
 end
 
-describe "mailer callbacks (G81)" do
+describe "mailer callbacks" do
   before_each do
     extras_reset_events!
     Saci::Mailer.delivery_adapter = :test
@@ -452,7 +452,7 @@ describe "mailer callbacks (G81)" do
   end
 end
 
-describe "parameterized mailers (G80)" do
+describe "parameterized mailers" do
   before_each do
     Saci::Job.queue_adapter = :test
     Saci::Job.clear_enqueued!
@@ -501,7 +501,7 @@ describe "parameterized mailers (G80)" do
   end
 end
 
-describe "deliver_later wait/queue (G83)" do
+describe "deliver_later wait/queue" do
   before_each do
     Saci::Job.queue_adapter = :test
     Saci::Job.clear_enqueued!
@@ -538,7 +538,7 @@ describe "deliver_later wait/queue (G83)" do
   end
 end
 
-describe "mailer test helpers (G82)" do
+describe "mailer test helpers" do
   before_each do
     Saci::Mailer.delivery_adapter = :test
     Saci::Mailer.clear_deliveries!
@@ -575,7 +575,7 @@ describe "mailer test helpers (G82)" do
   end
 end
 
-describe "delivery providers (G78)" do
+describe "delivery providers" do
   before_each do
     Saci::Mailer.delivery_adapter = :test
   end
@@ -687,7 +687,7 @@ describe "delivery providers (G78)" do
   end
 end
 
-describe "DKIM signing (G79)" do
+describe "DKIM signing" do
   it "adds a verifiable DKIM-Signature header" do
     key = extras_dkim_key
     dir = "#{SPEC_TMP}/saci-dkim-#{Random.rand(1_000_000)}"
@@ -749,7 +749,7 @@ describe "DKIM signing (G79)" do
   end
 end
 
-describe "mailer view helpers (G204)" do
+describe "mailer view helpers" do
   before_each do
     Saci::Mailer.default_host = nil
     Saci::Mailer.default_protocol = "https"
@@ -779,7 +779,7 @@ describe "mailer view helpers (G204)" do
   end
 end
 
-describe "file-based mailer layouts (G222)" do
+describe "file-based mailer layouts" do
   it "wraps parts with registered layout files" do
     dir = "#{SPEC_TMP}/saci-layout-#{Random.rand(1_000_000)}"
     Dir.mkdir_p(dir)

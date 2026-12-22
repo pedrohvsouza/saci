@@ -202,7 +202,7 @@ describe "Saci::Record deep ActiveRecord gaps" do
     deep_db.close
   end
 
-  describe "nested attributes (G19)" do
+  describe "nested attributes" do
     it "creates children from symbol-keyed mass assignment" do
       post = DeepPost.create!(title: "na-create", deep_comments_attributes: [{body: "first"}, {body: "second"}])
       post.persisted?.should be_true
@@ -288,7 +288,7 @@ describe "Saci::Record deep ActiveRecord gaps" do
     end
   end
 
-  describe "pessimistic locking and isolation (G21)" do
+  describe "pessimistic locking and isolation" do
     it "locks and reloads a row inside a transaction on SQLite" do
       post = DeepPost.create!(title: "lock-before")
       DeepPost.where(id: post.id).update_all(title: "lock-after")
@@ -339,7 +339,7 @@ describe "Saci::Record deep ActiveRecord gaps" do
       end
     end
 
-    it "suppresses belongs_to touches inside no_touching (G238)" do
+    it "suppresses belongs_to touches inside no_touching" do
       author = DeepAuthor.create!(name: "no-touch-author")
       post = DeepPost.new(title: "no-touch-1")
       post.deep_author = author
@@ -359,7 +359,7 @@ describe "Saci::Record deep ActiveRecord gaps" do
     end
   end
 
-  describe "optimistic locking (G20)" do
+  describe "optimistic locking" do
     it "starts at version 0 and increments on update" do
       post = DeepPost.create!(title: "optimistic")
       post.lock_version.should eq(0)
@@ -386,7 +386,7 @@ describe "Saci::Record deep ActiveRecord gaps" do
     end
   end
 
-  describe "has_one :through (G186)" do
+  describe "has_one :through" do
     it "reads, assigns, preloads and joins through the intermediate record" do
       author = DeepAuthor.create!(name: "ho-author")
       account = DeepAccount.create!(deep_author_id: author.id, label: "main")
@@ -409,7 +409,7 @@ describe "Saci::Record deep ActiveRecord gaps" do
     end
   end
 
-  describe "batched through preloading (G187)" do
+  describe "batched through preloading" do
     it "preloads classic has_many :through with two queries" do
       p1 = DeepPost.create!(title: "pre-1")
       p2 = DeepPost.create!(title: "pre-2")
@@ -459,7 +459,7 @@ describe "Saci::Record deep ActiveRecord gaps" do
     end
   end
 
-  describe "autosave associations (G240)" do
+  describe "autosave associations" do
     it "saves built has_many children with the owner in one transaction" do
       author = DeepAuthor.new(name: "auto-author")
       p1 = author.deep_posts.build(title: "auto-1")
@@ -507,7 +507,7 @@ describe "Saci::Record deep ActiveRecord gaps" do
     end
   end
 
-  describe "has_and_belongs_to_many (G33)" do
+  describe "has_and_belongs_to_many" do
     it "adds, removes and replaces join rows" do
       article = DeepArticle.create!(title: "habtm")
       t1 = DeepTag.create!(name: "habtm-a")
