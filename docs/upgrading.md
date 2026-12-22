@@ -362,6 +362,35 @@ cookies.signed(purpose: "remember")[:token]
 
 Assigning `:hybrid` (or `"hybrid"`) now raises `ArgumentError`.
 
+## eager_load keeps rows without a match
+
+`eager_load` now joins with `LEFT OUTER JOIN`, like Rails. In 0.13 it used
+`INNER JOIN`, so records without the association disappeared from the
+result. Now every base row is kept: a missing `belongs_to` or `has_one`
+reads as `nil` and a missing `has_many` as an empty collection, without a
+query.
+
+```crystal
+Post.eager_load(:comments).to_a       # 0.13: only posts with comments
+                                      # 0.14: every post
+Comment.eager_load(:author).to_a      # 0.14 also keeps comments with a NULL or dangling author_id
+```
+
+Other differences you may notice:
+
+- `where` on the joined table still filters, so code that relied on the
+  inner join can say so explicitly:
+  `Post.eager_load(:comments).where("comments.id IS NOT NULL")`, or use
+  `joins(:comments).includes(:comments)`.
+- `eager_load` with `has_many` and `limit`/`offset` limits base records,
+  not joined rows, and `eager_load(...).count` counts distinct base
+  records.
+- `eager_load` of a `has_many :through` or a polymorphic `belongs_to` no
+  longer raises: it loads the association with a separate query.
+- `eager_load(comments: :author)` accepts nested associations.
+
+`joins` is unchanged and still uses `INNER JOIN`.
+
 ## Logging defaults
 
 Development query logs now print one line per statement with bind values
