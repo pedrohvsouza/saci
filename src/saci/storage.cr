@@ -229,7 +229,7 @@ module Saci
       return "image/gif" if gif?(bytes)
       return "image/webp" if webp?(bytes)
       return "application/pdf" if bytes.size >= 5 && String.new(bytes[0, 5]) == "%PDF-"
-      return "video/mp4" if bytes.size >= 12 && String.new(bytes[8, 4]) == "ftyp"
+      return "video/mp4" if bytes.size >= 12 && String.new(bytes[4, 4]) == "ftyp"
       return "audio/mpeg" if bytes.size >= 3 && String.new(bytes[0, 3]) == "ID3"
       return "audio/ogg" if bytes.size >= 4 && String.new(bytes[0, 4]) == "OggS"
       case File.extname(filename).downcase
