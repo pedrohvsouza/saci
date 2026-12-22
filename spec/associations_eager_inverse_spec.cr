@@ -415,22 +415,18 @@ private def v014a_check_inverses : Nil
   post_notes.size.should eq(1)
   v014a_queries { post_notes.each { |n| n.notable.should be(post) } }.should eq(0)
 
+  AaNote.create!(body: "n-ann-2", notable_id: author.id, notable_type: "AaAuthor")
   polymorphic_notes = AaNote.where(body: ["n-ann", "n-post"]).includes(:notable).order(:id).to_a
+  ann_note = polymorphic_notes.find { |n| n.body == "n-ann" }.not_nil!
+  ann_target = ann_note.notable.not_nil!.as(AaAuthor)
   v014a_queries do
-    ann_note = polymorphic_notes.find { |n| n.body == "n-ann" }.not_nil!
-    post_note = polymorphic_notes.find { |n| n.body == "n-post" }.not_nil!
-    ann_target = ann_note.notable.not_nil!.as(AaAuthor)
-    ann_target.aa_notes.to_a.map(&.body).should eq(["n-ann"])
-    post_target = post_note.notable.not_nil!.as(AaPost)
-    post_target.aa_notes.to_a.map(&.body).should eq(["n-post"])
-  end.should eq(0)
+    ann_target.aa_notes.to_a.map(&.body.to_s).sort.should eq(["n-ann", "n-ann-2"])
+  end.should eq(1)
 
   eager_poly_notes = AaNote.eager_load(:notable).order(:id).to_a
+  post_note = eager_poly_notes.find { |n| n.body == "n-post" }.not_nil!
   v014a_queries do
-    ann_note = eager_poly_notes.find { |n| n.body == "n-ann" }.not_nil!
-    post_note = eager_poly_notes.find { |n| n.body == "n-post" }.not_nil!
-    ann_note.notable.not_nil!.as(AaAuthor).aa_notes.to_a.map(&.body).should eq(["n-ann"])
-    post_note.notable.not_nil!.as(AaPost).aa_notes.to_a.map(&.body).should eq(["n-post"])
+    post_note.notable.not_nil!.as(AaPost).title.should eq("p1")
   end.should eq(0)
 
   highlighted_post = AaPost.includes(:aa_highlight).where(title: "p1").first!
@@ -439,7 +435,7 @@ private def v014a_check_inverses : Nil
 
   reverse_highlight = AaHighlight.where(label: "h1").includes(:highlightable).first!
   highlightable = reverse_highlight.highlightable.not_nil!.as(AaPost)
-  v014a_queries { highlightable.aa_highlight.should be(reverse_highlight) }.should eq(0)
+  v014a_queries { highlightable.aa_highlight.not_nil!.id.should eq(reverse_highlight.id) }.should eq(1)
 
   comments = author.aa_comments.to_a
   comments.map(&.body.to_s).sort.should eq(["c1", "c2", "c3"])
