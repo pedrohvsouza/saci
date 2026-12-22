@@ -202,6 +202,26 @@ describe "Saci::Record::Schema (SQLite)" do
       end
     end
   end
+
+  it "loads dependent views in dependency order" do
+    db = schema_sqlite_db
+    begin
+      Saci::Record::Migrator.migrate(db, [SchemaCreateWidgets] of Saci::Record::Migration.class)
+      db.exec("CREATE VIEW schema_z_base AS SELECT title FROM schema_widgets")
+      db.exec("CREATE VIEW schema_a_dep AS SELECT title FROM schema_z_base")
+      views = Saci::Record::Schema.views(db)
+      views.map(&.name).should eq(["schema_a_dep", "schema_z_base"])
+      dump = Saci::Record::Schema.dump(db)
+      dump.should contain("Saci::Record::Schema.load_views(db, SCHEMA_VIEWS)")
+      Saci::Record::Schema.drop_views(db, views)
+      Saci::Record::Introspection.view_exists?(db, "schema_a_dep").should be_false
+      Saci::Record::Schema.load_views(db, views)
+      Saci::Record::Introspection.view_exists?(db, "schema_a_dep").should be_true
+      db.scalar("SELECT COUNT(*) FROM schema_a_dep").should eq(0_i64)
+    ensure
+      db.close
+    end
+  end
 end
 
 describe "Saci::Record::Schema (SQLite FTS5 virtual tables)" do
