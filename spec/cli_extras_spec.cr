@@ -171,9 +171,28 @@ describe "saci destroy" do
         File.exists?("src/controllers/posts_controller.cr").should be_false
         File.exists?("spec/models/post_spec.cr").should be_false
         File.exists?("spec/requests/posts_controller_spec.cr").should be_false
+        %w[index show new edit].each do |view|
+          File.exists?("src/views/posts/#{view}.ecr").should be_false
+        end
+        Dir.exists?("src/views/posts").should be_false
         Dir.glob("db/migrate/*_create_posts.cr").should be_empty
         File.exists?("src/models/other.cr").should be_true
         File.read("src/destroy_scaffold.cr").should_not contain(%(resources "posts", PostsController))
+      end
+    end
+  end
+
+  it "keeps resource routes single when generators rerun" do
+    with_extras_app(name: "scaffold_routes_once") do |dir|
+      Dir.cd(dir) do
+        Saci::CLI::Generate.run(["scaffold", "Post", "title:string"]).should eq(0)
+        Saci::CLI::Generate.run(["scaffold_controller", "Post"]).should eq(0)
+        Saci::CLI::Generate.run(["scaffold_controller", "Post"]).should eq(0)
+        entry = File.read("src/scaffold_routes_once.cr")
+        entry.scan(/resources "posts"/).size.should eq(1)
+        entry.should contain(%(r.resources "posts", PostsController))
+        File.read("src/controllers/posts_controller.cr").should contain("def create")
+        File.exists?("src/views/posts/edit.ecr").should be_true
       end
     end
   end
@@ -484,7 +503,8 @@ describe "saci generate extras" do
         end
         entry = File.read("src/gen_routes_many.cr")
         entry.scan(%(r.resources "posts", PostsController)).size.should eq(1)
-        entry.should contain(%(only: [:index, :show, :create, :update, :destroy]))
+        entry.should contain(%(r.resources "posts", PostsController))
+        entry.should_not contain(%(only: [:index, :show, :create, :update, :destroy]))
         entry.should_not contain(%(r.get "/posts", PostsController))
         entry.should contain(%(r.resources "invoices", InvoicesController))
         entry.should contain(%(r.namespace("/admin") do |a|))

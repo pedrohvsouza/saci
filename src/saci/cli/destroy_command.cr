@@ -157,15 +157,27 @@ module Saci
         file = Util.file_name(class_name)
         plural = Record::Inflector.pluralize(class_name)
         table = Record::Inflector.pluralize(Util.file_name(class_name))
+        var = Util.file_name(class_name)
         fields = Generate.fields_for_model(class_name)
         id_type = Generate.model_id_type(class_name)
         remove("src/models/#{file}.cr", Generate.model_source(class_name, fields, id: id_type))
         remove("spec/models/#{file}_spec.cr", Generate.model_spec_source(class_name, fields, id: id_type))
-        actions = actions_from("src/controllers/#{Util.file_name(plural)}_controller.cr") || ["index", "show", "create", "update", "destroy"]
-        remove("src/controllers/#{Util.file_name(plural)}_controller.cr", Generate.controller_source("#{plural}Controller", actions))
+        remove("src/controllers/#{Util.file_name(plural)}_controller.cr",
+          Generate.scaffold_controller_source(class_name, plural, table, var, fields))
         remove("spec/requests/#{Util.file_name(plural)}_controller_spec.cr",
-          Generate.controller_spec_source(plural, "#{plural}Controller", actions))
-        Generate.remove_routes([%(r.resources "#{table}", #{plural}Controller, only: [:index, :show, :create, :update, :destroy])])
+          Generate.scaffold_controller_spec_source(class_name, plural, table, fields))
+        {
+          "index" => Generate.scaffold_index_view(class_name, plural, table, fields),
+          "show"  => Generate.scaffold_show_view(class_name, plural, table, var, fields),
+          "new"   => Generate.scaffold_new_view(class_name, plural, table, var, fields),
+          "edit"  => Generate.scaffold_edit_view(class_name, plural, table, var, fields),
+        }.each do |view, expected|
+          remove("src/views/#{table}/#{view}.ecr", expected)
+        end
+        Generate.remove_routes([
+          %(r.resources "#{table}", #{plural}Controller),
+          %(r.resources "#{table}", #{plural}Controller, only: [:index, :show, :create, :update, :destroy]),
+        ])
         destroy_migrations("Create#{plural}", "create_#{table}")
       end
 

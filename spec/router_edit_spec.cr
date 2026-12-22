@@ -117,6 +117,30 @@ describe Saci::CLI::RouterEdit do
     end
   end
 
+  it "replaces an existing resource route for the same resource instead of duplicating it" do
+    with_router_dir do |dir|
+      Dir.cd(dir) do
+        File.write("src/router_demo.cr", <<-CRYSTAL)
+        require "saci"
+
+        router = Router.new.draw do |r|
+          r.resources "posts", OldPostsController, only: [:index, :show]
+          r.namespace("/admin") do |a|
+            a.resources "posts", Admin::PostsController
+          end
+        end
+        CRYSTAL
+        Saci::CLI::RouterEdit.add([%(r.resources "posts", PostsController)], io: IO::Memory.new)
+          .should eq(Saci::CLI::RouterEdit::Result::Updated)
+        source = File.read("src/router_demo.cr")
+        source.scan(/resources "posts", (?!Admin)/).size.should eq(1)
+        source.should contain(%(r.resources "posts", PostsController))
+        source.should_not contain("OldPostsController")
+        source.should contain(%(a.resources "posts", Admin::PostsController))
+      end
+    end
+  end
+
   it "does not write in pretend mode and falls back when no draw block exists" do
     with_router_dir do |dir|
       Dir.cd(dir) do

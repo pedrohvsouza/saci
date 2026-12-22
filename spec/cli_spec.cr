@@ -592,11 +592,26 @@ describe "saci generate" do
       Dir.cd(dir) do
         Saci::CLI::Generate.run(["scaffold", "Post", "title:string"])
         File.read("src/models/post.cr").should contain("class Post < ApplicationRecord")
-        File.read("src/controllers/posts_controller.cr").should contain("PostsController")
+        controller = File.read("src/controllers/posts_controller.cr")
+        controller.should contain("class PostsController < ApplicationController")
+        controller.should contain("def index")
+        controller.should contain("render_template :index")
+        controller.should contain("def create")
+        controller.should contain("def update")
+        controller.should contain("def destroy")
+        controller.should_not contain("PostsController#")
+        %w[index show new edit].each do |view|
+          File.exists?("src/views/posts/#{view}.ecr").should be_true
+        end
+        File.read("src/views/posts/new.ecr").should contain("form_with")
         Dir.glob("db/migrate/*_create_posts.cr").size.should eq(1)
         File.exists?("spec/models/post_spec.cr").should be_true
-        File.exists?("spec/requests/posts_controller_spec.cr").should be_true
+        req = File.read("spec/requests/posts_controller_spec.cr")
+        req.should contain("scaffold requests")
         File.read("db/migrations.cr").should contain("CreatePosts")
+        entry = File.read("src/cli_test_app.cr")
+        entry.should contain(%(r.resources "posts", PostsController))
+        entry.should_not contain("only: [:index, :show, :create, :update, :destroy]")
       end
     end
   end
