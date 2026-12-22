@@ -135,43 +135,96 @@ module Saci
 
       private def serialize_data(data : Hash(String, JSON::Any)) : String
         String.build(data.size * 24 + 32) do |io|
-          JSON.build(io) do |json|
-            json.object do
-              data.each do |key, value|
-                json.field(key) do
-                  write_any(json, value)
-                end
-              end
+          io << '{'
+          first = true
+          data.each do |key, value|
+            unless first
+              io << ','
             end
+            first = false
+            write_json_string(io, key)
+            io << ':'
+            write_any(io, value)
           end
+          io << '}'
         end
       end
 
-      private def write_any(json : JSON::Builder, value : JSON::Any) : Nil
+      private def write_any(io : IO, value : JSON::Any) : Nil
         case raw = value.raw
         when Nil
-          json.null
+          io << "null"
         when Bool
-          json.bool(raw)
+          io << (raw ? "true" : "false")
         when Int64
-          json.number(raw)
+          raw.to_s(io)
         when Float64
-          json.number(raw)
-        when String
-          json.string(raw)
-        when Array(JSON::Any)
-          json.array do
-            raw.each { |item| write_any(json, item) }
+          if raw.nan?
+            raise JSON::Error.new("NaN not allowed in JSON")
+          elsif raw.infinite?
+            raise JSON::Error.new("Infinity not allowed in JSON")
           end
+          raw.to_s(io)
+        when String
+          write_json_string(io, raw)
+        when Array(JSON::Any)
+          io << '['
+          raw.each_with_index do |item, index|
+            io << ',' if index > 0
+            write_any(io, item)
+          end
+          io << ']'
         when Hash(String, JSON::Any)
-          json.object do
-            raw.each do |key, item|
-              json.field(key) do
-                write_any(json, item)
-              end
+          io << '{'
+          first = true
+          raw.each do |key, item|
+            unless first
+              io << ','
             end
+            first = false
+            write_json_string(io, key)
+            io << ':'
+            write_any(io, item)
+          end
+          io << '}'
+        end
+      end
+
+      private def write_json_string(io : IO, value : String) : Nil
+        io << '"'
+        bytes = value.to_slice
+        start = 0
+        i = 0
+        while i < bytes.size
+          byte = bytes[i]
+          escape = case byte
+                   when 92_u8 then "\\\\"
+                   when 34_u8 then "\\\""
+                   when  8_u8 then "\\b"
+                   when 12_u8 then "\\f"
+                   when 10_u8 then "\\n"
+                   when 13_u8 then "\\r"
+                   when  9_u8 then "\\t"
+                   else            nil
+                   end
+          if escape
+            io.write(bytes[start, i - start]) if i > start
+            io << escape
+            i += 1
+            start = i
+          elsif byte < 0x20_u8 || byte == 0x7f_u8
+            io.write(bytes[start, i - start]) if i > start
+            io << "\\u00"
+            io << '0' if byte < 0x10_u8
+            byte.to_s(io, 16)
+            i += 1
+            start = i
+          else
+            i += 1
           end
         end
+        io.write(bytes[start, bytes.size - start]) if bytes.size > start
+        io << '"'
       end
 
       def destroy(id : String?) : Nil

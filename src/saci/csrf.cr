@@ -157,7 +157,7 @@ module Saci
     end
 
     def self.raw_cookie_token(request : HTTP::Request) : String?
-      request.cookies[COOKIE_NAME]?.try(&.value)
+      Cookies.cookie_header_value(request, COOKIE_NAME)
     end
 
     def self.request_token(request : HTTP::Request, params : Saci::Params) : String?
