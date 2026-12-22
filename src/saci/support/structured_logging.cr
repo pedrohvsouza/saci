@@ -950,6 +950,10 @@ end
 # Query and slow-query logging listen to `sql.saci` (published by the ORM
 # instrumentation) so the ORM never has to know about logging.
 Saci::Notifications.subscribe("sql.saci") do |event|
+  fiber = Fiber.current
+  if fiber.__saci_tracking_request_sql?
+    fiber.__saci_record_request_sql(event.duration)
+  end
   if sql = (event["logged_sql"]? || event["sql"]?).try(&.to_s)
     Saci.log_query(sql, event.duration, event["adapter"]?.try(&.to_s))
     Saci.log_slow_query(sql, event.duration.milliseconds)

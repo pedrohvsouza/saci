@@ -246,6 +246,9 @@ module Saci
   # fiber leaves nothing behind. Empty arrays stay on live fibers for reuse.
   class ::Fiber
     @__saci_tag_stack : Array(String)? = nil
+    @__saci_request_sql_count : Int32 = 0
+    @__saci_request_sql_ms : Float64 = 0.0
+    @__saci_tracking_request_sql : Bool = false
 
     @[AlwaysInline]
     def __saci_tag_stack : Array(String)?
@@ -261,6 +264,47 @@ module Saci
     def __saci_tag_stack=(stack : Array(String)) : Array(String)
       @__saci_tag_stack = stack
       stack
+    end
+
+    @[AlwaysInline]
+    def __saci_request_sql_count : Int32
+      @__saci_request_sql_count
+    end
+
+    @[AlwaysInline]
+    def __saci_request_sql_count=(count : Int32) : Int32
+      @__saci_request_sql_count = count
+    end
+
+    @[AlwaysInline]
+    def __saci_request_sql_ms : Float64
+      @__saci_request_sql_ms
+    end
+
+    @[AlwaysInline]
+    def __saci_request_sql_ms=(ms : Float64) : Float64
+      @__saci_request_sql_ms = ms
+    end
+
+    @[AlwaysInline]
+    def __saci_tracking_request_sql? : Bool
+      @__saci_tracking_request_sql
+    end
+
+    @[AlwaysInline]
+    def __saci_tracking_request_sql : Bool
+      @__saci_tracking_request_sql
+    end
+
+    @[AlwaysInline]
+    def __saci_tracking_request_sql=(value : Bool) : Bool
+      @__saci_tracking_request_sql = value
+    end
+
+    @[AlwaysInline]
+    def __saci_record_request_sql(duration_ms : Float64) : Nil
+      @__saci_request_sql_count += 1
+      @__saci_request_sql_ms += duration_ms
     end
   end
 
@@ -420,26 +464,50 @@ module Saci
   end
 
   # Pure log-line builder (unit-tested; `Router#call` fills it in). Honors
-  # `SACI_LOG_FORMAT=json` and the fiber-local tag stack.
-  def self.request_log_line(method : String, path : String, status : Int32, elapsed_ms : Float64, params : Hash(String, String), request_id : String, path_params : Hash(String, String)? = nil) : String
+  # `SACI_LOG_FORMAT=json` and the fiber-local tag stack. When *sql_count* is
+  # positive the text line includes the per-request `(SQL: ...)` summary;
+  # with `sql_count == 0` the line stays byte-identical to the old format.
+  def self.request_log_line(method : String, path : String, status : Int32, elapsed_ms : Float64, params : Hash(String, String), request_id : String, path_params : Hash(String, String)? = nil, sql_count : Int32 = 0, sql_ms : Float64 = 0.0) : String
     if log_json?
       filtered = filter_params(params, path_params)
-      {
-        "time"        => Time.utc.to_rfc3339,
-        "level"       => "INFO",
-        "request_id"  => request_id,
-        "method"      => method,
-        "path"        => path,
-        "status"      => status,
-        "duration_ms" => elapsed_ms.round(2),
-        "params"      => filtered,
-        "tags"        => current_tags,
-      }.to_json
+      if sql_count > 0
+        {
+          "time"        => Time.utc.to_rfc3339,
+          "level"       => "INFO",
+          "request_id"  => request_id,
+          "method"      => method,
+          "path"        => path,
+          "status"      => status,
+          "duration_ms" => elapsed_ms.round(2),
+          "sql_ms"      => sql_ms.round(2),
+          "sql_count"   => sql_count,
+          "params"      => filtered,
+          "tags"        => current_tags,
+        }.to_json
+      else
+        {
+          "time"        => Time.utc.to_rfc3339,
+          "level"       => "INFO",
+          "request_id"  => request_id,
+          "method"      => method,
+          "path"        => path,
+          "status"      => status,
+          "duration_ms" => elapsed_ms.round(2),
+          "params"      => filtered,
+          "tags"        => current_tags,
+        }.to_json
+      end
     else
       capacity = 96 + method.bytesize + path.bytesize + params.size * 22
+      capacity += 48 if sql_count > 0
       String.build(capacity) do |io|
         append_tagged_prefix(io, request_id)
-        io << "Completed " << status << " in " << elapsed_ms.round(1) << "ms | " << method << ' ' << path << " | params="
+        io << "Completed " << status << " in " << elapsed_ms.round(1) << "ms"
+        if sql_count > 0
+          io << " (SQL: " << sql_ms.round(1) << "ms, " << sql_count
+          io << (sql_count == 1 ? " query)" : " queries)")
+        end
+        io << " | " << method << ' ' << path << " | params="
         append_filtered_params(io, params, path_params)
       end
     end

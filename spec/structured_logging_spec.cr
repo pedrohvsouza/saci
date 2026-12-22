@@ -406,3 +406,109 @@ describe "Saci::Record.interpolate_sql_binds" do
   end
 end
 
+describe "per-request SQL summary" do
+  it "formats SQL timing and counts while preserving zero-SQL lines" do
+    zero = Saci.request_log_line("GET", "/posts", 200, 1.24, {} of String => String, "abc123")
+    zero.should eq("[abc123] Completed 200 in 1.2ms | GET /posts | params={}")
+
+    one = Saci.request_log_line("GET", "/posts", 200, 4.24, {"a" => "1"}, "abc123", nil, 1, 1.84)
+    one.should eq(%([abc123] Completed 200 in 4.2ms (SQL: 1.8ms, 1 query) | GET /posts | params={"a" => "1"}))
+
+    three = Saci.request_log_line("GET", "/posts", 200, 4.24, {"a" => "1"}, "abc123", nil, 3, 1.84)
+    three.should eq(%([abc123] Completed 200 in 4.2ms (SQL: 1.8ms, 3 queries) | GET /posts | params={"a" => "1"}))
+  end
+
+  it "includes SQL fields in JSON log lines only when queries ran" do
+    with_env({"SACI_LOG_FORMAT" => "json"}) do
+      zero = JSON.parse(Saci.request_log_line("GET", "/posts", 200, 1.2, {} of String => String, "abc"))
+      zero["sql_count"]?.should be_nil
+      zero["sql_ms"]?.should be_nil
+
+      with_sql = JSON.parse(Saci.request_log_line("GET", "/posts", 200, 4.2, {} of String => String, "abc", nil, 3, 1.84))
+      with_sql["sql_count"].as_i.should eq(3)
+      with_sql["sql_ms"].as_f.should eq(1.84)
+    end
+  end
+
+  it "counts SQL events in the subscriber only while tracking a request" do
+    db = DB.open("sqlite3::memory:")
+    fiber = Fiber.current
+    previous_tracking = fiber.__saci_tracking_request_sql?
+    previous_count = fiber.__saci_request_sql_count
+    previous_ms = fiber.__saci_request_sql_ms
+    begin
+      fiber.__saci_tracking_request_sql = true
+      fiber.__saci_request_sql_count = 0
+      fiber.__saci_request_sql_ms = 0.0
+      Saci::Record.query_compat(db, "SELECT 1") { |_rs| }
+      fiber.__saci_request_sql_count.should eq(1)
+      fiber.__saci_request_sql_ms.should be >= 0.0
+
+      fiber.__saci_tracking_request_sql = false
+      Saci::Record.query_compat(db, "SELECT 1") { |_rs| }
+      fiber.__saci_request_sql_count.should eq(1)
+    ensure
+      fiber.__saci_tracking_request_sql = previous_tracking
+      fiber.__saci_request_sql_count = previous_count
+      fiber.__saci_request_sql_ms = previous_ms
+      db.close
+    end
+  end
+
+  it "tracks queries during a request and restores fiber state afterwards" do
+    db = DB.open("sqlite3::memory:")
+    previous_logger = Saci.logger
+    previous_log_requests = Saci.log_requests
+    backend = ::Log::MemoryBackend.new
+    observed_count = -1
+    observed_ms = -1.0
+    router = Saci::Router.new.draw do |r|
+      r.get "/query" do |ctx, _params|
+        Saci::Record.query_compat(db, "SELECT 1") { |_rs| }
+        Saci::Record.query_compat(db, "SELECT 1") { |_rs| }
+        current = Fiber.current
+        observed_count = current.__saci_request_sql_count
+        observed_ms = current.__saci_request_sql_ms
+        current.__saci_tracking_request_sql?.should be_true
+        ctx.response.print "ok"
+      end
+    end
+    begin
+      Saci.logger = ::Log.new("saci", backend, ::Log::Severity::Info)
+      Saci.log_requests = true
+      io = IO::Memory.new
+      request = HTTP::Request.new("GET", "/query")
+      context = HTTP::Server::Context.new(request, HTTP::Server::Response.new(io))
+      router.call(context)
+
+      observed_count.should eq(2)
+      observed_ms.should be >= 0.0
+      fiber = Fiber.current
+      fiber.__saci_request_sql_count.should eq(0)
+      fiber.__saci_request_sql_ms.should eq(0.0)
+      fiber.__saci_tracking_request_sql?.should be_false
+      line = backend.entries.map(&.message).find!(&.includes?("Completed 200"))
+      line.should contain("(SQL: ")
+      line.should contain(", 2 queries)")
+    ensure
+      Saci.log_requests = previous_log_requests
+      Saci.logger = previous_logger
+      db.close
+    end
+  end
+
+  it "cleans up tracking state when a request raises" do
+    router = Saci::Router.new.draw do |r|
+      r.get "/boom" { |_ctx, _params| raise "boom" }
+    end
+    io = IO::Memory.new
+    request = HTTP::Request.new("GET", "/boom")
+    context = HTTP::Server::Context.new(request, HTTP::Server::Response.new(io))
+    router.call(context)
+    context.response.status_code.should eq(500)
+    fiber = Fiber.current
+    fiber.__saci_request_sql_count.should eq(0)
+    fiber.__saci_request_sql_ms.should eq(0.0)
+    fiber.__saci_tracking_request_sql?.should be_false
+  end
+end
