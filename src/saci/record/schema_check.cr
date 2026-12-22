@@ -3,9 +3,8 @@ module Saci
     # Model registry + schema drift check (DB vs models).
     #
     # Every `Saci::Record::Base` subclass self-registers through
-    # `Base.inherited` (mirroring `Saci::Job.register` for jobs), so
-    # `Saci::Record.models` always reflects the loaded models without any
-    # manual bookkeeping.
+    # `Base.inherited`, so `Saci::Record.models` reflects loaded models
+    # without manual bookkeeping.
     @@models = [] of Base.class
     @@models_mutex = Mutex.new
 
@@ -129,38 +128,22 @@ module Saci
     end
 
     # Compares the database against the registered models and returns one
-    # warning string per mismatch (never raises on drift):
+    # warning string per mismatch (never raises on drift): missing/extra
+    # tables, missing/extra columns (generated columns may stay undeclared).
+    # Comparison is adapter-agnostic and names-only; unknown column types are
+    # reported by `check_schema_notes` instead. Column-less models are
+    # skipped; views/materialized views are compared against their columns.
+    # Framework models are checked only once their table exists, and `saci_*`
+    # tables without a model are not reported.
     #
-    # * table in the DB with no registered model (SQLite virtual tables,
-    #   their shadow tables and HABTM join tables are known),
-    # * model whose table is missing from the DB,
-    # * DB column with no mapping in the model (generated columns, such as
-    #   a search `tsvector`, may stay undeclared),
-    # * model column missing from the DB table.
-    #
-    # Comparison is adapter-agnostic (table/column NAMES only — types are
-    # intentionally ignored; columns of types Saci does not model are
-    # listed by `check_schema_notes` instead). Tables outside the default
-    # PostgreSQL schema are named `"schema.table"`, like a model's
-    # `table "staging.sectors"`. Column-less models (e.g. `ApplicationRecord`
-    # intermediates) are skipped: they own no table by design. A model
-    # backed by a view or a materialized view is compared against the
-    # view's columns. Framework models are only checked once their table
-    # exists, and `saci_*` tables without a model belong to framework
-    # features, so neither shows up as drift in an app that never enabled
-    # the feature.
-    #
-    # Only the models living in the checked database are compared (their
-    # `connects_to` name, `"primary"` without one), so a multi-database app
-    # gets no cross-database noise. `database_name` defaults to the name `db`
-    # is registered under (`"primary"` when it is not registered).
+    # Only models on the checked database are compared (`connects_to` name,
+    # `"primary"` without one). Tables in `schema_check_ignore` (or the
+    # `ignore:` argument, which overrides it) are skipped.
     #
     # ```
     # Saci::Record.check_schema!.each { |w| STDERR.puts "warning: #{w}" }
     # Saci::Record.check_schema!(Saci::Record.database("platform"))
     # ```
-    # Tables listed in `schema_check_ignore` (or the `ignore:` argument,
-    # which overrides the setting for this call) are skipped entirely.
     def self.check_schema!(db : DB::Database | DB::Connection = connection, models : Array(Base.class) = models, database_name : String? = nil, *, ignore : Enumerable(String)? = nil) : Array(String)
       database_name ||= database_name_of(db) || "primary"
       patterns = (ignore ? ignore.map(&.to_s) : @@schema_check_ignore)

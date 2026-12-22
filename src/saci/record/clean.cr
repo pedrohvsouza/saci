@@ -29,8 +29,8 @@ module Saci
     #   table of every non-system schema (extension-owned tables such as
     #   PostGIS `spatial_ref_sys` are kept). Partitions are emptied through
     #   their partitioned parent; detached partitions are plain tables.
-    #   Identity/serial sequences are not restarted (like the previous
-    #   `DELETE`), so ids keep growing across examples.
+    #   identity/serial sequences are not restarted, so ids keep growing
+    #   across examples.
     # * MySQL — `DELETE` per base table with `FOREIGN_KEY_CHECKS` off for
     #   the cleaning connection (restored afterwards); `AUTO_INCREMENT`
     #   counters are kept.

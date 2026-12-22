@@ -1,7 +1,6 @@
 module Saci
   module Record
-    # Bulk-write class methods (ActiveRecord G11): `insert_all`,
-    # `insert_all!` and `upsert_all`.
+    # Bulk-write class methods: `insert_all`, `insert_all!` and `upsert_all`.
     #
     # Rows may be `Array(NamedTuple)` or `Array(Hash)` (String or Symbol
     # keys). Missing keys in a partially heterogeneous batch are inserted
@@ -26,7 +25,7 @@ module Saci
     #
     # `created_at` / `updated_at` are filled with `Time.utc` for models
     # declaring `timestamps` when a row omits them (explicit values are
-    # honored). Validations and callbacks are skipped, like Rails.
+    # honored). Validations and callbacks are skipped.
     # A `UUID` primary key missing from a row is generated (`UUID.v4`) on
     # SQLite/MySQL; PostgreSQL applies the column default.
     #
@@ -45,9 +44,7 @@ module Saci
         __saci_bulk_write(:upsert, rows, unique_by, returning)
       end
 
-      # Shared implementation for the three bulk entry points. Public-ish
-      # (double underscore) because Crystal has no file-private class
-      # methods and the bulk spec exercises it indirectly.
+      # Shared implementation for the three bulk entry points.
       def self.__saci_bulk_write(mode : Symbol, rows : Array, unique_by : String | Symbol | Array(String | Symbol)?, returning : String | Symbol | Array(String | Symbol)?) : Int64 | Array(Hash(String, Value))
         ret_cols = __saci_bulk_columns(returning)
         return(ret_cols.empty? ? 0_i64 : [] of Hash(String, Value)) if rows.empty?
@@ -127,9 +124,7 @@ module Saci
         returned
       end
 
-      # Builds the multi-row INSERT for one mode/adapter. Exposed with a
-      # double underscore so adapter branches (PostgreSQL/MySQL) can be
-      # pinned with string specs without a live server.
+      # Builds the multi-row INSERT for one mode/adapter.
       def self.__saci_bulk_sql(mode : Symbol, table : String, columns : Array(String), row_count : Int32, target : Array(String), unique_by_given : Bool, ad : Adapter) : String
         names = columns.map { |c| Record.quote(c, ad) }
         row_ph = "(" + Array(String).new(columns.size, "?").join(", ") + ")"

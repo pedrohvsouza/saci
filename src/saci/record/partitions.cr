@@ -441,19 +441,15 @@ module Saci
     end
 
     # Creates the range partitions of a time-partitioned table for the
-    # period containing `from` (default now) and the `ahead` periods
-    # after it, skipping those that exist. Returns the names created.
-    # Run it from a recurring entry (`Recurring.maintain_partitions`) so
-    # inserts never hit a missing partition:
+    # period containing `from` (default now) and the `ahead` periods after
+    # it, skipping those that exist. Returns the names created. Periods start
+    # at midnight in `time_zone` (UTC by default); the bounds carry that
+    # offset, so a `timestamptz` column splits at local midnight. Run from a
+    # recurring entry (`Recurring.maintain_partitions`). PostgreSQL only.
     #
     # ```
     # Saci::Record.create_time_partitions(:readings, every: :month, ahead: 3)
-    # # => ["readings_2026_12", "readings_2027_01", "readings_2027_02", "readings_2027_03"] (first run)
     # ```
-    #
-    # Periods start at midnight in `time_zone` (UTC by default); the
-    # bounds carry that offset, so a `timestamptz` column splits at local
-    # midnight. PostgreSQL only.
     def self.create_time_partitions(table : String | Symbol, *, every period : Symbol = :month, ahead : Int32 = 3, from : Time = Time.utc,
                                     time_zone : Time::Location = Time::Location::UTC, db : DB::Database | DB::Connection = connection) : Array(String)
       ad = adapter_of(db)
@@ -481,15 +477,13 @@ module Saci
     # Removes time partitions of `table` whose range ends at or before
     # `older_than` ago (`Time::Span` like `90.days` or `Time::MonthSpan`
     # like `3.months`) or the `before:` instant: drops the table by default,
-    # or detaches it into a standalone table with `detach: true`. With
-    # `dry_run: true` nothing is altered and the names that would be
-    # removed are returned. Partitions without a timestamp upper bound
-    # (`DEFAULT`, list, hash) are left alone. PostgreSQL only.
+    # or detaches it with `detach: true`. `dry_run: true` only returns the
+    # names. Partitions without a timestamp upper bound are left alone.
+    # PostgreSQL only.
     #
     # ```
     # Saci::Record.prune_time_partitions(:readings, older_than: 90.days)
     # Saci::Record.prune_time_partitions(:readings, before: Time.utc(2026, 1, 1), dry_run: true)
-    # Saci::Record.prune_time_partitions(:readings, older_than: 6.months, detach: true)
     # ```
     def self.prune_time_partitions(table : String | Symbol, older_than : Time::Span | Time::MonthSpan | Nil = nil, *, before : Time? = nil,
                                    now : Time = Time.utc, from : Time? = nil, dry_run : Bool = false, detach : Bool = false,

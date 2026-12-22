@@ -6,36 +6,24 @@ module Saci
 
     # Bulk-loads rows into `table` (PostgreSQL `COPY ... FROM STDIN`).
     #
-    # The source is either an `IO` in the given `format` (`:csv`, `:text`
-    # or `:binary`, with optional `header:`, `delimiter:` and `null:`,
-    # exactly like the `COPY` options) or an `Enumerable` of rows, each an
-    # `Array`/`Tuple` of values in `columns` order. Rows are encoded as CSV
-    # (`nil` is `NULL`, `Time` is sent in UTC, `Bytes` as `bytea` hex,
-    # arrays as array literals). Rows may contain `Saci::Geo` geometries
-    # when `saci/geo` is loaded: PostgreSQL receives EWKT using the
-    # geometry's own SRID, then the `srid:` option, then the target column's
-    # declared SRID; SQLite/MySQL stores EWKB bytes. Returns the number of
-    # rows loaded.
+    # The source is either an `IO` in `format` (`:csv`, `:text`, `:binary`,
+    # with optional `header:`, `delimiter:` and `null:`) or an `Enumerable`
+    # of `Array`/`Tuple` rows in `columns` order (encoded as CSV).
+    # Geometries are sent as EWKT with their own SRID, else `srid:`, else
+    # their column's declared SRID. Returns the number of rows loaded.
     #
     # ```
     # File.open("sectors.csv") do |io|
     #   Saci::Record.copy_from("raw_sectors", [:code, :name, :population], io, header: true)
     # end
-    # Saci::Record.copy_from(:raw_schools, %w[code name], [{"1", "EE Central"}, {"2", "EE Norte"}])
     # Saci::Record.copy_from("staging.edges", [:geom], [[line_string]], srid: 4674)
     # ```
     #
-    # On SQLite and MySQL (no `COPY`) the rows are inserted with multi-row
-    # `INSERT` statements of up to `batch_size` rows inside one
-    # transaction. An IO source is parsed in Crystal there: values are
-    # inserted as text (the column affinity converts them), an empty CSV
-    # field (or the `null:` string) is `NULL` and `:binary` is not
-    # supported. `Model.copy_from` converts values to the model's column
-    # types first.
-    #
-    # Runs on the current connection (inside an open transaction when
-    # there is one) and is logged as one `sql.saci` event. The `pg` driver
-    # must be required by the app, as for any PostgreSQL connection.
+    # On SQLite and MySQL the rows are inserted with multi-row `INSERT`
+    # statements inside one transaction (an IO is parsed in Crystal there;
+    # `:binary` is unsupported). `Model.copy_from` converts values to the
+    # model's column types first. Runs on the current connection and logs
+    # one `sql.saci` event; the `pg` driver must be required by the app.
     def self.copy_from(table : String | Symbol, columns : Array, source : IO, *, format : Symbol = :csv, header : Bool = false, delimiter : Char? = nil, null : String? = nil, batch_size : Int32 = 1000, db : DB::Database | DB::Connection = connection) : Int64
       cols = copy_columns(columns)
       check_copy_format!(format)
@@ -98,8 +86,6 @@ module Saci
       copy_from(table, cols, rows, batch_size: batch_size, srid: srid, db: db)
     end
 
-    # Yields one value per column from a positional row or a `Hash`/
-    # `NamedTuple` keyed by column name.
     private def self.copy_each_value(row, cols : Array(String), &) : Nil
       case row
       when NamedTuple
@@ -125,8 +111,6 @@ module Saci
       end
     end
 
-    # Converts one bulk-load value for `adapter`; geometries become EWKT
-    # (PostgreSQL) or EWKB bytes (other adapters).
     private def self.copy_value(v, adapter : Adapter) : Value
       {% if @top_level.has_constant?("Saci") && @top_level.constant("Saci").has_constant?("Geo") %}
         if v.is_a?(Saci::Geo::Geometry)
@@ -136,10 +120,9 @@ module Saci
       to_db(v, adapter)
     end
 
-    # Declared SRIDs of `table`'s geometry columns (PostgreSQL), used as
-    # the fallback when a geometry has no SRID and no `srid:` option was
-    # given. Queries the catalog without publishing an extra `sql.saci`
-    # event; empty when PostGIS is absent or the table has no geometry.
+    # Declared SRIDs of `table`'s geometry columns (PostgreSQL), the fallback
+    # when a geometry has no SRID and no `srid:` option was given. Queries the
+    # catalog without a `sql.saci` event; empty without PostGIS/geometries.
     def self.copy_column_srids(db : DB::Database | DB::Connection, table : String | Symbol, columns : Array(String), explicit_srid : Int32? = nil) : Hash(String, Int32)
       srids = {} of String => Int32
       return srids if explicit_srid || columns.empty? || adapter_of(db) != :postgres
@@ -175,7 +158,6 @@ module Saci
       srids.clear
     end
 
-    # The `COPY ... FROM STDIN` statement for the given options.
     def self.copy_sql(adapter : Adapter, table : String | Symbol, columns : Array(String), format : Symbol = :csv, header : Bool = false, delimiter : Char? = nil, null : String? = nil) : String
       check_copy_format!(format)
       opts = ["FORMAT #{format}"]
@@ -187,9 +169,8 @@ module Saci
     end
 
     # Runs a `COPY ... FROM STDIN` statement, yielding a buffered IO that
-    # receives the data. Returns the server's row count. Raises when the
-    # server rejects the data; if the block raises, the COPY is aborted
-    # (nothing is loaded) and the error is re-raised.
+    # receives the data. Returns the server's row count; if the block raises,
+    # the COPY is aborted (nothing is loaded) and the error is re-raised.
     def self.copy_in_compat(db : DB::Database | DB::Connection, sql : String, &block : IO ->) : Int64
       if db.is_a?(DB::Connection)
         pg_copy_in(db, sql, block)
@@ -484,7 +465,6 @@ module Saci
       end
     end
 
-    # Rows of a COPY-formatted IO, parsed lazily (see `each_copy_row`).
     struct CopyIORows
       include Enumerable(Array(String?))
 
@@ -499,23 +479,18 @@ module Saci
     class Base
       # Bulk-loads rows into the model's table through `Record.copy_from`,
       # converting each value to the column's declared type first (strings
-      # such as `"42"`, `"t"`, `"2024-05-01 10:00:00"` or `""` become
-      # `Int64`, `Bool`, `Time` or `nil`), mapping `model_enum` labels to
-      # their stored values, encrypting `encrypts` columns and filling
-      # `created_at`/`updated_at` when the model has `timestamps`. A value
-      # that cannot be converted raises `ArgumentError`. Validations and
-      # callbacks are skipped, like `insert_all`.
+      # become `Int64`, `Bool`, `Time` or `nil`), mapping `model_enum`
+      # labels, encrypting `encrypts` columns and filling `created_at`/
+      # `updated_at` when the model has `timestamps`. Unconvertible values
+      # raise `ArgumentError`; validations and callbacks are skipped.
       #
-      # Rows are `Hash`es or `NamedTuple`s keyed by column (columns default
-      # to the keys of an `Array` of rows) or `Array`/`Tuple` values in
-      # `columns` order. Any `Enumerable` works, so rows can be streamed.
-      # `Saci::Geo` geometries are accepted for geometry columns (see
-      # `Record.copy_from`; `srid:` fills in geometries without an SRID).
+      # Rows are hashes/named tuples keyed by column, or `Array`/`Tuple`
+      # values in `columns` order; any `Enumerable` works. `Saci::Geo`
+      # geometries are accepted (`srid:` fills in those without one).
       #
       # ```
       # School.copy_from([{code: "1", name: "EE Central", capacity: "300"}])
       # School.copy_from(rows_iterator, columns: [:code, :name, :capacity])
-      # File.open("schools.csv") { |io| School.copy_from(io, header: true) }
       # ```
       def self.copy_from(rows : Enumerable, columns : Array? = nil, *, batch_size : Int32 = 1000, srid : Int32? = nil) : Int64
         cols = columns ? columns.map(&.to_s) : __saci_copy_columns_of(rows)

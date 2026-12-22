@@ -3,11 +3,9 @@ require "../config_file"
 
 module Saci
   module Record
-    # How the app connects its databases, for the CLI runners (`saci
-    # runner`, `console`, `task`, `initializers`, `db:seed`,
-    # `db:seed:replant`). Apps that connect through their own code instead
-    # of `config/database.yml` / `DATABASE_URL` register it from an
-    # initializer, so those runners use the same databases as the app:
+    # Registers how CLI runners (`runner`, `console`, `task`, `initializers`,
+    # `db:seed`) connect the app's databases instead of `config/database.yml` /
+    # `DATABASE_URL`:
     #
     # ```
     # # config/initializers/databases.cr
@@ -25,13 +23,11 @@ module Saci
     @@pending_app_connection_mutex = Mutex.new(:reentrant)
 
     # Connects the app's databases for `env`. A registered `connect_with`
-    # block runs now. Otherwise the connection is deferred to the first
-    # database lookup (`connection`, `database`, `configuration_names`):
-    # it then runs a `connect_with` block registered in the meantime, or
-    # connects primary to `config/database.yml`, else `DATABASE_URL`, else
-    # `default_url`. A script that connects primary itself first (a seed
-    # file calling the app's own setup) never opens the default, so no
-    # stray SQLite file is created.
+    # block runs now; otherwise the connection is deferred to the first
+    # database lookup, which then connects primary to `config/database.yml`,
+    # else `DATABASE_URL`, else `default_url`. A script that connects primary
+    # itself first never opens the default, so no stray SQLite file is
+    # created.
     def self.connect_app(env : String, default_url : String) : Nil
       if connector = app_connector
         connector.call(env)

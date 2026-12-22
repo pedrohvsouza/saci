@@ -15,8 +15,7 @@ end
 module Saci
   module Record
     # Raised by `sole` / `find_sole_by` when a scope contains more than one
-    # record (Rails: `ActiveRecord::SoleRecordExceeded`). A missing record
-    # raises `RecordNotFound` instead.
+    # record. A missing record raises `RecordNotFound` instead.
     class SoleRecordExceeded < Exception
     end
 
@@ -257,7 +256,7 @@ module Saci
       end
     end
 
-    # Chainable, Rails-relation-like query builder.
+    # Chainable query builder.
     #
     # ```
     # Post.where(published: true).where("views > ?", 10)
@@ -270,9 +269,9 @@ module Saci
       EMPTY_VALUES  = [] of Value
       EMPTY_NESTED  = {} of String => Array(String)
 
-      # New scope flags (`none`, `having`, `from`, `lock`, ...) are optional
-      # trailing parameters so existing positional `Query(T).new` calls keep
-      # working. Every chain method goes through `spawn`.
+      # Optional scope flags are trailing parameters so positional
+      # `Query(T).new` calls keep working. Every chain method goes through
+      # `spawn`.
       def initialize(@klass : T.class, @conditions : Array(String) = EMPTY_STRINGS, @params : Array(Value) = EMPTY_VALUES, @order : Array(String) = EMPTY_STRINGS, @limit : Int32? = nil, @offset : Int32? = nil, select_cols : Array(String)? = nil, @distinct_flag : Bool = false, joins : Array(String) = EMPTY_STRINGS, group_cols : Array(String) = EMPTY_STRINGS, @includes : Array(String) = EMPTY_STRINGS, nested_includes : Hash(String, Array(String)) = EMPTY_NESTED, @records : Array(T)? = nil, @none_flag : Bool = false, having : Array(String) = EMPTY_STRINGS, from_clause : String? = nil, annotations : Array(String) = EMPTY_STRINGS, @readonly_flag : Bool = false, lock_clause : String? = nil, references : Array(String) = EMPTY_STRINGS, having_params : Array(Value) = EMPTY_VALUES)
         if from_clause.nil? && lock_clause.nil? && annotations.empty? && references.empty? && having.empty? && having_params.empty? && group_cols.empty? && joins.empty? && nested_includes.empty? && select_cols.nil?
           @__saci_extras = nil
@@ -353,28 +352,26 @@ module Saci
         build_select_sql(ad, limit_override: 1)
       end
 
-      # Evaluates a `scope` body with this query as the default receiver
-      # (`where(...)` inside the lambda means `self.where(...)`).
+      # Evaluates a `scope` body with this query as the default receiver.
       def __saci_within_scope(&)
         with self yield
       end
 
       # Owner piping for association scopes (`author.posts.build(...)`,
-      # `author.posts.create(...)`, autosave registration — G240) and HABTM
-      # collection proxies (G33). Allocated only for such queries.
+      # `author.posts.create(...)`, autosave registration) and HABTM
+      # collection proxies. Allocated only for such queries.
       @__saci_wiring : QueryWiring? = nil
 
       private def wiring : QueryWiring
         @__saci_wiring ||= QueryWiring.new
       end
 
-      # Adapter of the model's database (resolved per call so
-      # `connected_to` switches and transactions behave).
+      # Resolved per call so `connected_to` switches and transactions behave.
       private def adapter : Adapter
         Record.adapter_of(@klass.connection)
       end
 
-      # `"table"."col"` — base-table references stay unambiguous under `joins`.
+      # Base-table references stay unambiguous under `joins`.
       private def qualified(col : String | Symbol, ad : Adapter = adapter) : String
         name = col.is_a?(String) ? col : col.to_s
         table = @klass.table_name
@@ -415,9 +412,6 @@ module Saci
         result
       end
 
-      # Clone with overrides — every chain method funnels through here so
-      # `select`/`distinct`/`joins`/`group`/`includes` survive chaining.
-      # Any scope change drops preloaded `@records` (fresh SQL scope).
       # False on `__saci_table_query` relations (uniqueness checks), which
       # span every STI class in the table and load all rows as `T`.
       @__saci_sti_dispatch = true
@@ -458,11 +452,9 @@ module Saci
         query
       end
 
-      # `where(title: "x", published: true)` — nil becomes `IS NULL`, a
-      # `Range` becomes a bounded comparison (`>=`/`<=`, `<` for exclusive
-      # ends; open ends emit a single bound), an `Array` becomes
-      # `IN (?, ...)` (see `array_condition`). An `Array(String)` compared
-      # against an `Array(String)` (string-array) column stays an equality.
+      # `where(title: "x", published: true)` — `nil` becomes `IS NULL`, a
+      # `Range` becomes a bounded comparison, an `Array` becomes `IN (?, ...)`.
+      # An `Array(String)` compared against a string-array column stays an equality.
       def where(**conds : Object) : Query(T)
         new_conds, new_params, unsafe = __saci_build_where(@conditions, @params, @__saci_cache_unsafe, conds)
         result = spawn(new_conds, new_params)
@@ -471,9 +463,8 @@ module Saci
       end
 
       # :nodoc:
-      # Applies an initial hash condition to a freshly created bare Query,
-      # avoiding the intermediate base Query allocation class finders would
-      # otherwise spawn before chaining.
+      # Applies initial hash conditions in place, avoiding an intermediate
+      # Query allocation.
       def __saci_init_where(conds : NamedTuple) : self
         new_conds, new_params, unsafe = __saci_build_where(@conditions, @params, @__saci_cache_unsafe, conds)
         @conditions = new_conds
@@ -518,9 +509,8 @@ module Saci
       end
 
       # :nodoc:
-      # Like `__saci_init_where_sql`, but takes an already-parenthesized
-      # condition and adopts the caller-owned `args` array when no prior
-      # binds exist (used by batch preloaders).
+      # Takes an already-parenthesized condition and adopts the caller-owned
+      # `args` array when no prior binds exist (used by batch preloaders).
       def __saci_init_where_sql_owned(sql : String, args : Array(Value)) : self
         ad = adapter
         @conditions = append_string(@conditions, sql)
@@ -675,7 +665,7 @@ module Saci
       end
 
       # `where.not(title: "x")` — hash negation (`nil` becomes `IS NOT NULL`,
-      # an `Array` becomes `NOT IN (?, ...)`; see `array_condition`).
+      # an `Array` becomes `NOT IN (?, ...)`).
       def not(**conds : Object) : Query(T)
         ad = adapter
         new_conds = Array(String).new(@conditions.size + conds.size)
@@ -712,20 +702,8 @@ module Saci
         result
       end
 
-      # Hash-condition SQL for an `Array` value (Rails semantics):
-      #
-      # - `[1, 2]`      → `col IN (?, ?)` (negated: `col NOT IN (?, ?)`)
-      # - `[]`          → `1 = 0` (negated: `1 = 1`)
-      # - `[nil, 1]`    → `(col IS NULL OR col IN (?))`
-      #   (negated: `(col IS NOT NULL AND col NOT IN (?))`)
-      # - `[nil]`       → `col IS NULL` (negated: `col IS NOT NULL`)
-      #
-      # Each element is converted like a scalar `where` value (`to_db`,
-      # deterministic encryption). Lists are bound as-is with one `?` per
-      # element — no chunking, so very large arrays are subject to the
-      # adapter's bind-parameter limit.
-      # Hash condition on a `blind_index` attribute: compares the index
-      # column with the value's index under every key version.
+      # Compares the index column with the value's index under every key
+      # version.
       private def blind_index_condition(name : String, column : String, value, ad : Adapter, negate : Bool) : {String, Array(Value)}
         values = case value
                  when Nil    then [nil] of String?
@@ -783,8 +761,7 @@ module Saci
         {sql, binds}
       end
 
-      # True when *key* names an `Array(String)` (string-array) column, whose
-      # hash conditions compare the whole array instead of building `IN`.
+      # `Array(String)` columns compare the whole array instead of building `IN`.
       private def string_array_column?(name : String) : Bool
         @klass.__saci_column_names.any? { |(n, t)| n == name && t == "Array(String)" }
       end
@@ -801,8 +778,7 @@ module Saci
       end
 
       # `Post.where(a: 1).and(Post.where(b: 2))` — ANDs another relation's
-      # conditions into the receiver (Rails requires structurally
-      # compatible relations; Saci keeps the receiver's other scopes).
+      # conditions into the receiver, keeping the receiver's other scopes.
       def and(other : Query(T)) : Query(T)
         result = spawn(conditions: @conditions + other.@conditions, params: @params + other.@params)
         result.__saci_cache_unsafe = @__saci_cache_unsafe || other.__saci_cache_unsafe?
@@ -811,10 +787,10 @@ module Saci
 
       # `merge(other)` — folds another relation's scope into this one.
       #
-      # Merge rules (Rails-inspired): WHERE/HAVING/JOIN conditions and
-      # annotations accumulate; the *other* relation wins for `order`,
-      # `limit`, `offset`, `select`, `from`, `lock` and `distinct` when it
-      # actually sets them. Includes are unioned. `none` is sticky.
+      # Merge rules: WHERE/HAVING/JOIN conditions and annotations accumulate;
+      # the *other* relation wins for `order`, `limit`, `offset`, `select`,
+      # `from`, `lock` and `distinct` when it actually sets them. Includes are
+      # unioned. `none` is sticky.
       def merge(other : Query(T)) : Query(T)
         merged_includes = (@includes + other.@includes).uniq
         merged_nested = extras_nested_includes.dup
@@ -931,13 +907,12 @@ module Saci
         result
       end
 
-      # `distinct` — `SELECT DISTINCT ...`.
       def distinct : Query(T)
         spawn(distinct_flag: true)
       end
 
-      # `group(:tag_id)` — returns a `GroupedQuery` with Rails-style
-      # `count` / `sum` / `average` / `minimum` / `maximum` hashes.
+      # `group(:tag_id)` — returns a `GroupedQuery` with grouped `count` /
+      # `sum` / `average` / `minimum` / `maximum` hashes.
       def group : GroupedQuery(T)
         raise ArgumentError.new("group requires at least one column")
       end
@@ -972,12 +947,9 @@ module Saci
       end
 
       # `includes(:user, :posts)` — preloads `belongs_to` / `has_many` /
-      # `has_one` / through / HABTM associations in batched extra queries
-      # (kills N+1; through chains use one query per level). Unknown
-      # association names raise immediately.
-      # Nested form `includes(story: :user)` preloads two levels:
-      # top-level assocs first, then the nested assoc on each preloaded
-      # record (grouped by concrete class, so polymorphic parents work).
+      # `has_one` / through / HABTM associations in batched extra queries.
+      # Nested form `includes(story: :user)` preloads two levels (parents first,
+      # then children grouped by concrete class). Unknown names raise immediately.
       def includes : Query(T)
         self
       end
@@ -1011,8 +983,7 @@ module Saci
         spawn(nested_includes: merged)
       end
 
-      # `preload` is an alias of `includes` for now — Saci always preloads
-      # associations in separate queries (there is no join-based preloader).
+      # Alias of `includes`; Saci always preloads in separate queries.
       def preload(*names : Symbol) : Query(T)
         includes(*names)
       end
@@ -1036,19 +1007,11 @@ module Saci
         ensure_extras.eager_loads = value
       end
 
-      # `eager_load(:user)` — joins the association with `LEFT OUTER JOIN`
-      # (like Rails, so rows without a target stay in the result with nil or
-      # an empty collection cached) and loads it from the same query: one
-      # SELECT for the records and their `belongs_to`, `has_one` and
-      # `has_many` targets, with records repeated by a `has_many` join merged.
-      # It falls back to a separate preload query (as `includes`) for
-      # `through:` and polymorphic `belongs_to` associations (no join is
-      # added), targets with a default scope or single-table inheritance, a
-      # target table already in the query, custom `select`/`group`/`distinct`,
-      # and a `has_many` combined with `limit`/`offset`; joinable fallbacks
-      # still use `LEFT OUTER JOIN` so rows without a target are kept.
-      # Nested form `eager_load(comments: :author)` eager-loads the parent
-      # association and preloads the nested one.
+      # `eager_load(:user)` — joins the association with `LEFT OUTER JOIN` and
+      # loads records and targets in one SELECT. Falls back to separate preload
+      # queries for `through:`/polymorphic associations, default-scoped or STI
+      # targets, custom `select`/`group`/`distinct`, and `has_many` with
+      # `limit`/`offset`. Nested form `eager_load(comments: :author)` preloads two levels.
       def eager_load(*names, **nested) : Query(T)
         existing = __saci_eager_loads
         frags = [] of String
@@ -1114,9 +1077,8 @@ module Saci
         frag.gsub("INNER JOIN", "LEFT OUTER JOIN")
       end
 
-      # `left_joins(:user)` / `left_outer_joins(:user)` — association joins
-      # with `LEFT OUTER JOIN` so rows without a matching association stay
-      # in the result set.
+      # `left_joins(:user)` / `left_outer_joins(:user)` — association joins with
+      # `LEFT OUTER JOIN` so rows without a matching association stay.
       def left_joins(*names : Symbol) : Query(T)
         frags = names.to_a.map do |n|
           frag = @klass.__saci_join_sql(n.to_s)
@@ -1143,9 +1105,8 @@ module Saci
         query
       end
 
-      # `references(:user)` — Rails uses this to force joined tables into
-      # eager loading. Saci SQL joins are explicit strings, so this is a
-      # documented no-op marker retained for API compatibility.
+      # `references(:user)` — no-op marker retained for API compatibility, since
+      # Saci joins are explicit SQL strings.
       def references(*names : Symbol) : Query(T)
         spawn(references: (extras_references + names.to_a.map(&.to_s)).uniq)
       end
@@ -1164,8 +1125,8 @@ module Saci
         result
       end
 
-      # `regroup(:tag_id)` — replaces the GROUP BY list on a relation (use
-      # `group(...)` when grouped aggregates are wanted).
+      # `regroup(:tag_id)` — replaces the GROUP BY list (use `group(...)` when
+      # grouped aggregates are wanted).
       def regroup(*cols : String | Symbol) : Query(T)
         quoted = cols.to_a.map { |c| c.is_a?(Symbol) ? qualified(c.to_s) : c.to_s }
         result = spawn(group_cols: quoted)
@@ -1210,8 +1171,7 @@ module Saci
         query
       end
 
-      # The records this association query loads inherit `owner`'s strict
-      # loading mode.
+      # Association query records inherit the owner's strict loading mode.
       def __saci_inherit_strict_loading(owner : Saci::Record::Base) : Query(T)
         if __saci_strict_loading_flag.nil?
           if mode = owner.strict_loading_mode
@@ -1225,9 +1185,8 @@ module Saci
         spawn(readonly_flag: value)
       end
 
-      # `lock` — on PostgreSQL appends `FOR UPDATE` (or the given raw
-      # clause, e.g. `"FOR SHARE"`) to SELECTs. SQLite has no row locks and
-      # MySQL is left as a documented no-op in this implementation.
+      # `lock` — on PostgreSQL appends `FOR UPDATE` (or the given raw clause,
+      # e.g. `"FOR SHARE"`). SQLite has no row locks; MySQL is a no-op.
       def lock(clause : String = "FOR UPDATE") : Query(T)
         spawn(lock_clause: clause).__saci_mark_cache_unsafe
       end
@@ -1291,17 +1250,14 @@ module Saci
         result
       end
 
-      # `optimizer_hints("INDEX(posts idx_posts_title)")` — documented
-      # no-op: hints are accepted for Rails API compatibility but never
-      # emitted (Saci does not parse optimizer hints per adapter).
+      # `optimizer_hints("INDEX(posts idx_posts_title)")` — no-op for API
+      # compatibility; hints are never emitted.
       def optimizer_hints(*hints : String) : Query(T)
         self
       end
 
-      # `associated(:user)` — only rows whose association exists. Implemented
-      # as `joins(name)` + `distinct`, so `belongs_to`/`has_one`/`has_many`
-      # work whenever `joins(name)` does (has_many :through raises, as with
-      # `joins`).
+      # `associated(:user)` — only rows whose association exists, implemented as
+      # `joins(name)` + `distinct`.
       def associated(name : Symbol) : Query(T)
         joins(name).distinct
       end
@@ -1335,11 +1291,10 @@ module Saci
         end
       end
 
-      # `in_order_of(:status, ["draft", "live", "archived"])` — orders by
-      # the position of the column value in the given list (values not in
-      # the list come last). The CASE expression is prepended to any
-      # existing order. Values are rendered as escaped SQL literals so no
-      # bind-order issues arise with later `where` calls.
+      # `in_order_of(:status, ["draft", "live", "archived"])` — orders by the
+      # position of the column value in the list (unlisted values come last),
+      # prepending a CASE expression. Values are rendered as escaped SQL
+      # literals to avoid bind-order issues with later `where` calls.
       def in_order_of(col : String | Symbol, values : Array) : Query(T)
         return spawn if values.empty?
         ad = adapter
@@ -1351,9 +1306,8 @@ module Saci
         spawn(order: [expr] + @order).__saci_mark_cache_unsafe
       end
 
-      # Renders a value as an inline SQL literal (used by `in_order_of`,
-      # where binds inside ORDER BY would interleave badly with later WHERE
-      # binds). Strings single-quote-escape; everything else is numeric.
+      # Renders a value as an inline SQL literal (binds in ORDER BY would
+      # interleave badly with later WHERE binds).
       private def sql_literal(v : Object, ad : Adapter) : String
         case v
         when Nil    then "NULL"
@@ -1514,7 +1468,6 @@ module Saci
               __saci_preload(@klass, preloaded, parent)
             end
           end
-          # Second level: collect preloaded children grouped by class.
           extras_nested_includes.each do |parent, children|
             kids = [] of Saci::Record::Base
             preloaded.each do |rec|
@@ -1548,7 +1501,6 @@ module Saci
         results
       end
 
-      # An association `eager_load` reads from the main query's own rows.
       private record EagerTarget,
         name : String,
         kind : Symbol,
@@ -1764,8 +1716,8 @@ module Saci
         end
       end
 
-      # Computed once per result set: per-row metadata (column names and
-      # duplicate tracking) would allocate strings/hashes for every row.
+      # Computed once per result set: per-row metadata would allocate
+      # strings/hashes for every row.
       private def build_load_columns(rs : DB::ResultSet, col_types : Hash(String, String)?) : Array(LoadColumn)
         total = rs.column_count
         plan = Array(LoadColumn).new(total)
@@ -1831,8 +1783,7 @@ module Saci
         obj
       end
 
-      # The inheritance column when rows may belong to STI subclasses of
-      # `T` (it is an STI model and has loaded subclasses), else nil.
+      # Inheritance column when rows may belong to STI subclasses of `T`, else nil.
       private def sti_dispatch_column : String?
         return nil unless @klass.__saci_sti?
         return nil unless col = @klass.__saci_inheritance_column
@@ -1881,24 +1832,23 @@ module Saci
         to_a.each { |r| yield r }
       end
 
-      # `find_each(batch_size: 1000, start: nil)` — yields records one at a
-      # time in primary-key order (keyset batching when the relation has no
-      # explicit `order`; offset batching when it does, preserving custom
-      # order). Custom primary keys are honored.
+      # `find_each(batch_size: 1000, start: nil)` — yields records in
+      # primary-key order, using keyset batching when no explicit `order` is
+      # set and offset batching otherwise. Custom primary keys are honored.
       def find_each(batch_size : Int32 = 1000, start : Value? = nil, & : T ->) : Nil
         find_in_batches(batch_size: batch_size, start: start) { |batch| batch.each { |r| yield r } }
       end
 
       # `find_in_batches(batch_size: 1000, start: nil)` — yields arrays of
-      # records. See `in_batches` for the underlying relation batching.
+      # records (see `in_batches`).
       def find_in_batches(batch_size : Int32 = 1000, start : Value? = nil, finish : Value? = nil, & : Array(T) ->) : Nil
         in_batches(batch_size: batch_size, start: start, finish: finish).each do |batch|
           yield batch.to_a
         end
       end
 
-      # `in_batches(batch_size: 1000)` — returns a `BatchEnumerator` that
-      # yields relations scoped to each batch (Rails-compatible shape).
+      # `in_batches(batch_size: 1000)` — returns a `BatchEnumerator` yielding
+      # relations scoped to each batch.
       def in_batches(batch_size : Int32 = 1000, start : Value? = nil, finish : Value? = nil) : BatchEnumerator(T)
         raise ArgumentError.new("batch_size must be positive (got #{batch_size})") if batch_size <= 0
         BatchEnumerator(T).new(self, @klass.__saci_primary_key, adapter, !@order.empty?, batch_size, start, finish)
@@ -1935,10 +1885,9 @@ module Saci
         take(n.to_i32)
       end
 
-      # `last` / `last(3)` — last record(s). Without an explicit order this
-      # orders by primary key descending (Rails behavior); with an order it
-      # applies `LIMIT/OFFSET` to the ordered scope (or slices the loaded
-      # records when a limit/offset is already present).
+      # `last` / `last(3)` — last record(s). Orders by primary key descending
+      # when unordered; with an order, applies `LIMIT/OFFSET` to the ordered
+      # scope (or slices already-loaded records when a limit/offset is present).
       def last : T?
         if r = @records
           return r.last?
@@ -2092,8 +2041,8 @@ module Saci
         end
       end
 
-      # The owner's counter cache for this association, when the inverse
-      # `belongs_to` declares `counter_cache:` and the owner has the column.
+      # Owner counter cache for this association when the inverse `belongs_to`
+      # declares `counter_cache:` and the owner has the column.
       def __saci_cached_count : Int64?
         return nil unless w = @__saci_wiring
         return nil unless (owner = w.owner) && (fk = w.owner_fk)
@@ -2374,16 +2323,14 @@ module Saci
         values
       end
 
-      # Attaches preloaded records to this (already scoped) query. Terminal
-      # reads use them; further chaining re-queries. Used by `has_many`
-      # getters when the association was eager-loaded.
+      # Attaches preloaded records to this query; terminal reads use them,
+      # further chaining re-queries.
       def __saci_with_records(records : Array(T)) : Query(T)
         @records = records
         self
       end
 
-      # Wires this scope to its owner association (called by has_many
-      # getters). Used by `build`/`create` and autosave registration.
+      # Wires this scope to its owner association for `build`/`create` and autosave.
       def __saci_with_owner(owner : Saci::Record::Base, fk : String, assoc : String) : Query(T)
         w = wiring
         w.owner = owner
@@ -2410,9 +2357,8 @@ module Saci
         self
       end
 
-      # Through association wiring: maps loaded targets back to their loaded
-      # join rows (and join rows back to their targets) so inverse
-      # `belongs_to` associations reuse them without extra queries.
+      # Maps loaded through targets back to their loaded join rows (and vice
+      # versa) so inverse `belongs_to` associations reuse them without queries.
       def __saci_with_through_inverse(rows : Array(Saci::Record::Base), fk : String?, source_on_join : Bool) : Query(T)
         w = wiring
         w.through_rows = rows
@@ -2540,8 +2486,7 @@ module Saci
       end
 
       # Rendered SELECT (without executing it). `ad` defaults to the model's
-      # adapter; passing another adapter is how the suite pins
-      # PostgreSQL/MySQL SQL strings without a live server (G21).
+      # adapter.
       def to_sql(ad : Adapter = adapter) : String
         select_sql(ad)
       end
@@ -2561,15 +2506,13 @@ module Saci
         @klass.clear_sql_cache
       end
 
-      # Group columns for `GroupedQuery` (empty on plain queries).
       def __saci_group_cols : Array(String)
         extras_group_cols.dup
       end
 
-      # Runs `SELECT <groups>, <expr> ... GROUP BY <groups>`, one generic
-      # row per group (`[key..., value]`). A single plain-column group key
-      # is read with its column type (so `Bool`/`Time` keys match model
-      # values); anything else stays a raw value.
+      # Runs `SELECT <groups>, <expr> ... GROUP BY <groups>`, one row per group
+      # (`[key..., value]`). A single plain-column key is read with its column
+      # type; other keys stay raw values.
       def __saci_grouped_rows(expr : String) : Array(Array(Value))
         ad = adapter
         groups = extras_group_cols.join(", ")
@@ -2593,7 +2536,6 @@ module Saci
         rows
       end
 
-      # Reads one grouped row (plain method — see `load_indexed_row`).
       private def read_grouped_row(rs : DB::ResultSet, ad : Adapter, key_type : String?) : Array(Value)
         row = [] of Value
         i = 0
@@ -2610,7 +2552,6 @@ module Saci
         row
       end
 
-      # Grouped aggregate with a model column (`GroupedQuery` entry point).
       def __saci_grouped_aggregate(func : String, col : String) : Array(Array(Value))
         __saci_grouped_rows("#{func}(#{qualified(col)})")
       end
@@ -2625,12 +2566,10 @@ module Saci
         result
       end
 
-      # `explain` / `explain(analyze: true)` — runs the relation's SELECT
-      # through the adapter's plan command and returns a readable string
-      # (SQL plus one plan row per line). SQLite uses `EXPLAIN QUERY PLAN`
-      # (it has no ANALYZE variant); PostgreSQL uses `EXPLAIN` /
-      # `EXPLAIN (ANALYZE, BUFFERS)`; MySQL uses `EXPLAIN` /
-      # `EXPLAIN ANALYZE`.
+      # `explain` / `explain(analyze: true)` — runs the relation's SELECT through
+      # the adapter's plan command and returns SQL plus one plan row per line.
+      # SQLite uses `EXPLAIN QUERY PLAN`; PostgreSQL uses `EXPLAIN` /
+      # `EXPLAIN (ANALYZE, BUFFERS)`; MySQL uses `EXPLAIN` / `EXPLAIN ANALYZE`.
       def explain(analyze : Bool = false) : String
         if @none_flag
           return "Saci::Record::Query#none — no SQL executed"
@@ -2674,7 +2613,6 @@ module Saci
         end
       end
 
-      # Reads one row of arbitrary columns (`pick`).
       private def read_generic_row(rs : DB::ResultSet) : Array(Value)
         vals = [] of Value
         i = 0
@@ -2812,8 +2750,7 @@ module Saci
         extras_from_clause || Record.quote(@klass.table_name, ad)
       end
 
-      # `FOR UPDATE` is emitted on PostgreSQL/MySQL; SQLite has no row locks
-      # (documented no-op fallback, G21).
+      # SQLite has no row locks (no-op fallback); PostgreSQL/MySQL emit the clause.
       private def lock_sql(ad : Adapter) : String
         clause = extras_lock_clause
         return "" if clause.nil?
@@ -3220,10 +3157,9 @@ module Saci
       end
     end
 
-    # Batch iterator returned by `Query#in_batches`. Yields relations, one
-    # per batch, each carrying the batch's loaded records (so `to_a` does
-    # not re-query) and still supporting `update_all` / `delete_all` /
-    # `pluck`.
+    # Batch iterator returned by `Query#in_batches`. Yields relations, one per
+    # batch, each carrying the batch's loaded records (so `to_a` does not
+    # re-query) and supporting `update_all` / `delete_all` / `pluck`.
     #
     # ```
     # Post.where(published: true).in_batches(batch_size: 100) do |batch|
@@ -3285,7 +3221,6 @@ module Saci
         end
       end
 
-      # Yields individual records across all batches.
       def each_record(& : T ->) : Nil
         each { |batch| batch.each { |r| yield r } }
       end
@@ -3319,8 +3254,8 @@ module Saci
       end
     end
 
-    # Result of `Query#group` — Rails-style grouped aggregates plus the
-    # underlying grouped relation (`where` / `order` / `to_a` / ...).
+    # Result of `Query#group` — grouped aggregates plus the underlying grouped
+    # relation (`where` / `order` / `to_a` / ...).
     #
     # ```
     # Post.group(:published).count       # => {true => 2, false => 1}
@@ -3445,8 +3380,6 @@ end
 
 # Bulk writes / class-level finders / dialect helpers live in separate
 # files; requiring them here keeps `require "./record/query"` self-contained.
-# The coordinator may also list them in `src/saci.cr` (requires are
-# idempotent).
 require "./bulk"
 require "./finders"
 require "./dialect"

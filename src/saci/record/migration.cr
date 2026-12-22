@@ -3,18 +3,10 @@ require "./native_types"
 module Saci
   module Record
     # Column definition used by `TableDefinition` and `add_column`.
-    # Stores the *logical* type; SQL renders per adapter (`to_sql`).
-    # `enum_values` serves `:enum` columns; `precision` (0..6) serves
-    # `:datetime`. `to_sql` takes the owning table so PostgreSQL enum
-    # columns can reference their standalone type
-    # (`Migration.enum_type_name`).
-    #
-    # Extended types (`:uuid`, `:binary`, `:hstore`, …) are rendered by
-    # `NativeTypes`; `default_sql` carries a raw SQL default expression
-    # (e.g. `"gen_random_uuid()"`), `subtype` serves `:range`, `size`
-    # serves `:bit`/`:bit_varying`, and `generated_as`/`stored` render
-    # generated columns (`t.virtual`). `sql_type` is rendered verbatim
-    # instead of the logical type (`:custom` columns always carry one).
+    # Stores the *logical* type; `to_sql` renders SQL per adapter.
+    # `default_sql` carries a raw SQL default, `subtype`/`size` serve
+    # `:range`/`:array`/`:bit`, `generated_as`/`stored` render generated
+    # columns, and `sql_type` overrides the rendered type (`:custom`).
     struct ColumnDef
       getter name : String
       getter logical_type : Symbol
@@ -94,8 +86,7 @@ module Saci
     end
 
     # A foreign key declared inside `create_table` (emitted as a table-level
-    # `FOREIGN KEY ... REFERENCES ...` clause so SQLite parses it at
-    # CREATE time; valid on PostgreSQL/MySQL too).
+    # clause so SQLite parses it at CREATE time).
     struct TableForeignKey
       getter column : String
       getter to_table : String
@@ -107,8 +98,7 @@ module Saci
       end
     end
 
-    # A CHECK constraint declared inside `create_table` (table-level, so
-    # SQLite accepts it at CREATE time).
+    # A CHECK constraint declared inside `create_table`.
     struct TableCheck
       getter expression : String
       getter name : String?
@@ -118,7 +108,7 @@ module Saci
     end
 
     # An index declared inside `create_table` (`t.index`), executed after
-    # the table has been created. The PostgreSQL options mirror `add_index`.
+    # the table has been created.
     struct TableIndex
       getter columns : Array(String)
       getter name : String?
@@ -212,10 +202,8 @@ module Saci
       end
 
       # See `NativeTypes` for the adapter matrix.
-      #
-      # `default:` accepts a value, `:gen_random_uuid` (translated to the
-      # PostgreSQL function) or a `Proc(String)` returning raw SQL. The
-      # explicit `default_sql:` wins.
+      # `default:` accepts a value, `:gen_random_uuid`, or a `Proc(String)`
+      # returning raw SQL; explicit `default_sql:` wins.
       def uuid(name : String | Symbol, null : Bool = true, default : Value | Symbol | Proc(String) = nil, *, default_sql : String? = nil, primary_key : Bool = false)
         value : Value = nil
         sql = default_sql
@@ -373,11 +361,9 @@ module Saci
 
       # PostgreSQL enum column (`t.enum :status, values: ["draft",
       # "published"]`). Creates a standalone type named
-      # `<table>_<column>_enum` on PostgreSQL (idempotently — reruns keep
-      # the existing type); renders `ENUM(...)` inline on MySQL and `TEXT`
-      # on SQLite. The model column stays `String`; on SQLite enforce the
-      # set with `validates :status, inclusion: {in: [...]}` (nothing
-      # enforces it at the DB level there).
+      # `<table>_<column>_enum` on PostgreSQL (idempotently); renders
+      # `ENUM(...)` inline on MySQL and `TEXT` on SQLite (where it is not
+      # enforced at the DB level).
       def enum(name : String | Symbol, values : Array(String), null : Bool = true, default : Value = nil)
         if values.empty?
           raise ArgumentError.new("enum #{name}: values must not be empty")
@@ -408,7 +394,7 @@ module Saci
         add(name, :float_array, null, default)
       end
 
-      # Rails-like `t.timestamps` (NOT NULL, ORM maintains them on save).
+      # `t.timestamps` (NOT NULL, ORM maintains them on save).
       # `precision:` (0..6) renders `TIMESTAMP(p)` on PostgreSQL and
       # `DATETIME(fsp)` on MySQL; SQLite ignores it (stores RFC3339 text).
       def timestamps(precision : Int32? = nil)
@@ -421,18 +407,17 @@ module Saci
         @columns << ColumnDef.new("updated_at", :datetime, false, nil, false, nil, precision)
       end
 
-      # Rails-like `t.references :user`: a `bigint` `<name>_id` column plus
-      # an optional index and an optional foreign key.
+      # `t.references :user`: a `bigint` `<name>_id` column plus an
+      # optional index and an optional foreign key.
       #
-      # `foreign_key:` defaults to `false` (explicit, documented): unlike
-      # Rails 5+ (which defaults to true), Saci never adds a constraint you
-      # did not ask for — FKs lock writes and can surprise on large tables.
-      # Pass `foreign_key: true` for `REFERENCES <plural>(id)`, or a Symbol
-      # for a custom target table (`foreign_key: :accounts`). `to_table:`
-      # overrides the target explicitly; `on_delete:` is `:cascade`
-      # (`CASCADE`), `:nullify` (`SET NULL`), `:restrict` (`RESTRICT`) or
-      # `:no_action` (`NO ACTION`). `index:` (default true) creates a plain
-      # index on the `<name>_id` column after `CREATE TABLE`.
+      # `foreign_key:` defaults to `false` (explicit): Saci never adds a
+      # constraint you did not ask for — FKs lock writes and can surprise
+      # on large tables. Pass `foreign_key: true` for
+      # `REFERENCES <plural>(id)`, or a Symbol for a custom target table
+      # (`foreign_key: :accounts`). `to_table:` overrides the target;
+      # `on_delete:` is `:cascade`, `:nullify`, `:restrict` or `:no_action`.
+      # `index:` (default true) creates a plain index on `<name>_id` after
+      # `CREATE TABLE`.
       def references(name : String | Symbol, foreign_key : Bool | Symbol | Nil = false, null : Bool = true, index : Bool = true, to_table : String | Symbol | Nil = nil, on_delete : Symbol? = nil, *, type : Symbol = :bigint, polymorphic : Bool = false, deferrable : Symbol? = nil)
         col = "#{name}_id"
         add(col, type, null, nil)
@@ -455,9 +440,9 @@ module Saci
       end
 
       # Block-form foreign key: `t.foreign_key :users, column: :user_id`.
-      # Works on all three adapters (emitted inside `CREATE TABLE`, which is
-      # the only place SQLite parses FKs). `on_delete:` as in `references`.
-      # `deferrable:` (`:deferred`/`:immediate`) is PostgreSQL-only DDL.
+      # Emitted inside `CREATE TABLE` (the only place SQLite parses FKs).
+      # `on_delete:` as in `references`; `deferrable:`
+      # (`:deferred`/`:immediate`) is PostgreSQL-only DDL.
       def foreign_key(to_table : String | Symbol, column : String | Symbol, on_delete : Symbol? = nil, name : String? = nil, deferrable : Symbol? = nil)
         @foreign_keys << TableForeignKey.new(column.to_s, to_table.to_s, on_delete, name, deferrable)
       end
@@ -467,7 +452,7 @@ module Saci
       end
     end
 
-    # Rails-like migration.
+    # Base class for Saci migrations.
     #
     # ```
     # class CreatePosts < Saci::Record::Migration
@@ -487,8 +472,7 @@ module Saci
     # `rename_column`, `rename_index`) for automatic rollback, or `up`/`down`
     # for full control. `drop_table`/`remove_column`/`remove_index`/
     # `remove_foreign_key`/`change_column` inside `change` raise
-    # `IrreversibleMigration` on rollback (`change_column` and the
-    # removals cannot be inverted without the original definition).
+    # `IrreversibleMigration` on rollback.
     # NOTE: intentionally not abstract — `Migrator` instantiates migrations
     # through the `Migration.class` metaclass, which abstract classes forbid.
     class Migration
@@ -623,20 +607,17 @@ module Saci
       end
 
       # `CREATE [UNIQUE] INDEX [CONCURRENTLY] [IF NOT EXISTS] ...`.
-      # `algorithm: :concurrently` is PostgreSQL-only (and cannot run
-      # inside a transaction — combine it with `disable_ddl_transaction!`).
+      # `algorithm: :concurrently` is PostgreSQL-only and cannot run inside
+      # a transaction — combine it with `disable_ddl_transaction!`.
       # `where:` renders a partial index (PostgreSQL/SQLite). MySQL lacks
-      # `IF NOT EXISTS` for indexes; callers fall back to introspection
-      # (`IndexExists`) and only then build this statement.
+      # `IF NOT EXISTS` for indexes; callers fall back to introspection.
       #
       # Entries of `cols` that are not plain identifiers are expressions
       # (`"lower(name)"`), rendered in parentheses on every adapter.
-      # PostgreSQL-only options: `using:` (access method, see
-      # `INDEX_METHODS`), `opclass:` (`{entry => operator class}`),
-      # `include:` (covering columns) and `with:` (storage parameters such
-      # as `"lists = 100"`). They raise on SQLite/MySQL. For `hnsw` and
-      # `ivfflat` (pgvector) indexes, `opclass:` also takes a distance name
-      # (`:cosine`, `:l2`, `:inner_product`, `:l1`).
+      # PostgreSQL-only options: `using:`, `opclass:`, `include:` and
+      # `with:`; they raise on SQLite/MySQL. For `hnsw`/`ivfflat` (pgvector)
+      # indexes, `opclass:` also takes a distance name (`:cosine`, `:l2`,
+      # `:inner_product`, `:l1`).
       def self.create_index_sql(adapter : Adapter, table : String | Symbol, cols : Array(String), name : String, unique : Bool = false, if_not_exists : Bool = false, algorithm : Symbol? = nil, where : String? = nil, *, using : Symbol | String | Nil = nil, opclass : Hash(String, String)? = nil, include include_cols : Array(String)? = nil, with with_params : String? = nil) : String
         if algorithm && algorithm != :concurrently
           raise ArgumentError.new("Unknown index algorithm #{algorithm.inspect} (expected :concurrently or nil)")
@@ -813,17 +794,14 @@ module Saci
       end
 
       # Standalone PostgreSQL enum type name for `t.enum` columns:
-      # `<table>_<column>_enum` (spec-pinned convention).
+      # `<table>_<column>_enum`.
       def self.enum_type_name(table : String | Symbol, column : String | Symbol) : String
         "#{table}_#{column}_enum"
       end
 
       # Idempotent PostgreSQL `CREATE TYPE ... AS ENUM` for a `t.enum`
-      # column. A `DO` block swallows `duplicate_object`, so re-running a
-      # migration (or retrying after a partially applied one — DDL is not
-      # transactional) keeps the existing type instead of failing. Returns
-      # nil on MySQL/SQLite (inline `ENUM(...)` / `TEXT` — no type to
-      # create).
+      # column. A `DO` block swallows `duplicate_object`, so rerunning a
+      # migration keeps the existing type. Returns nil on MySQL/SQLite.
       def self.create_enum_sql(adapter : Adapter, table : String | Symbol, column : String | Symbol, values : Array(String)) : String?
         return nil unless adapter == :postgres
         if values.empty?
@@ -835,8 +813,8 @@ module Saci
       end
 
       # Drops a `t.enum` standalone type (rollback). `IF EXISTS` keeps it
-      # safe when the forward migration never created one (e.g. a MySQL /
-      # SQLite run of the same migration). Returns nil on MySQL/SQLite.
+      # safe when the forward migration never created one. Returns nil on
+      # MySQL/SQLite.
       def self.drop_enum_sql(adapter : Adapter, table : String | Symbol, column : String | Symbol) : String?
         return nil unless adapter == :postgres
         "DROP TYPE IF EXISTS #{Record.quote(enum_type_name(table, column), adapter)}"
@@ -895,12 +873,9 @@ module Saci
       # `create_table :posts, id: :uuid` creates a UUID primary key
       # (PostgreSQL `DEFAULT gen_random_uuid()`; SQLite/MySQL store the
       # application-supplied string). `id: false` disables the key.
-      # `if_not_exists: true` makes the migration rerunnable: the table
-      # (and its enum types/indexes) is left untouched when it exists.
+      # `if_not_exists: true` makes the migration rerunnable.
       # `strict: true` creates a SQLite `STRICT` table (rejects values of
-      # the wrong storage class; columns map through
-      # `Migration.sqlite_strict_type`). PostgreSQL and MySQL already
-      # enforce column types, so the option is ignored there.
+      # the wrong storage class; ignored on PostgreSQL/MySQL).
       #
       # `partition_by:` (PostgreSQL only) creates a partitioned table:
       # `{range: :measured_at}`, `{list: :kind}`, `{hash: :id}`, several
@@ -1062,14 +1037,12 @@ module Saci
         Record.exec_compat(@db, Migration.drop_table_sql(ad, name, if_exists))
       end
 
-      # Adds a column. `if_not_exists:` is native on PostgreSQL
-      # (`ADD COLUMN IF NOT EXISTS`); SQLite/MySQL fall back to
-      # introspection and become a no-op when the column is present.
-      # Extended types (`:uuid`, `:binary`, `:hstore`, …) are rendered by
-      # `NativeTypes`; `default_sql:` carries a raw SQL default,
-      # `generated_as:`/`stored:` create a generated column. `sql_type:`
-      # keeps a type Saci does not model verbatim
-      # (`add_column :sectors, :geom, sql_type: "geometry(Point,4674)"`).
+      # Adds a column. `if_not_exists:` is native on PostgreSQL; SQLite/
+      # MySQL fall back to introspection and become a no-op when the column
+      # is present. Extended types are rendered by `NativeTypes`;
+      # `default_sql:` carries a raw SQL default, `generated_as:`/`stored:`
+      # create a generated column, and `sql_type:` keeps an unmodelled type
+      # verbatim.
       def add_column(table : String | Symbol, name : String | Symbol, *, sql_type : String, null : Bool = true, default : Value = nil, if_not_exists : Bool = false, default_sql : String? = nil) : Nil
         add_column(table, name, :custom, null, default, if_not_exists: if_not_exists, default_sql: default_sql, sql_type: sql_type)
       end
@@ -1193,7 +1166,7 @@ module Saci
       # ```
       #
       # `if_exists:` falls back to introspection on SQLite/MySQL.
-      # Irreversible on rollback (Rails behavior) — use `up`/`down`.
+      # Irreversible on rollback — use `up`/`down`.
       def remove_index(table : String | Symbol, name : String | Symbol, if_exists : Bool = false, algorithm : Symbol? = nil, *, column : String | Symbol | Array(String | Symbol) | Nil = nil) : Nil
         remove_index_impl(table, name.to_s, column, if_exists, algorithm)
       end
@@ -1482,8 +1455,7 @@ module Saci
   end
 end
 
-# Extended DSL + introspection are required here (rather than centrally in
-# `record.cr`, which this file does not own) so `require "saci"` exposes
-# them automatically. Both reopen `Saci::Record` classes/modules.
+# Required here so `require "saci"` exposes the extended DSL and
+# introspection automatically.
 require "./introspection"
 require "./migration_extras"

@@ -25,18 +25,18 @@ end
 
 module Saci
   module Record
-    # Raised by `lock!` / `with_lock` when no transaction is open (Rails:
-    # `ActiveRecord::TransactionRequired`). Row locks only live for the
-    # duration of a transaction, so acquiring one outside is meaningless.
+    # Raised by `lock!` / `with_lock` when no transaction is open. Row locks
+    # only live for the duration of a transaction, so acquiring one outside
+    # is meaningless.
     class TransactionRequired < Exception
     end
 
-    # Raised by optimistic locking (G20) when a `lock_version` row was
-    # changed by someone else between load and write.
+    # Raised by optimistic locking when a `lock_version` row was changed by
+    # someone else between load and write.
     class StaleObjectError < Exception
     end
 
-    # Isolation levels accepted by `Base.transaction(isolation:)` (G21).
+    # Isolation levels accepted by `Base.transaction(isolation:)`.
     ISOLATION_SQL = {
       serializable:     "SERIALIZABLE",
       repeatable_read:  "REPEATABLE READ",
@@ -73,15 +73,15 @@ module Saci
       connection.is_a?(DB::Connection)
     end
 
-    # Fiber-local `no_touching` nesting depth (G238). `touch` and
-    # `belongs_to touch:` writes are suppressed while this is non-zero.
+    # Fiber-local `no_touching` nesting depth. `touch` and `belongs_to
+    # touch:` writes are suppressed while this is non-zero.
     def self.no_touching? : Bool
       Fiber.current.__saci_no_touching > 0
     end
 
     # `Saci::Record.no_touching { ... }` — suppresses `updated_at` bumps
     # caused by `touch`/`belongs_to touch:` inside the block. Normal saves
-    # still maintain their own timestamps (Rails semantics). Nestable.
+    # still maintain their own timestamps. Nestable.
     def self.no_touching(&block : -> T) : T forall T
       fiber = Fiber.current
       fiber.__saci_no_touching = fiber.__saci_no_touching + 1
@@ -117,10 +117,10 @@ module Saci
 
     # `Base.transaction(isolation:)` implementation.
     #
-    # Nested calls join the open transaction (isolation is ignored, matching
-    # Rails). For a fresh transaction, the BEGIN statement is written
-    # manually so PostgreSQL/MySQL receive their isolation syntax; the
-    # connection is registered in the fiber's transaction stack exactly like
+    # Nested calls join the open transaction (isolation is ignored). For a
+    # fresh transaction, the BEGIN statement is written manually so
+    # PostgreSQL/MySQL receive their isolation syntax; the connection is
+    # registered in the fiber's transaction stack exactly like
     # `transaction_on`, so model queries and deferred `after_commit` hooks
     # see it.
     def self.transaction_with_isolation(db : DB::Database | DB::Connection, isolation : Symbol, &block : DB::Connection -> T) : T? forall T
@@ -185,7 +185,7 @@ module Saci
   end
 
   class Record::Base
-    # True when the current save/fiber runs inside a transaction (G21).
+    # True when the current save/fiber runs inside a transaction.
     def self.in_transaction? : Bool
       Saci::Record.transaction_open?
     end
@@ -194,9 +194,9 @@ module Saci
       Saci::Record.transaction_open?
     end
 
-    # Reloads the row under `SELECT … FOR UPDATE` (G21). Must be called
-    # inside a transaction; on SQLite the lock clause is omitted (observable
-    # no-op) but the reload still happens.
+    # Reloads the row under `SELECT … FOR UPDATE`. Must be called inside a
+    # transaction; on SQLite the lock clause is omitted (observable no-op)
+    # but the reload still happens.
     def lock! : self
       unless Saci::Record.transaction_open?
         raise Saci::Record::TransactionRequired.new("lock! requires an open transaction (use with_lock)")

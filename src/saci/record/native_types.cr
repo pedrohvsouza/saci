@@ -1,11 +1,11 @@
 module Saci
   module Record
-    # Extended column types used by migrations beyond the original
-    # `:string`/`:text`/numeric/`:json`/`:datetime` set.
+    # Extended column types used by migrations beyond `:string`/`:text`/
+    # numeric/`:json`/`:datetime`.
     #
-    # Portable philosophy: PostgreSQL gets the richest available native
-    # type, while SQLite and MySQL fall back to a storage type that keeps
-    # the value round-tripping through the matching Crystal type:
+    # PostgreSQL gets the richest available native type; SQLite and MySQL
+    # fall back to a storage type that round-trips through the matching
+    # Crystal type:
     #
     # | logical        | PostgreSQL       | SQLite       | MySQL          |
     # |----------------|------------------|--------------|----------------|
@@ -37,33 +37,17 @@ module Saci
     # `:array` takes the element type as `subtype:` (`t.array :at,
     # of: :timestamptz` renders `TIMESTAMPTZ[]`); integer, bigint and
     # float arrays use their own logical types. SQLite/MySQL store JSON
-    # text.
-    # `:custom` columns carry their SQL type verbatim (`sql_type:`), for
-    # types Saci does not model (`geometry(MultiPolygon,4674)`, `citext`,
-    # enum and domain types, …). `:timestamptz` accepts
-    # `precision:` like `:datetime`.
-    #
-    # `:tsvector` is PostgreSQL-only (SQLite full-text search goes through
-    # an FTS5 table, see `Migration#add_search_index`). `:vector` is a
-    # pgvector column; `size` carries its dimensions. SQLite and MySQL
-    # store the vector's text form (`[1,2,3]`), so models round-trip it.
-    #
-    # `:range` takes `subtype:` (`:int4`, `:int8`, `:num`, `:ts`, `:tstz`,
-    # `:date`); the PG range type follows. On SQLite/MySQL the range is
-    # stored as text (write the range literal, e.g. `"[1,10)"`). `:bit`
-    # and `:bit_varying` accept `size:`.
+    # text. `:custom` columns carry their SQL type verbatim (`sql_type:`).
+    # `:tsvector` is PostgreSQL-only; `:vector` is a pgvector column whose
+    # `size` carries its dimensions. `:range` takes `subtype:` (`:int4`,
+    # `:int8`, `:num`, `:ts`, `:tstz`, `:date`). `:bit` and
+    # `:bit_varying` accept `size:`; `:timestamptz` accepts `precision:`
+    # like `:datetime`.
     #
     # UUID primary keys created with `create_table :x, id: :uuid` get
     # `DEFAULT gen_random_uuid()` on PostgreSQL (built in since PG 13;
-    # older servers need the `pgcrypto` extension — `enable_extension`
-    # below). SQLite and MySQL do not generate UUIDs at the database
-    # level: assign a string UUID in the application (the column stores
-    # it as TEXT / CHAR(36)).
-    #
-    # IMPORTANT: the historical `Record.db_type` mapping (including
-    # `:decimal`/`:numeric`) is intentionally untouched. Extended types
-    # are rendered through `NativeTypes.db_type` from
-    # `ColumnDef#to_sql`; use `Record.native_db_type` in new code.
+    # older servers need `pgcrypto` via `enable_extension`). SQLite and
+    # MySQL store application-assigned UUIDs as TEXT / CHAR(36).
     module NativeTypes
       # Logical types handled by this module (not by `Record.db_type`).
       EXTENDED = {
@@ -76,20 +60,19 @@ module Saci
       # Element type of the dedicated numeric array types.
       ARRAY_ELEMENTS = {:integer_array => :integer, :bigint_array => :bigint, :float_array => :float}
 
-      # Logical type of an array of `element`: the dedicated numeric array
-      # types, else `:array` (with the element as subtype).
+      # Logical type of an array of `element`: a dedicated numeric array
+      # type, or `:array` with `element` as subtype.
       def self.array_logical(element : Symbol) : Symbol
         ARRAY_ELEMENTS.key_for?(element) || :array
       end
 
-      # True when `logical` is rendered by this module.
       def self.extended?(logical : Symbol) : Bool
         EXTENDED.includes?(logical)
       end
 
-      # SQL type name per adapter. `subtype` is used by `:range` (range
-      # subtype) and `:array` (element type); `size` by `:bit`/
-      # `:bit_varying`; `precision` by `:timestamptz`.
+      # SQL type name per adapter. `subtype` serves `:range`/`:array`,
+      # `size` serves `:bit`/`:bit_varying`, `precision` serves
+      # `:timestamptz`.
       def self.db_type(logical : Symbol, adapter : Adapter, subtype : Symbol? = nil, size : Int32? = nil, precision : Int32? = nil) : String
         case logical
         when :uuid
@@ -169,8 +152,7 @@ module Saci
         end
       end
 
-      # PostgreSQL range type for a logical subtype. Defaults to INT4RANGE
-      # (the least surprising `t.range` default).
+      # PostgreSQL range type for a logical subtype (defaults to INT4RANGE).
       def self.range_type(subtype : Symbol?) : String
         case subtype || :int4
         when :int4, :integer, :int    then "INT4RANGE"
@@ -184,7 +166,7 @@ module Saci
         end
       end
 
-      # Inverse of `range_type` — used by schema introspection.
+      # Inverse of `range_type` (used by introspection).
       def self.range_subtype(pg_type : String) : Symbol?
         case pg_type.downcase
         when "int4range" then :int4
@@ -198,13 +180,11 @@ module Saci
       end
     end
 
-    # Reverse type mappings shared by schema dumping and introspection.
-    # Kept in one place so an introspected table can always be reloaded
-    # with the same logical type it was dumped from.
+    # Reverse type mappings shared by schema dumping and introspection,
+    # so an introspected table reloads with the same logical type.
     module TypeMapping
-      # SQLite `PRAGMA table_info` decltype -> logical type. SQLite shares
-      # storage across logical types, so this is deliberately lossy (the
-      # existing documented normalization).
+      # SQLite decltype -> logical type. Deliberately lossy: SQLite shares
+      # storage across logical types.
       def self.sqlite_logical(decltype : String, primary : Bool) : Symbol
         base = decltype.strip.upcase.split("(")[0].strip
         int_like = {"INTEGER", "INT", "BIGINT", "SMALLINT", "MEDIUMINT", "TINYINT"}.includes?(base)
@@ -225,21 +205,17 @@ module Saci
         end
       end
 
-      # PostgreSQL `information_schema.columns` -> `{logical, subtype}`.
-      # `column_default` is used to recognise serial columns; `subtype`
-      # is set for range types (so `t.range subtype:` survives a dump) and
-      # for typed arrays (the element type). Types Saci does not model map
-      # to `:custom`; `pg_column_type` also returns their verbatim SQL.
+      # PostgreSQL column -> `{logical, subtype}`. `column_default`
+      # recognises serial columns; `subtype` is set for range and typed
+      # array columns. Unmodelled types map to `:custom`.
       def self.pg_logical(data_type : String, udt_name : String, column_default : String?, primary : Bool) : Tuple(Symbol, Symbol?)
         logical, subtype, _ = pg_column_type(data_type, udt_name, nil, column_default, primary)
         {logical, subtype}
       end
 
-      # Like `pg_logical`, plus the verbatim SQL type for `:custom` columns.
-      # `formatted` is `format_type(atttypid, atttypmod)` (for example
-      # `geometry(MultiPolygon,4674)` or `vector(3)`); `domain` is the
-      # domain name when the column is declared with one (domains are kept
-      # verbatim, never collapsed to their base type).
+      # Like `pg_logical`, plus the verbatim SQL type for `:custom`
+      # columns. `formatted` is `format_type(atttypid, atttypmod)`;
+      # `domain` is the declared domain name, kept verbatim.
       def self.pg_column_type(data_type : String, udt_name : String, formatted : String?, column_default : String?, primary : Bool, domain : String? = nil) : Tuple(Symbol, Symbol?, String?)
         if primary && !!(column_default.try(&.starts_with?("nextval")))
           return {:serial, nil, nil}
@@ -273,9 +249,6 @@ module Saci
         end
       end
 
-      # Known scalar PostgreSQL type (information_schema `data_type` or a
-      # `udt_name`) -> `{logical, subtype}`; nil when Saci has no logical
-      # type for it.
       private def self.pg_scalar(data_type : String, udt_name : String) : Tuple(Symbol, Symbol?)?
         case data_type
         when "bigint", "int8"                                      then {:bigint, nil}
@@ -313,9 +286,9 @@ module Saci
         end
       end
 
-      # MySQL `information_schema.columns` -> logical type. Matches our
-      # forward maps: JSON is TEXT (crystal-mysql cannot decode the native
-      # wire type), CHAR(36) reloads as `:uuid`, BLOB family as `:binary`.
+      # MySQL `information_schema.columns` -> logical type. JSON maps to
+      # `:text` (crystal-mysql cannot decode the native wire type);
+      # CHAR(36) maps to `:uuid`, the BLOB family to `:binary`.
       def self.mysql_logical(column_type : String, data_type : String, extra : String, primary : Bool) : Symbol
         return :serial if primary && extra.includes?("auto_increment")
         case data_type
@@ -337,10 +310,8 @@ module Saci
       end
     end
 
-    # Renders any logical column type: extended types (`:uuid`, `:binary`,
-    # `:hstore`, …) through `NativeTypes`, everything else through the
-    # historical `Record.db_type` mapping (which stays untouched —
-    # `:decimal`/`:numeric` included).
+    # Renders any logical column type: extended types through
+    # `NativeTypes`, everything else through `Record.db_type`.
     #
     # ```
     # Saci::Record.native_db_type(:uuid, :postgres) # => "UUID"

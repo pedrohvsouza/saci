@@ -2,7 +2,7 @@ module Saci
   module Record
     # Raised when a read-only record (a `read_only` model, or one loaded
     # through `Query#readonly` / marked with `readonly!`) is saved,
-    # updated, touched or destroyed (Rails `ActiveRecord::ReadOnlyRecord`).
+    # updated, touched or destroyed.
     class ReadOnlyRecord < Exception
     end
 

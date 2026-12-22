@@ -1,30 +1,19 @@
 module Saci
   module Record
-    # Raw SQL that returns rows, without a model:
+    # Raw SQL helpers that return rows, without a model. Placeholders are `?`
+    # on every adapter, binds go through `Record.to_db`, statements use the
+    # current connection (so `connected_to` and transactions apply), publish
+    # `sql.saci` events and are never tenant-scoped.
     #
     # ```
     # Saci::Record.select_all("SELECT id, name FROM schools WHERE city_id = ?", [city.id])
-    # # => [{"id" => 1_i64, "name" => "EE Central"}, ...]
-    # Saci::Record.select_value("SELECT count(*) FROM schools")      # => 42_i64
-    # Saci::Record.select_rows("SELECT name, capacity FROM schools") # => [["EE Central", 300_i64], ...]
-    # Saci::Record.select_rows("SELECT name, area FROM sectors", as: {String, Float64})
-    # # => [{"Centro", 2.5}, ...]
+    # Saci::Record.select_value("SELECT count(*) FROM schools") # => 42_i64
     # Saci::Record.select_rows("SELECT name, area FROM sectors", as: {name: String, area: Float64?})
-    # # => [{name: "Centro", area: 2.5}, ...]
     # ```
     #
-    # Placeholders are written `?` on every adapter (rewritten to `$n` on
-    # PostgreSQL), binds go through `Record.to_db`, statements run on the
-    # current connection (so `connected_to` and open transactions apply) and
-    # are published as `sql.saci` events like every ORM query. Pass `db:` to
-    # target another handle, e.g. `db: Event.connection`.
-    #
-    # Bind values may be given as an array or as trailing arguments
-    # (`select_value(sql, 1, "a")`). An array argument is always the bind
-    # list: to bind a single `Array(String)` value, wrap it (`[["a", "b"]]`).
-    #
-    # Raw SQL is never tenant-scoped (`acts_as_tenant`): filter by
-    # `Saci::Tenant.current` yourself.
+    # Bind values may be given as an array or trailing arguments; an array
+    # argument is always the bind list (wrap a single array value in another
+    # array). Pass `db:` to target another handle.
     def self.select_all(sql : String, args : Array = [] of Value, *, db : DB::Database | DB::Connection = connection) : Array(Hash(String, Value))
       rows = [] of Hash(String, Value)
       query_compat(db, sql, bind_values(args, db)) do |rs|
@@ -249,13 +238,10 @@ module Saci
     end
 
     class Base
-      # Loads model instances from a hand-written SELECT (Rails
-      # `find_by_sql`). Columns the model declares are read with their
-      # declared types; any other selected column is kept as an extra
-      # (`record["distance"]`). STI rows are instantiated as the class named
-      # by their type column. No default scope is applied, and neither is
-      # the `acts_as_tenant` condition: filter by `Saci::Tenant.current`
-      # yourself.
+      # Loads model instances from a hand-written SELECT. Declared columns
+      # are read with their declared types; other selected columns become
+      # extra attributes (`record["distance"]`). STI rows use the type
+      # column. No default scope or `acts_as_tenant` condition is applied.
       #
       # ```
       # Sector.find_by_sql("SELECT s.*, ST_Area(s.geom) AS area FROM sectors s WHERE s.city_id = ?", [city.id])

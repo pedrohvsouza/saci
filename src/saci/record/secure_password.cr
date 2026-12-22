@@ -2,8 +2,7 @@ require "crypto/bcrypt"
 
 module Saci
   module Record
-    # Cost control for `has_secure_password` (mirrors
-    # `ActiveModel::SecurePassword.min_cost` — enable it in specs).
+    # Test-mode switch for `has_secure_password` bcrypt cost (used in specs).
     @@bcrypt_min_cost : Bool = false
     @@bcrypt_mutex = Mutex.new
 

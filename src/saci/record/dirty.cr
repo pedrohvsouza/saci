@@ -1,7 +1,6 @@
 module Saci
   module Record
-    # ActiveModel::Dirty-compatible change tracking for `Record::Base`
-    # (G10). Reopened from `base.cr` so the core class stays readable.
+    # ActiveModel::Dirty-compatible change tracking for `Record::Base`.
     #
     # Snapshot model:
     # * `RecordState#dirty_changes` holds `{old, new}` for attributes
@@ -16,7 +15,6 @@ module Saci
     # Failed validations/saves leave both maps untouched (no commit).
     class Base
       # Whether `updated_at` was explicitly written since the last load/save.
-      # Used by G299 to decide whether it may be auto-bumped on update.
       @__saci_assigned_updated_at : Bool = false
 
       # `previously_new_record?` state (true after a create, until reload
@@ -57,7 +55,7 @@ module Saci
         __saci_changes_snapshot
       end
 
-      # Same as `changes` (Rails alias).
+      # Alias of `changes`.
       def changes_to_save : Hash(String, Array(Value))
         changes
       end
@@ -93,7 +91,7 @@ module Saci
         __saci_attribute_previously_was(name.to_s)
       end
 
-      # Rails `attribute_was` / `attribute_previously_was` aliases.
+      # Aliases of the change and previous-value readers.
       def attribute_was(name : String | Symbol) : Value
         __saci_attribute_was(name.to_s)
       end
@@ -102,7 +100,7 @@ module Saci
         __saci_attribute_previously_was(name.to_s)
       end
 
-      # `true` when the record was created by the last save (Rails 7).
+      # `true` when the record was created by the last save.
       def previously_new_record? : Bool
         @__saci_previously_new_record
       end

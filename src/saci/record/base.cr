@@ -1,9 +1,8 @@
 module Saci
   module Record
     # Compile-time metadata registered by every association macro. Used by
-    # `accepts_nested_attributes_for` (G19), `has_one :through` joins
-    # (G186), autosave (G240) and HABTM (G33) without runtime reflection
-    # (Crystal has no `send`/`constantize`).
+    # `accepts_nested_attributes_for`, `has_one :through` joins, autosave and
+    # HABTM without runtime reflection (Crystal has no `send`/`constantize`).
     #
     # `factory` instantiates a bare target record; `finder` loads one by
     # primary key. Storing small procs per association keeps the generated
@@ -117,42 +116,22 @@ module Saci
       property strict_loading : Symbol? = nil
     end
 
-    # ActiveRecord-equivalent base class.
+    # Model base class. Subclasses declare columns, associations, validations
+    # and callbacks, and query through class methods like `where`, `find` and
+    # `order`.
     #
-    # ```
-    # class ApplicationRecord < Saci::Record::Base
-    # end
-    #
-    # class Post < ApplicationRecord
-    #   column id : Int64, primary: true
-    #   column title : String
-    #   column views : Int64
-    #   column published : Bool
-    #   timestamps
-    #
-    #   validates :title, presence: true, max_length: 200
-    #
-    #   belongs_to :user
-    # end
-    #
-    # post = Post.create(title: "Hi")
-    # post.persisted? # => true
-    # Post.where(published: true).order(views: :desc).limit(5).to_a
-    # ```
-    #
-    # Supported column types: `Int16`, `Int32`, `Int64`, `Float32`,
-    # `Float64`, `String`, `Bool`, `Time`, `Bytes`, `UUID` (all
-    # automatically nilable), plus logical types `Decimal` (exact
-    # `BigDecimal`-backed money — G297), `Date` (Time-backed), `JSON`
-    # (String-backed, with a `<name>_json` helper), `Array(String)`,
+    # Column types: `Int16`, `Int32`, `Int64`, `Float32`, `Float64`, `String`,
+    # `Bool`, `Time`, `Bytes`, `UUID` (all automatically nilable), plus logical
+    # types `Decimal` (`BigDecimal`-backed exact money), `Date` (Time-backed),
+    # `JSON` (`String`-backed, with a `<name>_json` helper), `Array(String)`,
     # `Array(Int32)`, `Array(Int64)`, `Array(Float64)` (native arrays on
-    # PostgreSQL, JSON text elsewhere) and `Hash(String, String)`
-    # (`hstore` on PostgreSQL, JSON text elsewhere). Other types are
-    # added with `Saci::Record.register_type`.
+    # PostgreSQL, JSON text elsewhere) and `Hash(String, String)` (`hstore` on
+    # PostgreSQL, JSON text elsewhere). Other types can be added with
+    # `Saci::Record.register_type`.
     class Base
-      # Delegates to the module-global connection (see `Saci::Record` —
-      # Crystal class variables are per-class, so connection state cannot
-      # live here and be visible to subclasses).
+      # Delegates to the module-global connection (Crystal class variables are
+      # per-class, so connection state cannot live here and be visible to
+      # subclasses).
 
       def self.connection=(db : DB::Database) : Nil
         Record.connection = db
@@ -180,12 +159,9 @@ module Saci
         @@__saci_sql_cache.try(&.clear)
       end
 
-      # Runs the block in a transaction. `isolation:` (G21) accepts
-      # `:serializable`, `:repeatable_read`, `:read_committed` and
-      # `:read_uncommitted`; PostgreSQL emits `BEGIN ISOLATION LEVEL …` and
-      # MySQL `SET TRANSACTION ISOLATION LEVEL …` before `BEGIN`. SQLite has
-      # a single serializable mode, so the option is documented as a no-op
-      # there. Nested calls reuse the open transaction and ignore isolation.
+      # Runs the block in a transaction. `isolation:` accepts `:serializable`,
+      # `:repeatable_read`, `:read_committed` and `:read_uncommitted` (a no-op
+      # on SQLite). Nested calls reuse the open transaction and ignore isolation.
       def self.transaction(isolation : Symbol? = nil, &block : DB::Connection -> T) : T? forall T
         conn = self.connection
         if iso = isolation
@@ -214,19 +190,14 @@ module Saci
         {% end %}
       end
 
-      # Name of the database this model lives in: the `connects_to` name
-      # (inherited from an abstract base), `"primary"` otherwise. Used by
-      # `Saci::Record.check_schema!` to check each model in its own database.
       def self.__saci_database_name : String
         "primary"
       end
 
       macro inherited
-        # Self-register for schema drift checks (`Saci::Record.check_schema!`,
-        # mirroring `Saci::Job.register`). A statement, not a method — the
-        # `previous_def` chains below are untouched. Column-less
-        # intermediates (e.g. `ApplicationRecord`) register too but are
-        # skipped by the check (no columns = no table by design).
+        # Self-register for schema drift checks; a statement, not a method, so
+        # the `previous_def` chains below stay untouched. Column-less
+        # intermediates register too but are skipped by the check.
         Saci::Record.register_model(self)
 
         def self.__saci_apply_default_scope(q)
@@ -402,7 +373,7 @@ module Saci
         end
 
         # Auto-register every model for polymorphic resolution (full name +
-        # short name). Batch fetcher runs one `WHERE pk IN (...)` query.
+        # short name); batch fetching runs one `WHERE pk IN (...)` query.
         Saci::Record.register_polymorphic_model({{@type.name.stringify}}, self)
 
         # Single-table inheritance: a subclass of a model whose table has the
@@ -444,16 +415,16 @@ module Saci
         {% end %}
       end
 
-      # Explicit table name (`table "posts"`). Default: inflected class name
-      # (`SpecUser` -> `spec_users`). A PostgreSQL schema-qualified name
-      # (`table "curated.sector_indicators"`) is quoted part by part.
+      # Explicit table name (`table "posts"`). Default is the inflected class
+      # name (`SpecUser` -> `spec_users`). Schema-qualified names
+      # (`table "curated.sector_indicators"`) are quoted part by part.
       macro table(name)
         def self.__saci_table_name : String
           {{name}}
         end
       end
 
-      # Rails-style alias of `table`: `table_name "curated.sector_indicators"`.
+      # Alias for `table`.
       macro table_name(name)
         table({{name}})
       end
@@ -462,32 +433,12 @@ module Saci
         Inflector.tableize(self.name.split("::").last)
       end
 
-      # Single-table inheritance (Rails STI). A model whose table has a
-      # `type` column is an STI base; its subclasses share the table,
-      # store their class name in `type` and only see their own rows:
-      #
-      # ```
-      # class Vehicle < ApplicationRecord
-      #   column id : Int64, primary: true
-      #   column type : String
-      #   column name : String
-      # end
-      #
-      # class Car < Vehicle
-      # end
-      #
-      # class SportsCar < Car
-      # end
-      #
-      # Car.create(name: "Fusca") # type = "Car"
-      # Vehicle.all.to_a          # each row as Vehicle, Car or SportsCar
-      # Car.count                 # WHERE type IN ('Car', 'SportsCar')
-      # ```
-      #
-      # The base class sees every row and leaves `type` nil on its own
-      # records. A row whose `type` names no loaded subclass raises
-      # `SubclassNotFound`. `inheritance_column :kind` uses another
-      # column; `inheritance_column nil` turns STI off for that table.
+      # Single-table inheritance. A model whose table has a `type` column is
+      # an STI base; subclasses store their class name in `type` and only see
+      # their own rows. The base sees every row and leaves `type` nil on its
+      # own records; an unknown `type` raises `SubclassNotFound`.
+      # `inheritance_column :kind` uses another column;
+      # `inheritance_column nil` turns STI off for that table.
       macro inheritance_column(name)
         def self.__saci_inheritance_column : String?
           {% if name.is_a?(NilLiteral) %}
@@ -522,20 +473,19 @@ module Saci
         false
       end
 
-      # True for an STI base class and every subclass of one.
       def self.__saci_sti? : Bool
         return true if __saci_sti_child?
         return false unless col = __saci_inheritance_column
         __saci_column_names.any? { |(n, _)| n == col }
       end
 
-      # The value stored in the inheritance column (the full class name).
+      # Class name stored in the inheritance column.
       def self.sti_name : String
         name
       end
 
-      # This class followed by its loaded STI subclasses (names as stored
-      # in the inheritance column).
+      # This class and its loaded STI subclasses, as stored in the inheritance
+      # column.
       def self.sti_names : Array(String)
         Record.sti_names(sti_name)
       end
@@ -556,22 +506,15 @@ module Saci
         false
       end
 
-      # Declares a typed attribute. Automatically nilable.
-      # `default:` sets the initial value on `new` (like ActiveRecord).
+      # Declares a typed attribute. Automatically nilable; `default:` sets the
+      # initial value on `new`.
       #
-      # Logical types `Decimal` / `Saci::Record::Decimal` (exact
-      # `BigDecimal`-backed money — never Float64), `Date` (Time-backed,
-      # use `.date` on values), `JSON` (String-backed, with a
-      # `<name>_json` / `<name>_json=` `JSON::Any` helper) and
-      # `Array(String)` (string arrays, declared as
-      # `column tags : Array(String)` for `t.string_array` columns) map to
-      # physical column types for storage.
-      #
-      # `UUID`, `Int16`, `Float32`, `Array(Int32)`, `Array(Int64)`,
-      # `Array(Float64)` and `Hash(String, String)` (`hstore` on
-      # PostgreSQL) are built in as well. Any other type needs a
-      # `Saci::Record::Type(T)` converter (checked at compile time) that is
-      # registered with `Saci::Record.register_type` at boot.
+      # Logical types `Decimal`, `Date`, `JSON` (with a `<name>_json` /
+      # `<name>_json=` helper) and `Array(String)` map to physical column
+      # types. `UUID`, `Int16`, `Float32`, `Array(Int32)`, `Array(Int64)`,
+      # `Array(Float64)` and `Hash(String, String)` (`hstore` on PostgreSQL)
+      # are built in; any other type needs a `Saci::Record::Type(T)` converter
+      # registered with `Saci::Record.register_type`.
       macro column(decl, primary = false, default = nil)
         {% ctype = decl.type.stringify %}
         {% if ctype.ends_with?("?") %}
@@ -798,8 +741,8 @@ module Saci
 
       # Adds `created_at` / `updated_at` columns, auto-maintained on save.
       # Explicitly assigned timestamps are preserved: on create only nil
-      # values are filled, and on update `updated_at` is not overwritten
-      # when the record assigned it during that save (G299).
+      # values are filled, and on update `updated_at` is not overwritten when
+      # assigned during that save.
       macro timestamps
         column created_at : Time
         column updated_at : Time
@@ -809,8 +752,8 @@ module Saci
         end
       end
 
-      # Rails-style model enum (G13). Crystal reserves the `enum` keyword,
-      # so the DSL is `model_enum`:
+      # Model enum. Crystal reserves the `enum` keyword, so the DSL is
+      # `model_enum`:
       #
       # ```
       # class Post < ApplicationRecord
@@ -820,15 +763,14 @@ module Saci
       #
       # post.draft?       # => true
       # post.live!        # assign + save!
-      # post.status_value # => 1 (raw column value)
+      # post.status_value # => 1
       # Post.live         # scope
       # Post.statuses     # => {"draft" => 0, "live" => 1}
       # ```
       #
-      # Generates predicates (`draft?`), bang setters (`draft!`), scopes
-      # (`Post.draft`), the `status_value` reader, a class-level
-      # `statuses` hash and an inclusion validation for non-nil values.
-      # String-backed enums work too (`model_enum status: {draft: "draft"}`).
+      # Generates predicates, bang setters, scopes, the `status_value` reader,
+      # `Model.statuses` and an inclusion validation. String values work too
+      # (`model_enum status: {draft: "draft"}`).
       macro model_enum(**mapping)
         {% unless mapping.is_a?(NamedTupleLiteral) && mapping.keys.size == 1 %}
           {% raise "model_enum expects one attribute, e.g. `model_enum status: {draft: 0, live: 1}` (got #{mapping})" %}
@@ -855,13 +797,12 @@ module Saci
           end
         {% end %}
 
-        # Raw stored value (`1`, not the label) — Rails' `status_before_type_cast`
-        # equivalent, kept simple under this framework's column model.
+        # Raw stored value (`1`, not the label).
         def {{attr.id}}_value : Saci::Record::Value
           self.{{attr.id}}
         end
 
-        # Label => raw value mapping (string keys, like Rails `Model.statuses`).
+        # Label => raw value mapping.
         def self.{{plural.id}} : Hash(String, Saci::Record::Value)
           %mapping = {} of String => Saci::Record::Value
           {% for label in values.keys %}
@@ -870,9 +811,8 @@ module Saci
           %mapping
         end
 
-        # Registers the mapping so hash conditions (`where(status: :live)`,
-        # `where(status: [:draft, :live])`, `not`, `find_by`, `exists?`)
-        # translate labels into stored values.
+        # Lets hash conditions (`where(status: :live)`, `not`, `find_by`,
+        # `exists?`) translate labels into stored values.
         def self.__saci_enums? : Bool
           true
         end
@@ -919,13 +859,8 @@ module Saci
       def __saci_run_validations(errors : Errors) : Nil
       end
 
-      # Entry point for `valid?`: the most-derived class resolves the chain
-      # (each subclass's `inherited` hook forwards via `super`, and every
-      # `validates`/`validate` macro appends to `__saci_run_validations`
-      # with `previous_def`). The `__saci_run_validations` call happens
-      # HERE, once — calling it from each subclass hook ran leaf validations
-      # twice whenever a model inherited from an intermediate base class
-      # (e.g. `ApplicationRecord < Saci::Record::Base`).
+      # Entry point for `valid?`: the most-derived class resolves the callback
+      # chain, each `validates`/`validate` macro appending via `previous_def`.
       def run_validations(errors : Errors) : Nil
         __saci_run_validations(errors)
       end
@@ -999,14 +934,10 @@ module Saci
       # `save!` raises `RecordNotSaved` instead of `RecordInvalid`.
       @__saci_halted : Bool = false
 
-      # Rails `throw :abort`: halts the current save or destroy from a
-      # `before_*`/`around_*` callback (or `before_validation`). `save` and
-      # `destroy` then return false, `save!` raises `RecordNotSaved` and
-      # `destroy!` raises `RecordNotDestroyed`. Nothing is written.
-      #
-      # ```
-      # before_destroy { |post| post.throw_abort if post.locked? }
-      # ```
+      # Halts the current save or destroy from a `before_*`/`around_*` or
+      # `before_validation` callback: nothing is written, `save`/`destroy`
+      # return false, `save!` raises `RecordNotSaved` and `destroy!` raises
+      # `RecordNotDestroyed`.
       def throw_abort : NoReturn
         raise Saci::Record::CallbackAbort.new
       end
@@ -1021,7 +952,6 @@ module Saci
         false
       end
 
-      # The value written to the database for column *name*.
       def self.__saci_encode_column(name : String, value : Saci::Record::Value) : Saci::Record::Value
         return value unless __saci_encrypts?
         __saci_encrypted_columns.each do |(col, deterministic, downcase)|
@@ -1040,12 +970,9 @@ module Saci
         false
       end
 
-      # Maps a `model_enum` label in a hash condition to its stored value
-      # (`where(status: :live)` binds `1`). Symbols must name a label;
-      # Strings may be a label or a stored value (string-backed enums),
-      # labels winning; other values (raw integers) pass through unchanged.
-      # An unknown label raises `ArgumentError` instead of silently
-      # matching nothing. Non-enum attributes are returned as-is.
+      # Maps a `model_enum` label in a hash condition to its stored value;
+      # unknown labels raise `ArgumentError` and non-enum attributes pass
+      # through unchanged.
       def self.__saci_enum_query_value(name : String, value)
         return value unless __saci_enums?
         mapping = __saci_enums[name]?
@@ -1070,11 +997,9 @@ module Saci
         ArgumentError.new("#{value.inspect} is not a valid #{name} for #{self.name} (valid: #{mapping.keys.join(", ")})")
       end
 
-      # The bind value for `where(name: value)`: `model_enum` labels map to
-      # their stored values, and deterministic columns compare ciphertexts,
-      # so the value is encrypted the same way. Pass `enum_labels: false`
-      # for values that are already stored values (e.g. a record's own
-      # attribute in the uniqueness check).
+      # Bind value for `where(name: value)`: maps enum labels to stored values
+      # and encrypts deterministic column values the same way; `enum_labels:
+      # false` treats values as already stored.
       def self.__saci_query_value(name : String, value, enum_labels : Bool = true, adapter : Adapter? = nil)
         value = __saci_enum_query_value(name, value) if enum_labels
         value = __saci_coerce_column(name, value, adapter: adapter)
@@ -1087,23 +1012,19 @@ module Saci
         value
       end
 
-      # Declared type of column *name* (as listed by `__saci_column_names`).
       def self.__saci_column_type(name : String) : String?
         __saci_column_names.each { |(n, t)| return t if n == name }
         nil
       end
 
-      # Brings a condition value to the column's declared type where the
-      # database comparison depends on it: strings compared with a `UUID`
-      # column are parsed (an invalid one matches nothing), and values for
-      # a registered custom type become the converter's database form.
+      # Coerces a condition value to the column type where the database
+      # comparison depends on it (`UUID` strings, custom types).
       def self.__saci_coerce_column(name : String, value, keep_invalid : Bool = false, adapter : Adapter? = nil)
         __saci_coerce_typed(__saci_column_type(name), value, keep_invalid, adapter)
       end
 
-      # Type-driven half of `__saci_coerce_column` (used directly by bulk
-      # writes, which resolve a column => type map once). Built-in column
-      # types return immediately without touching the custom type registry.
+      # Type-driven half of `__saci_coerce_column`; built-in column types return
+      # without touching the custom type registry.
       def self.__saci_coerce_typed(type_name : String?, value, keep_invalid : Bool = false, adapter : Adapter? = nil)
         case type_name
         when Nil then value
@@ -1127,12 +1048,10 @@ module Saci
         end
       end
 
-      # Columns whose stored ciphertext was decrypted with a previous key (or
-      # stored as plain text in `support_unencrypted_data` mode). A save
-      # re-encrypts them with the current keys even if their plaintext did not
-      # change; otherwise untouched encrypted columns are skipped like any
-      # other clean column. Storage lives only on models that declare
-      # `encrypts`, avoiding an extra pointer slot on every other record.
+      # Columns whose ciphertext was decrypted with a previous key (or stored
+      # as plain text). A save re-encrypts them even if their plaintext did not
+      # change; storage lives only on models that declare `encrypts` to avoid
+      # a pointer slot on every record.
       def __saci_reencrypt_columns : Array(String)?
         nil
       end
@@ -1141,7 +1060,6 @@ module Saci
         value
       end
 
-      # Decrypts encrypted columns of a freshly loaded row in place.
       def __saci_decrypt_loaded! : Nil
         return unless self.class.__saci_encrypts?
         reencrypt : Array(String)? = nil
@@ -1172,14 +1090,12 @@ module Saci
         end
       end
 
-      # `dependent:` association cleanup (overridden per association).
       def __saci_run_dependents : Nil
       end
 
-      # These chains are appended to by association macros (`autosave: true`)
-      # and by `accepts_nested_attributes_for`. `Base#save` consults them to
-      # (a) validate associated records before writing and (b) write them in
-      # the same transaction as the owner.
+      # Association macros (`autosave: true`) and `accepts_nested_attributes_for`
+      # append to these chains; `save` validates associated records before
+      # writing and writes them in the same transaction as the owner.
       def __saci_assoc_writes_pending? : Bool
         false
       end
@@ -1194,29 +1110,22 @@ module Saci
       def __saci_assoc_write_after : Nil
       end
 
-      # Adds `"<assoc> is invalid"` when an autosaved/nested child is invalid.
       def __saci_assoc_validate(errors : Errors) : Nil
       end
 
-      # Currently associated records, read from the eager-load cache when
-      # present. Used by autosave (never forces a query for has_many) and by
-      # nested attributes (`has_one`, `update_only:`).
+      # Currently associated records, from the eager-load cache when present
+      # (never forces a query for `has_many`).
       def __saci_assoc_current(assoc_name : String) : Array(Base)
         [] of Base
       end
 
-      # Runtime hook used by `assign`/`initialize` so nested-attribute
-      # hashes can be passed as `Model.new(comments_attributes: [...])`.
       def __saci_set_nested_attributes(name : String, value : Object) : Bool
         false
       end
 
-      # Called by `Query#build` so autosaved collections can register the
-      # child before the owner is saved.
       def __saci_autosave_register(assoc_name : String, child : Base) : Nil
       end
 
-      # Metadata for one association (`accepts_nested_attributes_for`).
       def self.__saci_assoc_meta(assoc_name : String) : Saci::Record::AssocMeta?
         nil
       end
@@ -1226,27 +1135,22 @@ module Saci
         nil
       end
 
-      # Association metadata for `includes` (`name => kind`), accumulated
-      # via `previous_def` by the association macros below.
+      # Association `name => kind` map for `includes`, extended via `previous_def`.
       def self.__saci_assoc_kinds : Hash(String, Symbol)
         {} of String => Symbol
       end
 
-      # Preloads one association (by `__saci_assoc_kinds` name) for already
-      # loaded records. Each association macro prepends its own branch and
-      # delegates the rest via `previous_def`.
+      # Preloads one association; each association macro prepends its branch.
       def self.__saci_preload_assoc(records : Array(Saci::Record::Base), assoc_name : String) : Nil
         raise ArgumentError.new("includes() cannot preload '#{assoc_name}' on #{self.name} (unknown association)")
       end
 
-      # Symbol-form `joins(:assoc)` fragment for one association, or nil when
-      # unknown (each association macro prepends its branch via previous_def).
+      # Symbol-form `joins(:assoc)` fragment, extended via `previous_def`.
       def self.__saci_join_sql(assoc_name : String) : String?
         nil
       end
 
-      # Resets a `counter_cache` column for one `has_many` association.
-      # Returns true when handled, false to delegate via `previous_def`.
+      # Resets a `counter_cache` column; returns true when handled.
       def self.__saci_reset_counter(id : Value, assoc_name : String) : Bool
         false
       end
@@ -1300,8 +1204,7 @@ module Saci
         assign(attrs)
       end
 
-      # STI subclasses stamp their class name into the inheritance column
-      # (a change, so the INSERT writes it). The base class leaves it nil.
+      # STI subclasses stamp their class name into the inheritance column.
       private def __saci_sti_assign_type : Nil
         return unless self.class.__saci_sti_child?
         return unless col = self.class.__saci_inheritance_column
@@ -1362,18 +1265,15 @@ module Saci
         read_attribute(name)
       end
 
-      # Stores one raw-`select` extra column (called by `Query#to_a`).
       def __saci_push_extra(name : String, value : Value) : Nil
         state = write_state
         (state.extra ||= {} of String => Value)[name] = value
       end
 
-      # Eager-loaded association cache (used by association getters).
       def __saci_assoc_cache : AssocCache
         @__saci_assoc_cache ||= AssocCache.new
       end
 
-      # Assigns one eager-loaded association (called by preloaders).
       def __saci_set_assoc(key : String, value : Base | Array(Base) | Nil) : Nil
         __saci_assoc_cache[key] = value
       end
@@ -1400,29 +1300,19 @@ module Saci
         self
       end
 
-      # True when the last `save` or `destroy` was halted by a callback
-      # (`throw_abort`, or an `around_*` callback that did not yield).
+      # True when the last `save`/`destroy` was halted by a callback.
       def halted? : Bool
         @__saci_halted
       end
 
-      # Persists the record without running validations (callbacks and
-      # timestamp maintenance still run). Used by `update_attribute`,
-      # `increment!`, `decrement!` and `toggle!` (G294).
-      #
-      # When an association has `autosave: true` or nested attributes have
-      # pending children (G19/G240), the owner write and the child writes
-      # share one transaction. `belongs_to` children are written before the
-      # owner, `has_many`/`has_one` children after it (they need the owner's
-      # generated primary key).
-      #
-      # Callback order (Rails): `before_save`, `around_save`,
-      # `before_create`/`before_update`, `around_create`/`around_update`,
-      # the write, `after_create`/`after_update`, the rest of `around_save`,
-      # `after_save`, then `after_commit`. `throw_abort` in a `before_*` or
-      # `around_*` callback (before it yields), or an `around_*` callback
-      # that never yields, halts the save: nothing is written and the
-      # method returns false.
+      # Persists the record without validations. Autosaved/nested children are
+      # written in the same transaction (`belongs_to` before the owner,
+      # `has_many`/`has_one` after it). Callback order: `before_save`,
+      # `around_save`, `before_create`/`before_update`,
+      # `around_create`/`around_update`, the write,
+      # `after_create`/`after_update`, `after_save`, then `after_commit`.
+      # `throw_abort` (or an `around_*` that never yields) halts the save and
+      # returns false.
       private def __saci_persist_record : Bool
         __saci_check_writable!
         @__saci_halted = false
@@ -1461,9 +1351,8 @@ module Saci
         true
       end
 
-      # The write itself: timestamps, the INSERT/UPDATE and autosaved
-      # associations, then the dirty-state commit (so `after_*` callbacks
-      # can read `saved_changes`).
+      # Writes timestamps and the INSERT/UPDATE plus autosaved associations,
+      # then commits dirty state so `after_*` callbacks can read `saved_changes`.
       private def __saci_write_record(was_new : Bool) : Nil
         touch_timestamps
         # Baseline for `previous_changes`: dirty changes captured after
@@ -1485,12 +1374,12 @@ module Saci
           end
         rescue ex
           # A failed child write rolls the owner INSERT back; restore the
-          # in-memory new-record flag so a retry behaves like Rails.
+          # in-memory new-record flag so a retry works.
           @new_record = true if was_new && !@new_record
           raise ex
         end
         # Commit dirty state before after_* callbacks so they can read
-        # `previous_changes` / `saved_changes` (ActiveModel semantics).
+        # `previous_changes` / `saved_changes`.
         __saci_dirty_commit!(pre_changes, was_new)
         self.__saci_reencrypt_columns = nil if self.class.__saci_encrypts?
       end
@@ -1513,9 +1402,9 @@ module Saci
         update!(attrs)
       end
 
-      # `update_columns(name: "x")` — writes the given columns directly,
-      # skipping validations and callbacks (like Rails). Timestamps are not
-      # touched. Raises on new records, unknown attributes and primary keys.
+      # Writes the given columns directly, skipping validations and callbacks.
+      # Timestamps are not touched; raises on new records, unknown attributes
+      # and primary keys.
       def update_columns(attrs : NamedTuple) : Bool
         raise RecordNotSaved.new("Cannot update_columns on a new #{self.class} record") if new_record?
         return true if attrs.empty?
@@ -1542,9 +1431,8 @@ module Saci
         true
       end
 
-      # Rails `update_attribute(name, value)`: assigns one attribute and
-      # saves, skipping validations while running the normal callbacks and
-      # timestamp maintenance (G294).
+      # Assigns one attribute and saves, skipping validations while running
+      # callbacks and timestamp maintenance.
       def update_attribute(name : String | Symbol, value : Saci::Record::Value) : Bool
         key = name.to_s
         unless self.class.__saci_column_names.any? { |(n, _)| n == key }
@@ -1554,11 +1442,9 @@ module Saci
         __saci_persist_record
       end
 
-      # Rails `update_column(name, value)`: writes one column directly to
-      # the database, skipping validations and callbacks. The in-memory
-      # attribute and its dirty snapshot are updated to match the database
-      # (the column is clean afterwards). Raises on new records and the
-      # primary key.
+      # Writes one column directly to the database, skipping validations and
+      # callbacks. The in-memory attribute and dirty snapshot match the database
+      # afterwards; raises on new records and the primary key.
       def update_column(name : String | Symbol, value : Saci::Record::Value) : Bool
         key = name.to_s
         raise RecordNotSaved.new("Cannot update_column on a new #{self.class} record") if new_record?
@@ -1572,10 +1458,8 @@ module Saci
         __saci_update_pairs([{key, value}])
       end
 
-      # `increment!(:views, 2)` — adds to a numeric column and persists.
-      # Validations are skipped; callbacks and timestamps run (unlike
-      # Rails' counter helpers, which write only the counter column).
-      # Returns self.
+      # `increment!(:views, 2)` — adds to a numeric column and persists,
+      # skipping validations; callbacks and timestamps run. Returns self.
       def increment!(attribute : String | Symbol, by : Int = 1) : self
         __saci_adjust_counter(attribute, by.to_i64)
         self
@@ -1620,16 +1504,14 @@ module Saci
         self
       end
 
-      # Rails `destroy!`: like `destroy` but raises `RecordNotDestroyed`
-      # instead of returning false.
+      # Like `destroy` but raises `RecordNotDestroyed` instead of returning false.
       def destroy! : self
         destroy || raise RecordNotDestroyed.new("Failed to destroy #{self.class}##{__saci_get_attr(self.class.__saci_primary_key)}")
         self
       end
 
-      # `touch` — sets `updated_at` (plus any given columns) to now and
-      # persists, skipping validations and callbacks. Returns `false` for
-      # new records.
+      # Bumps `updated_at` (plus any given columns) to now and persists,
+      # skipping validations and callbacks. Returns `false` for new records.
       def touch : Bool
         __saci_touch([] of String)
       end
@@ -1641,7 +1523,7 @@ module Saci
       private def __saci_touch(keys : Array(String)) : Bool
         return false if new_record?
         __saci_check_writable!
-        # G238: `Saci::Record.no_touching { ... }` suppresses timestamp bumps.
+        # `Saci::Record.no_touching { ... }` suppresses timestamp bumps.
         return true if Saci::Record.no_touching?
         now = Time.utc
         pairs = [] of Tuple(String, Value)
@@ -1684,9 +1566,8 @@ module Saci
         sql
       end
 
-      # Direct column write shared by `update_columns` and `touch`.
-      # Pairs carry native values (encoded per adapter for SQL only, so
-      # in-memory attributes keep their declared types).
+      # Direct column write shared by `update_columns` and `touch`. Pairs carry
+      # native values; encoding happens per adapter for SQL only.
       private def __saci_update_pairs(pairs : Array(Tuple(String, Value))) : Bool
         __saci_check_writable!
         pk = self.class.__saci_primary_key
@@ -1811,12 +1692,10 @@ module Saci
         errors.empty?
       end
 
-      # Fires `after_commit` chains immediately, or defers them to the
-      # outermost transaction's commit (discarded on rollback) — Rails
-      # `after_commit` semantics.
-      #
-      # *action* is `:create`, `:update` or `:destroy` and picks the
-      # `after_commit on:` chain that runs after the unconditional one.
+      # Fires `after_commit` chains immediately, or defers them to the outermost
+      # transaction's commit (discarded on rollback). `action` (`:create`,
+      # `:update` or `:destroy`) picks the matching `on:` chain after the
+      # unconditional one.
       private def __saci_fire_after_commit(action : Symbol) : Nil
         conn = self.class.connection
         if conn.is_a?(DB::Connection)
@@ -1841,8 +1720,8 @@ module Saci
         return unless self.class.__saci_timestamps?
         now = Time.utc
         if new_record?
-          # G299: preserve explicitly assigned timestamps on create; only
-          # fill missing/nil values (Rails behavior).
+          # Preserve explicitly assigned timestamps on create; only fill nil
+          # values.
           __saci_set_attr("created_at", now) if __saci_get_attr("created_at").nil?
           __saci_set_attr("updated_at", now) if __saci_get_attr("updated_at").nil?
         else
@@ -1863,8 +1742,7 @@ module Saci
           __saci_set_attr(pk, UUID.v4)
         end
         pk_val = __saci_get_attr(pk)
-        # Optimistic locking (G20): a new record starts at version 0 unless
-        # the caller assigned one explicitly.
+        # Optimistic locking: a new record starts at version 0 unless assigned.
         if __saci_lock_column && __saci_get_attr("lock_version").nil?
           __saci_set_attr("lock_version", 0)
         end
@@ -2079,14 +1957,13 @@ module Saci
           __saci_set_attr(pk, UUID.v4)
         end
         pk_val = __saci_get_attr(pk)
-        # Optimistic locking (G20): a new record starts at version 0 unless
-        # the caller assigned one explicitly.
+        # Optimistic locking: a new record starts at version 0 unless assigned.
         if __saci_lock_column && __saci_get_attr("lock_version").nil?
           __saci_set_attr("lock_version", 0)
         end
         cols = self.class.__saci_column_names
         # Skip the nil primary key (autoincrement) and nil-valued columns so
-        # DB-level DEFAULTs apply — Rails inserts only set attributes.
+        # DB-level DEFAULTs apply.
         use_cols = cols.reject do |(n, _)|
           (n == pk && pk_val.nil?) || (n != pk && __saci_get_attr(n).nil?)
         end
@@ -2237,8 +2114,7 @@ module Saci
         end
       end
 
-      # Name of the optimistic-locking column, or nil when the model does not
-      # declare one (`column lock_version : Int32`). G20.
+      # Name of the optimistic-locking column, or nil when absent.
       private def __saci_lock_column : String?
         self.class.__saci_column_names.each do |(n, _)|
           return n if n == "lock_version"
@@ -2259,8 +2135,7 @@ module Saci
 
       def __saci_mark_persisted! : Nil
         @new_record = false
-        # Loaded records start clean and have no `previous_changes`
-        # (a fresh instance fetched from the database, not a save).
+        # Loaded records start clean and have no `previous_changes`.
         __saci_dirty_reset!
       end
 
@@ -2268,14 +2143,13 @@ module Saci
         __saci_apply_default_scope(__saci_base_query)
       end
 
-      # The query without this model's `default_scope` (Rails `unscoped`).
+      # The query without this model's `default_scope`.
       def self.unscoped : Query(self)
         __saci_base_query
       end
 
-      # The starting relation for every query on the model, before any
-      # `default_scope`. Conditions that `unscoped` must keep belong here:
-      # STI subclasses add `type IN (<class and its subclasses>)`.
+      # Starting relation for every query, before `default_scope`. STI subclasses
+      # add `type IN (<class and its subclasses>)`, which `unscoped` keeps.
       def self.__saci_base_query : Query(self)
         query = Query(self).new(self)
         return query unless __saci_sti_child?
@@ -2290,48 +2164,39 @@ module Saci
         end
       end
 
-      # `Post.unscoped { Post.find(id) }` — inside the block (and on the
-      # current fiber only), queries on this model skip its `default_scope`.
-      # Other models keep theirs. Returns the block's value.
+      # `Post.unscoped { Post.find(id) }` skips this model's `default_scope` for
+      # the block (current fiber only); other models keep theirs.
       def self.unscoped(&block : -> T) : T forall T
         Saci::Record.without_default_scope(self.name) { block.call }
       end
 
-      # The whole table, without the STI type filter (uniqueness checks
-      # cover every row, like Rails' `base_class`). Rows load as `self`
-      # whatever their `type`, so use it for `exists?`/`count`, not to
-      # hand records to app code.
+      # The whole table without the STI type filter (uniqueness checks cover
+      # every row). Rows load as `self` whatever their `type`, so use it for
+      # `exists?`/`count`, not to hand records to app code.
       def self.__saci_table_query : Query(self)
         Query(self).new(self).__saci_without_sti_dispatch
       end
 
-      # Default-scope chain: the identity here, extended by `default_scope`
-      # (parents first, then each `default_scope` in declaration order).
+      # Default-scope chain, extended by `default_scope` in declaration order.
       def self.__saci_apply_default_scope(q)
         q
       end
 
-      # Rails `default_scope`: conditions (or order, etc.) applied to every
-      # query on the model, including `find`, `count`, `where` chains and
-      # association queries.
+      # Default scope: conditions (or order) applied to every query on the
+      # model, including `find`, `count`, `where` chains and associations.
       #
       # ```
       # class Post < ApplicationRecord
       #   default_scope { where(deleted_at: nil) }
-      #   default_scope { order(created_at: :desc) }
       # end
       #
-      # Post.unscoped.count # every row
-      # Post.unscoped { Post.find(id) }
-      # Post.all.unscope(:where) # drops the conditions, keeps the order
+      # Post.unscoped.count      # every row
+      # Post.all.unscope(:where) # drops the conditions
       # ```
       #
-      # The block runs with the query as its default receiver, like a
-      # `scope` body; it must not call `all` (that would recurse). Several
-      # `default_scope`s combine, and subclasses inherit them. Unlike
-      # Rails, `new` does not copy the scope's `where` values into the new
-      # record. Uniqueness validations and `reload` ignore the default
-      # scope.
+      # The block runs with the query as default receiver and must not call
+      # `all`. Several combine and are inherited. `new` does not copy `where`
+      # values, and uniqueness validations and `reload` ignore the scope.
       macro default_scope(&block)
         {% unless block %}
           {% raise "default_scope needs a block: default_scope { where(...) }" %}
@@ -2350,25 +2215,20 @@ module Saci
         end
       end
 
-      # Rails `scope`: a named, chainable query.
+      # Named, chainable query.
       #
       # ```
       # class Post < ApplicationRecord
       #   scope :published, -> { where(published: true) }
-      #   scope :recent, -> { order(created_at: :desc).limit(10) }
       #   scope :by_author, ->(id : Int64) { where(author_id: id) }
       # end
       #
-      # Post.published.recent
-      # Post.where(draft: false).by_author(user.id)
-      # author.posts.published
+      # Post.published.by_author(user.id)
       # ```
       #
-      # The lambda runs with the current query as its default receiver, so
-      # scopes compose with each other and with any `Query` method.
-      # Arguments need type restrictions. A body that returns `nil`
-      # returns the query unchanged (Rails returns `all`). A scope cannot
-      # reuse the name of a `Query` method (`order`, `count`, ...).
+      # The lambda runs with the query as default receiver; arguments need type
+      # restrictions. Returning `nil` leaves the query unchanged. A scope cannot
+      # reuse a `Query` method name.
       macro scope(name, body)
         {% unless body.is_a?(ProcLiteral) %}
           {% raise "scope :#{name.id} expects a lambda: scope :#{name.id}, -> { where(...) }" %}
@@ -2399,9 +2259,8 @@ module Saci
         end
       end
 
-      # Bare query when no default_scope or STI filter needs to be applied,
-      # so class-level chain entry points avoid allocating an intermediate
-      # base relation before their first clause.
+      # Bare query when no default_scope or STI filter applies, so class-level
+      # chain entry points avoid allocating an intermediate base relation.
       private def self.__saci_bare_query : Query(self)?
         return nil if __saci_has_default_scope? || __saci_sti_child?
         Query(self).new(self)
@@ -2480,10 +2339,9 @@ module Saci
         !__saci_has_default_scope? && !__saci_sti? && __saci_tenant_column.nil?
       end
 
-      # Direct single-row lookup by one equality column: reuses cached SQL
-      # (keyed by adapter + column) and decodes one row without allocating a
-      # Query relation or result array. Only called when no default scope,
-      # STI or tenant filter applies.
+      # Direct single-row lookup by one equality column: reuses cached SQL and
+      # decodes one row without allocating a Query or result array. Only called
+      # when no default scope, STI or tenant filter applies.
       private def self.__saci_find_by_column(column : String, db_value : Value) : self?
         conn = connection
         ad = Record.adapter_of(conn)
@@ -2668,10 +2526,9 @@ module Saci
       end
 
       # `upsert({id: 1, name: "x"})` — INSERT ... ON CONFLICT(pk) DO UPDATE
-      # (SQLite/PostgreSQL) or ON DUPLICATE KEY UPDATE (MySQL). Skips
-      # validations and callbacks, like Rails. Timestamps are maintained
-      # (`created_at` set on insert and preserved on conflict, `updated_at`
-      # always bumped). Returns `true` on success.
+      # (SQLite/PostgreSQL) or ON DUPLICATE KEY UPDATE (MySQL), skipping
+      # validations/callbacks. Maintains timestamps (`created_at` preserved on
+      # conflict) and returns true.
       def self.upsert(attrs : NamedTuple) : Bool
         conn = connection
         ad = Record.adapter_of(conn)
@@ -2723,9 +2580,9 @@ module Saci
         true
       end
 
-      # `update_counter(id, :views, 1)` / `update_counters(id, {views: 1})` —
-      # atomic `COALESCE(col,0) + delta` writes, skipping validations and
-      # callbacks (like Rails). `update_counter` also exists on instances.
+      # `update_counter(id, :views, 1)` / `update_counters(...)` — atomic
+      # `COALESCE(col, 0) + delta` writes skipping validations and callbacks.
+      # `update_counter` also exists on instances.
       def self.update_counter(id : Value, column : String | Symbol, delta : Int64 = 1_i64) : Bool
         col = column.to_s
         unless __saci_column_names.any? { |(n, _)| n == col }
@@ -2762,10 +2619,9 @@ module Saci
         self.class.update_counter(pk, column, delta)
       end
 
-      # `reset_counters(id, :orm_books)` — recounts each `has_many`
-      # association and writes the `<child_table>_count` (or
-      # `<assoc>_count` fallback) column. Raises `UnknownAttributeError`
-      # when the association or counter column is unknown.
+      # `reset_counters(id, :orm_books)` — recounts each `has_many` association
+      # into `<child_table>_count` (or `<assoc>_count`); raises
+      # `UnknownAttributeError` when the association or counter column is unknown.
       def self.reset_counters(id : Value, *counters : String | Symbol) : Bool
         raise ArgumentError.new("reset_counters requires at least one association") if counters.empty?
         counters.each do |assoc|
@@ -2781,9 +2637,8 @@ module Saci
         true
       end
 
-      # `touch_all` — bumps `updated_at` (plus optional extra timestamp
-      # columns) on every row, skipping validations and callbacks. Returns
-      # the number of rows touched.
+      # `touch_all` — bumps `updated_at` (plus optional columns) on every row,
+      # skipping validations and callbacks. Returns rows touched.
       def self.touch_all(*names, time : Time? = nil) : Int64
         all.touch_all(*names, time: time)
       end
@@ -3083,10 +2938,9 @@ module Saci
       end
 
       # Custom validation method(s) (`validate :check_something`, multiple
-      # names, optional `on:`) or a block (`validate { errors.add(...) }`,
-      # `|record|` optional). Methods report via `errors.add`.
-      # `if:`/`unless:` take a method name Symbol or a Proc (`->(r) { ... }`
-      # with one arg receives the record, zero-arg is called bare).
+      # names, optional `on:`) or a block (`validate { errors.add(...) }`).
+      # `if:`/`unless:` take a method name Symbol or a Proc (`->(r) { ... }`;
+      # zero-arg procs are called bare).
       macro validate(*names, on = nil, **_saci_cond, &block)
         {% if on %}
           {% on_s = on.id.stringify %}
@@ -3154,49 +3008,23 @@ module Saci
         end
       end
 
-      # Rails-compatible callbacks: `before_validation` (with `on:`),
-      # `before_save`/`after_save`, `before_create`/`after_create`,
-      # `before_update`/`after_update`, `before_destroy`/`after_destroy`,
-      # `after_commit` (with `on: :create | :update | :destroy`) and
-      # `around_save`/`around_create`/`around_update`/`around_destroy`.
-      # The non-around ones accept method names, inline lambdas
-      # (`after_create -> { ... }`) and/or a block
-      # (`before_save { |record| ... }`, `|record|` optional):
+      # Callbacks: `before_validation` (with `on:`), `before_save`/`after_save`,
+      # `before_create`/`after_create`, `before_update`/`after_update`,
+      # `before_destroy`/`after_destroy`, `after_commit` (with `on: :create |
+      # :update | :destroy`) and `around_save`/`around_create`/`around_update`/
+      # `around_destroy`.
       #
       # ```
       # before_validation :normalize, on: :create
-      # after_create :notify, :audit
       # after_commit :rebuild_cache, on: :create
       # before_save { |post| post.title = post.title.strip }
-      # before_destroy { |post| post.throw_abort if post.locked? }
       # ```
       #
-      # `around_*` takes method names that `yield` (the write happens at
-      # the yield) or a `|record, proceed|` block that calls `proceed`:
-      #
-      # ```
-      # around_save :measure
-      # around_destroy { |post, proceed| Log.info { "bye" }; proceed.call }
-      #
-      # def measure(&)
-      #   started = Time.instant
-      #   yield
-      #   Log.info { "saved in #{Time.instant - started}" }
-      # end
-      # ```
-      #
-      # `throw_abort` (Rails `throw :abort`) in a `before_*` callback, or
-      # in an `around_*` one before it yields, halts the save or destroy:
-      # nothing is written and `save`/`destroy` return false (`save!`
-      # raises `RecordNotSaved`, `destroy!` `RecordNotDestroyed`). An
-      # `around_*` callback that never yields halts the same way.
-      # `before_destroy` runs before `dependent:` cleanup.
-      #
-      # Chains accumulate via `previous_def` (declaration order, parents
-      # first). `after_commit` without `on:` fires after every save and
-      # destroy; it is deferred to the outermost transaction's commit and
-      # discarded on rollback. (Inside explicit transactions the callbacks
-      # fire at commit time, not save time.)
+      # Non-around callbacks take method names, lambdas and/or a block.
+      # `around_*` methods yield and blocks take `|record, proceed|`. Chains
+      # accumulate via `previous_def` in declaration order. `throw_abort` halts
+      # the save/destroy without writing; `after_commit` is deferred to the
+      # outermost transaction's commit.
 
       macro before_validation(*names, on = nil, &block)
         {% if on %}
@@ -3534,31 +3362,22 @@ module Saci
         {% end %}
       end
 
-      # Rails `encrypts`: stores the columns encrypted (AES-256-GCM) and
-      # decrypts them on load; in memory they hold plaintext.
+      # Encrypts columns (AES-256-GCM) at rest and decrypts them on load; in
+      # memory they hold plaintext.
       #
       # ```
       # class User < ApplicationRecord
       #   column email : String
-      #   column ssn : String
-      #   encrypts :ssn
       #   encrypts :email, deterministic: true, downcase: true
       # end
-      #
-      # User.find_by(email: "Ana@Example.com") # deterministic: queryable
       # ```
       #
-      # Each write of a non-deterministic column uses a fresh IV, so equal
-      # values give different ciphertexts and cannot be queried.
-      # `deterministic: true` derives the IV from the value, so equal
-      # values encrypt the same way and `where`/`find_by`/uniqueness
-      # validations work (with exact matches only, and at the cost of
-      # revealing which rows share a value). `downcase: true` lowercases
-      # the stored value. Only `String` columns can be encrypted; the
-      # database column needs room for the envelope (about 4/3 of the
-      # value plus 48 bytes). Keys and rotation: see
-      # `Saci::Record::Encryption`. `update_all`, `insert_all` and raw SQL
-      # bypass encryption.
+      # Without `deterministic`, each write uses a fresh IV, so equal values
+      # give different ciphertexts and cannot be queried. `deterministic: true`
+      # derives the IV from the value so `where`/`find_by`/uniqueness work
+      # (exact matches only). `downcase: true` lowercases stored values. Only
+      # `String` columns are supported. Keys and rotation: see
+      # `Saci::Record::Encryption`. `update_all`/`insert_all`/raw SQL bypass it.
       macro encrypts(*names, deterministic = false, downcase = false)
         @__saci_reencrypt_columns : Array(String)?
 
@@ -3583,9 +3402,8 @@ module Saci
         end
       end
 
-      # Rails `has_secure_password` (bcrypt). Requires a `password_digest`
-      # column; adds virtual `password` / `password_confirmation` attributes
-      # (digest computed on assignment) plus `authenticate`:
+      # Adds virtual `password` / `password_confirmation` attributes backed by
+      # the `password_digest` column (bcrypt) plus `authenticate`:
       #
       # ```
       # class User < ApplicationRecord
@@ -3658,22 +3476,20 @@ module Saci
         end
       end
 
-      # `belongs_to :user` reads `user_id` and returns the `User`
-      # (nil when the foreign key is nil, raises `RecordNotFound` when
-      # dangling — like Rails). Honors `includes` preloading.
+      # `belongs_to :user` reads `user_id` and returns the `User` (nil when the
+      # foreign key is nil, raises `RecordNotFound` when dangling). Honors
+      # `includes` preloading.
       #
-      # `counter_cache: true` maintains `<child_table>_count` on the parent
-      # (a Symbol/String names the column explicitly); `touch: true` bumps
-      # the parent's `updated_at` on save and destroy (`touch: :col` bumps
-      # that column too).
+      # `counter_cache: true` maintains `<child_table>_count` on the parent (or
+      # names the column); `touch: true` bumps the parent's `updated_at` on save
+      # and destroy (`touch: :col` also bumps that column).
       macro belongs_to(name, class_name = nil, foreign_key = nil, counter_cache = nil, touch = nil, polymorphic = nil, autosave = nil)
         {% if polymorphic %}
           {% type_col = "#{name.id}_type" %}
           {% id_col = "#{name.id}_id" %}
-          # Polymorphic `belongs_to :notifiable, polymorphic: true` — reads
-          # `<name>_type` (class name) + `<name>_id` and resolves through the
-          # `Saci::Record` polymorphic registry (every model auto-registers).
-          # Nil type/id → nil; dangling rows raise `RecordNotFound`.
+          # Polymorphic `belongs_to`: reads `<name>_type` + `<name>_id` and
+          # resolves through the polymorphic registry. Nil type/id returns nil;
+          # dangling rows raise `RecordNotFound`.
           def {{name.id}} : Saci::Record::Base?
             t = __saci_get_attr({{type_col}})
             i = __saci_get_attr({{id_col}})
@@ -3821,10 +3637,9 @@ module Saci
           %loaded
         end
 
-        # Assignment (and `build_`/`create_` below) is available on every
-        # `belongs_to`; `autosave: true` makes the parent save the assigned
-        # record before itself (G240). Without autosave the caller must save
-        # the target explicitly.
+        # Assignment and `build_`/`create_`; `autosave: true` makes the parent
+        # save the assigned record before itself. Without autosave, save the
+        # target explicitly.
         {% if autosave %}
           @__saci_belongs_to_{{name.id}} : {{k}}? = nil
         {% end %}
@@ -4057,22 +3872,21 @@ module Saci
         {% end %}
       end
 
-      # `has_many :posts` returns a chainable `Query`, Rails-relation-like:
+      # `has_many :posts` returns a chainable `Query`:
       # `user.posts.where(published: true).to_a`.
       #
-      # `has_many :tags, through: :taggings` traverses a join model
-      # (e.g. Story -> tags through taggings): the join rows are fetched via
-      # the `through` association, their `<source>_id` foreign keys are
-      # collected (`source` defaults to the singular association name), and a
-      # chainable `Query` on the target (`WHERE id IN (...)`) is returned.
-      # Empty joins yield `Target.where("1 = 0")` (chainable, no rows).
+      # `has_many :tags, through: :taggings` traverses a join model: join rows
+      # are fetched via the `through` association, their `<source>_id` foreign
+      # keys are collected (`source` defaults to the singular association name),
+      # and a chainable query on the target (`WHERE id IN (...)`) is returned.
+      # Empty joins yield `Target.where("1 = 0")`.
       #
-      # MACRO HYGIENE WARNING: `%fk_name` is bound from `{{...}}`, so it
-      # must NEVER appear inside a `"#{}"` interpolation alongside a method
-      # call — the interpreter folds it at expansion time and double-quotes
-      # the value (`WHERE (""user_id"" = ?)`). String `+` keeps it runtime.
-      # Likewise, bind macro strings with single `.stringify`, never
-      # `.stringify.stringify` (the latter bakes quote chars into the value).
+      # MACRO HYGIENE WARNING: `%fk_name` is bound from `{{...}}`, so it must
+      # NEVER appear inside a `"#{}"` interpolation alongside a method call —
+      # the interpreter folds it at expansion time and double-quotes the value
+      # (`WHERE (""user_id"" = ?)`). String `+` keeps it runtime. Likewise, bind
+      # macro strings with single `.stringify`, never `.stringify.stringify`
+      # (the latter bakes quote chars into the value).
       macro has_many(name, class_name = nil, foreign_key = nil, through = nil, source = nil, source_type = nil, dependent = nil, **_saci_opts)
         {% n = name.id.stringify %}
         {% sing = n.ends_with?("ies") ? n[0...-3] + "y" : (n.ends_with?("s") ? n[0...-1] : n) %}
@@ -4211,10 +4025,8 @@ module Saci
             end
             Saci::Record.notify_lazy_load(self, {{n}})
             %join_rows = self.{{through_call}}.to_a
-            # The source association can live on the join model in two
-            # directions: `belongs_to` (classic join table — the FK is on the
-            # join row) or `has_many`/`has_one` (nested through — the FK is on
-            # the target and the join row's primary key is used).
+            # Source association can be `belongs_to` (FK on the join row) or
+            # `has_many`/`has_one` (FK on the target; join row primary key used).
             %jmeta = %join_rows.first?.try do |%jr|
               %jr.class.__saci_assoc_meta({{src}}) || %jr.class.__saci_assoc_meta({{n}})
             end
@@ -4247,11 +4059,9 @@ module Saci
             end
           end
 
-          # Batched preloading (G187): one query for every owner's join rows
-          # (delegated to the `through` association's own preloader, which
-          # recurses for nested through chains), then one query for all
-          # targets. `source:` chooses the join-model association and
-          # `source_type:` filters polymorphic join rows.
+          # Batched preloading: one query for every owner's join rows via the
+          # `through` preloader (recursing for nested chains), then one query for
+          # all targets. `source:`/`source_type:` select and filter join rows.
           def self.__saci_preload_{{name.id}}(records : Array(Saci::Record::Base)) : Nil
             return if records.empty?
             __saci_preload_assoc(records, {{through_s}})
@@ -4412,8 +4222,7 @@ module Saci
               {% end %}
             end
 
-            # Pending `build` children are visible in the collection before
-            # the owner is saved (Rails builds the target proxy immediately).
+            # Pending `build` children are visible before the owner is saved.
             def __saci_autosave_{{name.id}}_merged : Saci::Record::Query({{k}})
               %fk_name = __saci_autosave_{{name.id}}_fk
               %owner_pk = __saci_get_attr(self.class.__saci_primary_key)
@@ -4430,9 +4239,8 @@ module Saci
               {{k}}.where("1 = 1").__saci_with_records(%list.map(&.as({{k}}))).__saci_with_owner(self, %fk_name, {{n}})
             end
 
-            # `author.{{name.id}} = [...]` replaces the tracked collection;
-            # the owner's save writes new/dirty children in the same
-            # transaction (G240).
+            # `author.{{name.id}} = [...]` replaces the tracked collection; the
+            # owner's save writes new/dirty children in the same transaction.
             def {{name.id}}=(children : Array({{k}})) : Array({{k}})
               %owner_pk = __saci_get_attr(self.class.__saci_primary_key)
               children.each do |%child|
@@ -4724,13 +4532,11 @@ module Saci
         {% end %}
       end
 
-      # `has_one :moderation` returns the first matching record or nil
-      # (foreign key defaults to `<owner>_id` on the target, like `has_many`).
-      # Honors `includes` preloading.
+      # `has_one :moderation` returns the first matching record or nil (foreign
+      # key defaults to `<owner>_id` on the target). Honors `includes` preloading.
       #
       # `has_one :moderation, as: :moderatable` is the polymorphic form: the
-      # target carries `<as>_id` and `<as>_type` and only matches rows whose
-      # type is this model's name.
+      # target carries `<as>_id` and `<as>_type`, matching this model's name.
       macro has_one(name, class_name = nil, foreign_key = nil, dependent = nil, through = nil, source = nil, autosave = nil, **_saci_opts)
         {% n = name.id.stringify %}
         {% k = (class_name ? class_name.id.stringify : n.camelcase).id %}
@@ -4854,10 +4660,9 @@ module Saci
             %t.{{src.id}}
           end
 
-          # Assigns the target through the intermediate record. The FK side
-          # is resolved from the source association's metadata (`belongs_to`
-          # keeps the FK on the through record, `has_one` keeps it on the
-          # target).
+          # Assigns the target through the intermediate record. The FK side is
+          # resolved from the source metadata: `belongs_to` keeps the FK on the
+          # through record, `has_one` keeps it on the target.
           def {{name.id}}=(obj : {{k}}?) : {{k}}?
             %t = self.{{through_call}}
             if obj.nil?
@@ -4868,7 +4673,6 @@ module Saci
               return nil
             end
             raise Saci::Record::RecordNotSaved.new("Cannot assign {{name.id}} without a {{through_call}} record") if %t.nil?
-            # has_one assignment replaces the current target.
             if %existing = self.{{name.id}}
               %existing.destroy unless %existing.same?(obj)
             end
@@ -5333,8 +5137,7 @@ module Saci
   end
 end
 
-# Dirty tracking is a reopening of `Saci::Record::Base` (G10); kept in its
-# own file to keep the core class readable and the diff reviewable.
+# Reopens `Saci::Record::Base` with dirty tracking.
 require "./dirty"
 
 require "./locking"

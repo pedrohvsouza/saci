@@ -1,43 +1,33 @@
 module Saci
   module Record
-    # Rails `schema.rb` equivalent: introspect a live database into a
-    # canonical, adapter-aware snapshot (`dump` / `introspect`) and
-    # recreate it (`load`). One `db/schema.cr` loads on SQLite,
-    # PostgreSQL and MySQL because it carries *data* (column/index/check
-    # definitions) plus a loader call — column/index DDL is never raw SQL.
-    # Database views are the exception: their SELECT body is inherently
-    # SQL, so it is stored verbatim and rendered through `create_view`.
+    # Introspects a live database into a canonical, adapter-aware snapshot
+    # (`dump` / `introspect`) and recreates it (`load`). One `db/schema.cr`
+    # loads on SQLite, PostgreSQL and MySQL because it carries data
+    # (column/index/check definitions) plus a loader call — column/index
+    # DDL is never raw SQL. Views are the exception: their SELECT body is
+    # stored verbatim and rendered through `create_view`.
     #
-    # Table choice: every table is dumped EXCEPT `schema_migrations`
-    # (rebuilt by the Migrator on each database) and SQLite internals
-    # (`sqlite_%`). Durable queue tables (`saci_jobs`, `saci_dead_jobs`)
-    # ARE included so a schema-loaded database boots queue workers
-    # without extra steps.
+    # Every table is dumped except `schema_migrations` (rebuilt by the
+    # Migrator) and SQLite internals (`sqlite_%`); durable queue tables
+    # ARE included so a schema-loaded database boots queue workers.
     #
-    # SQLite virtual tables (FTS5 indexes from `create_fts_table`, R*Tree,
-    # ...) are not ordinary tables: their shadow tables (`<name>_data`,
-    # `<name>_idx`, ...) are skipped, and each virtual table is dumped as
-    # its verbatim `CREATE VIRTUAL TABLE` statement plus the triggers that
-    # write to it (the FTS sync triggers), recreated by
-    # `load_virtual_tables` after the base tables. SQLite only.
+    # SQLite virtual tables (FTS5, R*Tree, ...) skip their shadow tables
+    # and are dumped as their verbatim `CREATE VIRTUAL TABLE` statement
+    # plus sync triggers, recreated by `load_virtual_tables` after base
+    # tables. SQLite only.
     #
-    # SQLite normalization (documented, byte-stable): SQLite shares one
-    # storage type across several logical types, so BOOLEAN/DATE/
+    # SQLite normalization is documented and byte-stable: BOOLEAN/DATE/
     # DATETIME/JSON map back to :integer/:text, DECIMAL/BIGINT to
     # :float/:integer, and only single-column integer primary keys map
-    # back to :serial. `t.timestamps` (created_at + updated_at, both
-    # NOT NULL without defaults) is detected and re-emitted.
-    # Re-dumping a loaded database is byte-stable. Defaults that cannot
-    # round-trip exactly are normalized to no default and reported as
+    # back to :serial. `t.timestamps` is detected and re-emitted. Defaults
+    # that cannot round-trip are normalized to no default and reported as
     # `# NOTE:` lines in the generated file.
     #
-    # Driver-free: introspection uses only the generic `DB` API plus
-    # `Record.query_compat` (catalog queries return text/int/nil on all
-    # three drivers), so requiring this file never pulls in pg/mysql.
+    # Driver-free: only the generic `DB` API and `Record.query_compat` are
+    # used, so requiring this file never pulls in pg/mysql.
     module Schema
       # An index snapshot. `columns` holds column names and expressions;
-      # the PostgreSQL-only options (`using`, `opclass`, `include`, `with`)
-      # and the partial-index `where` mirror `add_index`.
+      # options mirror `add_index`.
       struct IndexInfo
         getter name : String
         getter columns : Array(String)
@@ -75,13 +65,9 @@ module Saci
 
       # Table snapshot. `timestamps` means created_at + updated_at (both
       # NOT NULL, no defaults) were detected and are re-emitted by the
-      # loader instead of two plain columns. `checks` are re-emitted inside
-      # CREATE TABLE so SQLite reloads them too. `strict` marks a SQLite
-      # `STRICT` table (ignored when loading into PostgreSQL/MySQL).
-      #
-      # `partition_by` is the `PARTITION BY` clause of a PostgreSQL
-      # partitioned table (`"RANGE (measured_at)"`) and `partitions` its
-      # partitions, recreated right after it.
+      # loader. `checks` are re-emitted inside CREATE TABLE; `strict` marks
+      # a SQLite `STRICT` table. `partition_by`/`partitions` describe a
+      # PostgreSQL partitioned table and are recreated after it.
       struct TableInfo
         getter name : String
         getter columns : Array(ColumnDef)
@@ -156,11 +142,8 @@ module Saci
       end
 
       # Recreates snapshot tables on any adapter: drops (so loading is
-      # repeatable on a fresh database) then CREATE TABLE + indexes
-      # through adapter-aware DDL. Check constraints are emitted inside
-      # CREATE TABLE (SQLite only parses them there). Schema-qualified
-      # tables (`"staging.sectors"`) need PostgreSQL; their schemas are
-      # created when missing.
+      # repeatable) then CREATE TABLE + indexes through adapter-aware DDL.
+      # Schema-qualified tables need PostgreSQL; missing schemas are created.
       def self.load(db : DB::Database | DB::Connection, tables : Array(TableInfo)) : Nil
         ad = Record.adapter_of(db)
         partitioned = tables.select(&.partition_by)
@@ -276,10 +259,9 @@ module Saci
         out.sort_by!(&.name)
       end
 
-      # Text search configurations of the application schemas (such as the
-      # `<config>_unaccent` ones full-text search creates), as
-      # `CREATE TEXT SEARCH CONFIGURATION` plus one `ADD MAPPING` per token
-      # type, so generated `tsvector` columns that use them reload.
+      # Text search configurations of the application schemas, as
+      # `CREATE TEXT SEARCH CONFIGURATION` plus one `ADD MAPPING` per
+      # token type, so generated `tsvector` columns that use them reload.
       private def self.text_search_configs(db : DB::Database | DB::Connection, default_schema : String) : Array(TypeInfo)
         out = [] of TypeInfo
         Record.query_compat(db, <<-SQL) do |rs|
@@ -354,11 +336,9 @@ module Saci
         Introspection.views(db).map { |v| ViewInfo.new(v.name, v.sql) }.sort_by!(&.name)
       end
 
-      # Drops the given views (generated schema files call this before
-      # `load`, because a view can depend on a table that is recreated).
-      # On PostgreSQL `CASCADE` also removes dependent objects (such as
-      # materialized views built on a plain view) so dropping never trips
-      # over dependencies; the loader recreates them afterwards.
+      # Drops the given views before `load` (a view can depend on a table
+      # that is recreated). On PostgreSQL `CASCADE` also drops dependent
+      # objects; the loader recreates them afterwards.
       def self.drop_views(db : DB::Database | DB::Connection, views : Array(ViewInfo)) : Nil
         ad = Record.adapter_of(db)
         views.reverse_each do |v|
@@ -409,10 +389,8 @@ module Saci
       end
 
       # Runs *block* for every item, retrying failed items after the rest of
-      # the batch so a relation that depends on another in the batch is
-      # created after it. Raises the first error when a pass makes no
-      # progress (a genuine SQL error, missing dependency outside the batch,
-      # or a cycle).
+      # the batch so a relation that depends on another is created after
+      # it. Raises the first error when a pass makes no progress.
       private def self.run_in_dependency_order(items : Array(T), & : T -> Nil) : Nil forall T
         pending = items.dup
         until pending.empty?
@@ -455,8 +433,8 @@ module Saci
         end
       end
 
-      # True when the trigger body (after `BEGIN`) names `table` as an
-      # identifier (quoted or bare; `<table>_data` etc. do not match).
+      # True when the trigger body names `table` as an identifier (quoted
+      # or bare; `<table>_data` etc. do not match).
       private def self.trigger_writes_to?(sql : String, table : String) : Bool
         body = (idx = sql =~ /\bBEGIN\b/i) ? sql[idx..] : sql
         name = Regex.escape(table)
@@ -464,10 +442,9 @@ module Saci
       end
 
       # Recreates virtual table snapshots: drops each table and its
-      # triggers if present, then runs the dumped `CREATE VIRTUAL TABLE`
-      # and `CREATE TRIGGER` statements. Run after `load` (triggers and
-      # external-content indexes reference the base tables). Skipped with
-      # a warning on PostgreSQL/MySQL (SQLite modules do not exist there).
+      # triggers, then runs the dumped `CREATE VIRTUAL TABLE` and
+      # `CREATE TRIGGER` statements. Run after `load`. Skipped with a
+      # warning on PostgreSQL/MySQL.
       def self.load_virtual_tables(db : DB::Database | DB::Connection, vtables : Array(VirtualTableInfo)) : Nil
         return if vtables.empty?
         ad = Record.adapter_of(db)
@@ -493,14 +470,13 @@ module Saci
       end
 
       # Renders a standalone runnable `db/schema.cr`: connects via
-      # `DATABASE_URL`-or-default (same convention as the migrate
-      # runner), then calls `load` with the embedded snapshot.
-      # `url_default` is embedded verbatim (it usually carries a
+      # `DATABASE_URL`-or-default, then calls `load` with the embedded
+      # snapshot. `url_default` is embedded verbatim (it usually carries a
       # `#{env_name}` interpolation the generated file resolves).
       #
-      # With `database:` (a named database, `--database=NAME`) the file is
-      # `db/<name>_schema.cr`: it connects through `DATABASE_URL_<NAME>`
-      # (falling back to `url_default`) and loads into that database.
+      # With `database:` the file is `db/<name>_schema.cr`: it connects
+      # through `DATABASE_URL_<NAME>` (falling back to `url_default`) and
+      # loads into that database.
       def self.dump(db : DB::Database | DB::Connection, url_default : String = "sqlite3://./db/development.db", others : Array(DatabaseDump) = [] of DatabaseDump, database : String? = nil) : String
         database = nil if database == "primary"
         primary_tables, notes = introspect_with_notes(db)
@@ -692,8 +668,6 @@ module Saci
         io << ")"
       end
 
-      # PostgreSQL extensions, schemas and enum/domain types the tables need,
-      # created before `load` (nothing on SQLite/MySQL).
       private def self.emit_postgres_prelude(io : IO, const : String, db_expr : String, pg : Tuple(Array(String), Array(String), Array(TypeInfo))) : Nil
         extensions, schemas, types = pg
         unless extensions.empty?
@@ -710,7 +684,6 @@ module Saci
         end
       end
 
-      # Constant + `load_virtual_tables` call (nothing when there are none).
       private def self.emit_virtual_tables(io : IO, const : String, db_expr : String, vtables : Array(VirtualTableInfo)) : Nil
         return if vtables.empty?
         io << const << " = [\n"
@@ -772,8 +745,8 @@ module Saci
       end
 
       # `t.timestamps` detection: created_at + updated_at, both NOT NULL
-      # without defaults (exactly what `t.timestamps` generates). The
-      # pair is removed from the column list and re-emitted by the loader.
+      # without defaults. The pair is removed from the column list and
+      # re-emitted by the loader.
       private def self.extract_timestamps(cols : Array(ColumnDef)) : Tuple(Array(ColumnDef), Bool)
         ca = cols.index { |c| c.name == "created_at" }
         ua = cols.index { |c| c.name == "updated_at" }
@@ -866,8 +839,7 @@ module Saci
       end
 
       # Builds a SQLite ColumnDef, optionally carrying a parsed generated
-      # expression. Kept as a helper (rather than a long `ColumnDef.new`
-      # call inside the PRAGMA block) to keep the codegen simple.
+      # expression. Kept out of the PRAGMA block to keep codegen simple.
       private def self.sqlite_column_def(name : String, logical : Symbol, null : Bool, default : Value, primary : Bool, gen : Tuple(String, Bool)?) : ColumnDef
         if gen
           ColumnDef.new(name, logical, null, default, primary, nil, nil, generated_as: gen[0], stored: gen[1])
@@ -876,9 +848,8 @@ module Saci
         end
       end
 
-      # Matches `Record.db_type` forward maps exactly; SQLite shares
-      # storage across logical types (see module docs), so several kinds
-      # collapse here — the collapse is stable across dump/load cycles.
+      # Matches `Record.db_type` forward maps; SQLite shares storage across
+      # logical types, so the collapse is stable across dump/load cycles.
       private def self.sqlite_reverse_type(decltype : String, primary : Bool) : Symbol
         TypeMapping.sqlite_logical(decltype, primary)
       end
@@ -930,10 +901,8 @@ module Saci
         end
       end
 
-      # Every application table of every non-system schema. Tables of the
-      # default schema (`current_schema()`, normally `public`) keep their
-      # bare name; the others are named `"schema.table"`. Extension-owned
-      # tables (PostGIS `spatial_ref_sys`, …) are skipped.
+      # Every application table of every non-system schema, extension-owned
+      # tables excluded.
       private def self.introspect_postgres(db : DB::Database | DB::Connection, notes : Array(String)) : Array(TableInfo)
         default_schema = Introspection.pg_default_schema(db)
         names = Introspection.pg_user_tables(db).map { |(schema, table)| Introspection.pg_display_name(schema, table, default_schema) }
@@ -968,10 +937,8 @@ module Saci
         TableInfo.new(table, columns, idxs, timestamps, checks)
       end
 
-      # Returns `{logical, subtype}`; subtype is only set for PG range
-      # types so `t.range subtype:` survives a dump. `numeric` remains
-      # `:decimal` (the historical mapping); Saci's own forward map writes
-      # `DOUBLE PRECISION`, which reads back as `:float` exactly as before.
+      # Returns `{logical, subtype}`; subtype is only set for PG range types
+      # so `t.range subtype:` survives a dump.
       private def self.pg_reverse_type(data_type : String, udt_name : String, column_default : String?, primary : Bool) : Tuple(Symbol, Symbol?)
         TypeMapping.pg_logical(data_type, udt_name, column_default, primary)
       end
@@ -1053,10 +1020,9 @@ module Saci
         TableInfo.new(table, columns, idxs, timestamps, checks)
       end
 
-      # Matches `Record.db_type` forward maps: MySQL stores JSON as TEXT
-      # (crystal-mysql cannot decode the native JSON wire type), so a
-      # native `json` column maps back to :text exactly like our DDL does.
-      # `:uuid`/`:binary` are our forward maps for CHAR(36)/BLOB.
+      # Matches `Record.db_type` forward maps: JSON maps to `:text`
+      # (crystal-mysql cannot decode the native JSON wire type), CHAR(36)
+      # to `:uuid` and BLOB to `:binary`.
       private def self.mysql_reverse_type(column_type : String, data_type : String, extra : String, primary : Bool) : Symbol
         TypeMapping.mysql_logical(column_type, data_type, extra, primary)
       end

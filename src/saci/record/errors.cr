@@ -1,6 +1,6 @@
 module Saci
   module Record
-    # Rails-like validation errors collection (`record.errors`).
+    # Validation errors collection exposed as `record.errors`.
     class Errors
       getter messages : Hash(String, Array(String))
 

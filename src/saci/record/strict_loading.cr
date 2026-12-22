@@ -1,7 +1,7 @@
 module Saci
   module Record
     # Raised when a record marked for strict loading would load an
-    # association lazily (Rails `ActiveRecord::StrictLoadingViolationError`).
+    # association lazily.
     class StrictLoadingViolationError < Exception
     end
 

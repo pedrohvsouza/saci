@@ -54,36 +54,23 @@ module Saci
         "#{Record.quote(table_name, ad)}.#{Record.quote(col, ad)} = #{literal}"
       end
 
-      # Rails `acts_as_tenant`: scopes every query on the model to
-      # `Saci::Tenant.current` through *column* (any key type: integer,
-      # string, UUID).
+      # Scopes every query on the model to `Saci::Tenant.current` through
+      # *column* (integer, string or UUID). Every query path filters by it,
+      # even after `unscoped`/`unscope(:where)`/`or`/`invert_where`; a missing
+      # tenant raises `Saci::Tenant::NoTenantSet` except inside
+      # `Saci::Tenant.without_tenant`. New records get the column from the
+      # current tenant and fail validation for another tenant; changing it
+      # after save raises `TenantImmutable`. A `belongs_to` keyed by the
+      # column must point to an existing record. Bulk writes fill the column
+      # and reject other tenants. Raw SQL (`find_by_sql`, `select_all`,
+      # `joins("...")`, `copy_from`) is never scoped.
       #
       # ```
       # class School < ApplicationRecord
-      #   column id : Int64, primary: true
       #   column municipality_code : String
-      #   belongs_to :municipality, foreign_key: :municipality_code
       #   acts_as_tenant :municipality_code
       # end
       # ```
-      #
-      # * every query (`all`, `where`, `find`, `count`, `update_all`,
-      #   `delete_all`, association readers, `includes`, symbol `joins`)
-      #   adds `"schools"."municipality_code" = <current tenant>`, also
-      #   after `unscoped`, `unscope(:where)`, `or` and `invert_where`;
-      # * a query with no tenant raises `Saci::Tenant::NoTenantSet`,
-      #   except inside `Saci::Tenant.without_tenant { }`;
-      # * new records get the column from the current tenant; a value for
-      #   another tenant fails validation;
-      # * changing the column on a persisted record raises
-      #   `Saci::Tenant::TenantImmutable`;
-      # * a `belongs_to` whose foreign key is the column must point to an
-      #   existing record;
-      # * `insert_all` / `upsert_all` fill the column and reject rows for
-      #   other tenants.
-      #
-      # Raw SQL (`find_by_sql`, `select_all`, `joins("...")`, `copy_from`)
-      # is never scoped.
       macro acts_as_tenant(column)
         def self.__saci_tenant_column : String?
           {{column.id.stringify}}
