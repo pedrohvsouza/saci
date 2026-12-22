@@ -329,6 +329,8 @@ module Saci
     class Client
       {% if flag?(:without_openssl) %}
         alias NETWORK_ERRORS = IO::Error
+      {% elsif Crystal.has_constant?("Beryl") %}
+        alias NETWORK_ERRORS = Crystal::Beryl::TLS::Error
       {% else %}
         alias NETWORK_ERRORS = OpenSSL::Error
       {% end %}
@@ -362,74 +364,77 @@ module Saci
           super(host, port, tls_context)
         end
 
-        private def io : IO
-          if existing = @io
-            return existing
+        # crystal-alpha's HTTP::Client opens its own (Beryl) TLS connections.
+        {% unless Crystal.has_constant?("Beryl") %}
+          private def io : IO
+            if existing = @io
+              return existing
+            end
+            hostname = @host.starts_with?('[') && @host.ends_with?(']') ? @host[1..-2] : @host
+            tcp = open_tcp(hostname)
+            result : IO = tcp
+            {% if !flag?(:without_openssl) %}
+              if tls = @tls
+                begin
+                  ssl = OpenSSL::SSL::Socket::Client.new(tcp, context: tls, sync_close: true, hostname: hostname.rchop('.'))
+                  ssl.buffer_size = @saci_buffer_size
+                  result = ssl
+                rescue exc
+                  tcp.close
+                  raise exc
+                end
+              end
+            {% end %}
+            @io = result
+            result
           end
-          hostname = @host.starts_with?('[') && @host.ends_with?(']') ? @host[1..-2] : @host
-          tcp = open_tcp(hostname)
-          result : IO = tcp
-          {% if !flag?(:without_openssl) %}
-            if tls = @tls
-              begin
-                ssl = OpenSSL::SSL::Socket::Client.new(tcp, context: tls, sync_close: true, hostname: hostname.rchop('.'))
-                ssl.buffer_size = @saci_buffer_size
-                result = ssl
-              rescue exc
-                tcp.close
-                raise exc
+
+          private def open_tcp(hostname : String) : TCPSocket
+            if numeric_host?(hostname)
+              address = begin
+                Socket::IPAddress.new(hostname, @port)
+              rescue Socket::Error
+                nil
+              end
+              if address
+                socket = TCPSocket.new(address.family)
+                begin
+                  socket.connect(address, timeout: @connect_timeout)
+                rescue exc
+                  socket.close
+                  raise exc
+                end
+                configure_socket(socket)
+                return socket
               end
             end
-          {% end %}
-          @io = result
-          result
-        end
+            socket = TCPSocket.new hostname, @port, @dns_timeout, @connect_timeout
+            configure_socket(socket)
+            socket
+          end
 
-        private def open_tcp(hostname : String) : TCPSocket
-          if numeric_host?(hostname)
-            address = begin
-              Socket::IPAddress.new(hostname, @port)
-            rescue Socket::Error
-              nil
-            end
-            if address
-              socket = TCPSocket.new(address.family)
-              begin
-                socket.connect(address, timeout: @connect_timeout)
-              rescue exc
-                socket.close
-                raise exc
+          private def configure_socket(socket : TCPSocket) : Nil
+            socket.buffer_size = @saci_buffer_size
+            socket.read_timeout = @read_timeout if @read_timeout
+            socket.write_timeout = @write_timeout if @write_timeout
+            socket.sync = false
+          end
+
+          private def numeric_host?(host : String) : Bool
+            return false if host.empty?
+            has_separator = false
+            host.each_byte do |byte|
+              if byte == 46_u8 || byte == 58_u8
+                has_separator = true
+              elsif !(byte >= 48_u8 && byte <= 57_u8) &&
+                    !(byte >= 97_u8 && byte <= 102_u8) &&
+                    !(byte >= 65_u8 && byte <= 70_u8)
+                return false
               end
-              configure_socket(socket)
-              return socket
             end
+            has_separator
           end
-          socket = TCPSocket.new hostname, @port, @dns_timeout, @connect_timeout
-          configure_socket(socket)
-          socket
-        end
-
-        private def configure_socket(socket : TCPSocket) : Nil
-          socket.buffer_size = @saci_buffer_size
-          socket.read_timeout = @read_timeout if @read_timeout
-          socket.write_timeout = @write_timeout if @write_timeout
-          socket.sync = false
-        end
-
-        private def numeric_host?(host : String) : Bool
-          return false if host.empty?
-          has_separator = false
-          host.each_byte do |byte|
-            if byte == 46_u8 || byte == 58_u8
-              has_separator = true
-            elsif !(byte >= 48_u8 && byte <= 57_u8) &&
-                  !(byte >= 97_u8 && byte <= 102_u8) &&
-                  !(byte >= 65_u8 && byte <= 70_u8)
-              return false
-            end
-          end
-          has_separator
-        end
+        {% end %}
       end
 
       property retries : Int32

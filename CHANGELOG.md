@@ -10,6 +10,8 @@
 - **Schema drift.** `check_schema!` reports a PostgreSQL schema without
   any model in one warning instead of one per table; `summarize: false`
   lists every table.
+- **`Saci::Fetch`** compiles with crystal-alpha, whose `HTTP::Client` does
+  not use OpenSSL (Saci still needs `-Duse_pcre2` there).
 
 ## 0.14.0 — 2026-12-22
 
