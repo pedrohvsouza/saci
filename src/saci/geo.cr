@@ -11,7 +11,7 @@
 # `t.geography` migration helpers, spatial query helpers (`within`,
 # `intersects`, `in_bbox`, `dwithin`, `nearest`), vector tile queries
 # (`to_mvt`) and the `render_mvt` / `render_geojson` controller helpers.
-# See docs/geo.md.
+# See docs/guides/geo.md.
 require "../saci"
 require "./geo/geometry"
 require "./geo/wkb"

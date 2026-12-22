@@ -670,7 +670,7 @@ module Saci
         ```
 
         `render_geojson Sector.all` answers `application/geo+json`. See the
-        Saci geo guide (`docs/geo.md` in the framework) for every helper.
+        Saci geo guide (`docs/guides/geo.md` in the framework) for every helper.
         MD
       end
 
@@ -2277,7 +2277,7 @@ module Saci
         # it with a per-request nonce and adds the matching nonce to its
         # script tags. MapLibre GL's controls draw data: SVG images: uncomment
         # img-src for maps and serve its CSP build (maplibre-gl-csp.js with a
-        # same-origin worker; see docs/geo.md).
+        # same-origin worker; see docs/guides/geo.md).
         #
         # When you need more:
         #
