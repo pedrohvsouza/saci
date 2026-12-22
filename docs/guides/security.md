@@ -6,7 +6,7 @@ All security modules are included in `require "saci"`. When referencing `Saci::T
 
 ## CSRF protection
 
-Saci uses a stateless double-submit-cookie pattern (`Saci::CSRF`). Enable it in `ApplicationController` with `protect_from_forgery`:
+Saci uses a stateless double-submit-cookie pattern (`Saci::CSRF`). It is enabled in `ApplicationController` with `protect_from_forgery`, which generated apps include:
 
 ```crystal
 class ApplicationController < Saci::Controller
@@ -63,6 +63,8 @@ end
 ```
 
 You can also scope `protect_from_forgery` directly with `only:` or `except:`.
+
+`Saci::CSRF.allow_forgery_protection = false` turns verification off everywhere. Generated apps set it in `config/environments/test.cr` so request specs can post without a token; leave it on in every other environment.
 
 ## Secure headers
 

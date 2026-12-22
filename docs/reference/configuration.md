@@ -65,7 +65,7 @@ Several options also have module-level setters (`Saci.force_ssl = true`,
 | `silence_healthcheck_path` | `true` | Keep health check requests out of the request log. |
 | `socket_buffer_size` | `4000` | Read and write buffer per connection, in bytes. Small buffers keep idle connections cheap. `nil` uses the standard library's 32 KiB. |
 | `websocket_buffer_size` | `2000` | Read buffer of each WebSocket connection, in bytes. Larger messages are assembled across reads. |
-| `request_timeout`, `keep_alive_timeout` | `nil` | Recorded for deployment tooling. Crystal's HTTP server does not enforce them; set timeouts in the reverse proxy. |
+| `request_timeout`, `keep_alive_timeout` | `nil` | Enforced by the HTTP server on request reads. `request_timeout` closes a connection whose request (line, headers or body) sends no data for that long; the timer restarts whenever data arrives, so slow uploads still finish. `keep_alive_timeout` closes an idle keep-alive connection. Responses, SSE, streaming and WebSocket connections are never timed. `nil` turns a timeout off. When unset, `listen_gracefully` uses the values from `config/server.yml`. |
 
 ### Errors and logging
 
@@ -230,7 +230,7 @@ then the YAML file, then the environment.
 | `threads` | `1` | `SACI_THREADS` | Worker threads. Only takes effect in a binary built with `-Dexecution_context`. |
 | `reuse_port` | `false` | `SACI_REUSE_PORT=1` | Set `SO_REUSEPORT`, so several processes can share the port. |
 | `shutdown_timeout` | `10` | `SACI_SHUTDOWN_TIMEOUT` | Seconds to wait for in-flight requests after `SIGTERM`. |
-| `keep_alive_timeout`, `request_timeout` | `5`, `30` | `SACI_KEEP_ALIVE_TIMEOUT`, `SACI_REQUEST_TIMEOUT` | Printed in the boot summary for reference; not enforced by the server. |
+| `keep_alive_timeout`, `request_timeout` | `5`, `30` | `SACI_KEEP_ALIVE_TIMEOUT`, `SACI_REQUEST_TIMEOUT` | Idle keep-alive limit, and the longest a request may go without sending data. Enforced by the server; `off` disables one. |
 | `pid_file` | none | `SACI_PIDFILE` | Write the process id to this file. |
 
 Durations are seconds, or strings such as `"250ms"`, `"5s"` and `"2m"`.

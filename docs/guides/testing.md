@@ -228,8 +228,7 @@ describe "Posts API" do
     end
 
     Saci::TestSession.serve(router) do |app|
-      headers = HTTP::Headers{"Content-Type" => "application/json"}
-      created = app.post("/posts", headers, {title: "Hello"}.to_json)
+      created = app.post("/posts", json: {title: "Hello"})
       created.status_code.should eq(201)
 
       id = JSON.parse(created.body)["id"].as_i64
@@ -258,6 +257,13 @@ end
 
 `TestSession` provides `get`, `head`, `options`, `post`, `put`, `patch`, `delete`, and a generic `request(method, path, headers: nil, body: nil)`. Every method returns `HTTP::Client::Response`.
 
+`post`, `put`, `patch`, `delete` and `request` also take `form:` (a `Hash(String, String)` or NamedTuple, sent URL-encoded) or `json:` (any JSON-serializable value), which set the body and `Content-Type` for you:
+
+```crystal
+app.post("/posts", form: {"title" => "Hello"})
+app.patch("/posts/1", json: {title: "Renamed"})
+```
+
 ### Cookies, sessions, and authentication
 
 - `app.cookies` (`HTTP::Cookies`) is sent as the `Cookie` header on every request unless the request passes its own `Cookie` header.
@@ -280,7 +286,7 @@ After running `saci generate authentication`, generated request specs use `sign_
 
 ### CSRF in request specs
 
-Controllers using `protect_from_forgery` verify a double-submit token in the `saci_csrf` cookie against either the `X-CSRF-Token` request header or the `authenticity_token` parameter (see [Security](security.md)). In request specs, either fetch a form page with `track_cookies = true` or set a generated token directly:
+Generated apps set `Saci::CSRF.allow_forgery_protection = false` in `config/environments/test.cr`, so request specs post without a token. To test the protection itself, turn it back on for the example. Controllers using `protect_from_forgery` verify a double-submit token in the `saci_csrf` cookie against either the `X-CSRF-Token` request header or the `authenticity_token` parameter (see [Security](security.md)). Either fetch a form page with `track_cookies = true` or set a generated token directly:
 
 ```crystal
 Saci::TestSession.serve(router) do |app|

@@ -82,7 +82,7 @@ saci generate KIND NAME [field:type ...] [options]
 | `model NAME [field:type ...]` | Model, migration and model spec. |
 | `migration NAME [field:type ...]` | A migration. `AddXToY` names write `add_column`; `AddIndex...` names (or `--unique`) write `add_index`. |
 | `controller NAME [action ...]` | Controller with the given actions and a request spec. |
-| `scaffold NAME [field:type ...]` | Model, migration, a controller with stub actions, specs and a `resources` route. |
+| `scaffold NAME [field:type ...]` | Model and migration plus everything `scaffold_controller` writes: a full CRUD controller, ECR views, a request spec and a `resources` route. Running it again does not duplicate the route. |
 | `scaffold_controller NAME [field:type ...]` | A full CRUD controller with ECR views (`index`, `show`, `new`, `edit`) for an existing model, a request spec and a `resources` route. |
 | `resource NAME [field:type ...]` | Model, migration, a JSON controller and a route. |
 | `admin NAME [field:type ...]` | A controller and views under the `/admin` namespace, with search on string columns, sortable headers and pagination. |

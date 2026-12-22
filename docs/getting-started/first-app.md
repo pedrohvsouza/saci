@@ -250,10 +250,11 @@ users in `h(...)`, as the generated templates do. Form builders such as
 `form_with` escape the values they render. See
 [Views](../guides/views.md).
 
-## Turn on CSRF protection
+## CSRF protection
 
-Forms that change data should be protected against cross-site request
-forgery. Add `protect_from_forgery` to the base controller:
+Forms that change data are protected against cross-site request forgery
+from the start: the generated `ApplicationController` calls
+`protect_from_forgery`.
 
 ```crystal
 class ApplicationController < Saci::Controller
@@ -261,8 +262,10 @@ class ApplicationController < Saci::Controller
 end
 ```
 
-`form_with` already includes the token in every form it renders, so the
-generated pages keep working. See [Security](../guides/security.md).
+`form_with` includes the token in every form it renders, so the generated
+pages work without changes. `config/environments/test.cr` turns the check
+off with `Saci::CSRF.allow_forgery_protection = false`, so specs can post
+directly. See [Security](../guides/security.md).
 
 ## Run the specs
 
@@ -297,6 +300,8 @@ requests:
 
 ```crystal
 describe "PostsController" do
+  before_each { Record.clean_database! }
+
   router = Router.new.draw do |r|
     r.resources "posts", PostsController
   end
@@ -307,6 +312,14 @@ describe "PostsController" do
       response = app.get("/posts")
       response.status_code.should eq(200)
       response.body.should contain("Hello")
+    end
+  end
+
+  it "creates a post" do
+    TestSession.serve(router) do |app|
+      response = app.post("/posts", form: {"title" => "New", "body" => "..."})
+      response.status_code.should eq(302)
+      Post.count.should eq(1)
     end
   end
 end

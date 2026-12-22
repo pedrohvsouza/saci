@@ -127,8 +127,8 @@ Generated apps load `config/server.yml` in `config/server.cr` via `Saci::Deploy:
 | `port` | `3000` | `PORT` | TCP listen port. |
 | `threads` | `1` | `SACI_THREADS` | Execution context worker count (`2` in `staging`, `4` in `production`). Only active when compiled with `-Dexecution_context` (or `-Dpreview_mt`). |
 | `reuse_port` | `false` | `SACI_REUSE_PORT` (`"1"` enables) | Sets `SO_REUSEPORT` on the TCP listener (`true` in generated `production`). |
-| `keep_alive_timeout` | `5.seconds` | `SACI_KEEP_ALIVE_TIMEOUT` (seconds) | Recorded for reverse proxy and boot summary configuration. |
-| `request_timeout` | `30.seconds` | `SACI_REQUEST_TIMEOUT` (seconds) | Recorded for reverse proxy and boot summary configuration. |
+| `keep_alive_timeout` | `5.seconds` | `SACI_KEEP_ALIVE_TIMEOUT` (seconds) | Closes a keep-alive connection that stays idle this long between requests. |
+| `request_timeout` | `30.seconds` | `SACI_REQUEST_TIMEOUT` (seconds) | Closes a connection whose request sends no data for this long. The timer restarts on every read, so slow uploads finish. |
 | `shutdown_timeout` | `10.seconds` | `SACI_SHUTDOWN_TIMEOUT` (seconds) | Maximum time `GracefulShutdown` waits for in-flight requests to drain (`15` in generated `staging` and `production`, `5` in `test`). |
 | `pid_file` | `nil` | `SACI_PIDFILE` | Optional PID file path stored on `ServerConfig`. |
 
@@ -138,7 +138,7 @@ Crystal's `HTTP::Server` runs in a single OS process with no cluster/fork mode:
 
 - **Multiple threads inside one process:** Compile with `-Dexecution_context` (the generated `Dockerfile` does this automatically; locally use `saci serve --mt`) and set `threads` / `SACI_THREADS` > 1 (or `SACI_MT=1`), which calls `Saci.enable_multithreading!`. Without `-Dexecution_context`, `Saci.enable_multithreading!` is a no-op.
 - **Multiple processes:** Run multiple containers or systemd units behind a reverse proxy.
-- **HTTP server timeouts:** Crystal 1.22's `HTTP::Server` does not expose read or idle keep-alive timeout setters; `keep_alive_timeout` and `request_timeout` are stored on `ServerConfig` (and `Saci.config`) for proxy configuration and documentation rather than enforced in-process.
+- **HTTP server timeouts:** `Saci::HTTPServer` enforces `keep_alive_timeout` and `request_timeout` on request reads. `Saci.config.request_timeout` / `keep_alive_timeout` take precedence over `ServerConfig` when set. Response writes, SSE, streaming, `send_file` and upgraded WebSocket connections are never timed.
 
 `Saci::HTTPServer` sets `TCP_NODELAY` on accepted sockets and sizes per-socket I/O buffers from `Saci.config.socket_buffer_size` (default `4000` bytes; `nil` restores the stdlib 32 KiB buffer) and WebSocket read buffers from `Saci.config.websocket_buffer_size` (default `2000` bytes). Optional stdlib header limits are configurable via `Saci.config.max_headers_size`, `Saci.config.max_request_line_size`, and `Saci.config.max_request_body`.
 
