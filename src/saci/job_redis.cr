@@ -10,41 +10,17 @@ module Saci
     # ```
     # Saci::Job::Redis.configure(url: ENV.fetch("REDIS_URL", "redis://127.0.0.1:6379"))
     # Saci::Job.queue_adapter = :redis
-    # WelcomeJob.perform_later({user_id: 1}) # stored in Redis, survives restarts
-    # Saci::Job::Redis.drain                 # run everything due, inline
-    #
-    # # …or supervise in your worker process:
-    # spawn do
-    #   loop do
-    #     Saci::Job::Redis.work_once
-    #     sleep 1.second
-    #   end
-    # end
+    # WelcomeJob.perform_later({user_id: 1})
+    # Saci::Job::Redis.drain
     # ```
     #
-    # It uses the same pure-socket RESP2 client as `Cable::RedisServer`, so
-    # it adds no shard and no link requirement. Every state change is one
-    # Lua script, so a crash never leaves a job half-moved between keys.
-    #
-    # Semantics mirror `Job::Db`:
-    # * at-least-once; jobs MUST be idempotent. A claimed job whose worker
-    #   disappears is reclaimed once `lock_timeout` passes (a job that runs
-    #   longer than `lock_timeout` can therefore run twice).
-    # * claim order is priority DESC, run_at ASC, id ASC. Priorities are
-    #   clamped to `-PRIORITY_LIMIT..PRIORITY_LIMIT`.
-    # * retries reuse the job's own `retry_on` rules; final failures move
-    #   to the dead set with their error and are reported once through
-    #   `Job.on_error`.
-    # * `unique:` jobs hold a `<prefix>:unique:<sha256>` key owned by the
-    #   job id, with the same three modes as the DB adapter.
-    #   `while_executing` locks expire with `lock_timeout`.
-    # * continuation checkpoints are stored on the job after every step.
-    # * with `Job.enqueue_after_transaction_commit = true`, enqueues inside
-    #   a `Record.transaction` wait for the commit.
-    #
-    # Key layout under `prefix` (default `saci:jobs`): `seq`, `queues`,
-    # `job:<id>` (hash), `ready:<queue>`, `scheduled:<queue>`,
-    # `running:<queue>` and `dead` (sorted sets), and `unique:<sha256>`.
+    # Uses a pure-socket RESP2 client (no shard); every state change is one Lua
+    # script so a crash never leaves a job half-moved. At-least-once: jobs must
+    # be idempotent; a job running longer than `lock_timeout` can run twice.
+    # Claim order is priority DESC, run_at ASC, id ASC. Retries use `retry_on`;
+    # final failures move to the dead set. Key layout under `prefix`
+    # (default `saci:jobs`): `seq`, `queues`, `job:<id>`, `ready:<queue>`,
+    # `scheduled:<queue>`, `running:<queue>`, `dead`, and `unique:<sha256>`.
     module Redis
       DEFAULT_PREFIX = "saci:jobs"
       PRIORITY_LIMIT = 1000
@@ -409,8 +385,7 @@ module Saci
         done
       end
 
-      # Claims the next due job, or nil. Public so custom workers and specs
-      # can drive execution themselves; pair it with `run_claimed`.
+      # Claims the next due job, or nil; pair with `run_claimed`.
       def self.claim_one(selected : Array(String)? = queues) : Claim?
         now = Time.utc
         ttl = lock_timeout.total_milliseconds.to_i64.clamp(1_i64, Int64::MAX)
@@ -594,8 +569,7 @@ module Saci
         @@mutex.synchronize { @@running = running_raw - 1 }
       end
 
-      # Runs a script through EVALSHA, loading it with EVAL on NOSCRIPT
-      # (first call, or after the server restarted or ran SCRIPT FLUSH).
+      # Runs a script through EVALSHA, falling back to EVAL on NOSCRIPT.
       private def self.eval(script : String, args : Array(String)) : Cable::RedisWire::RedisValue
         sha = @@mutex.synchronize { script_shas_map[script] ||= Digest::SHA1.hexdigest(script) }
         with_conn do |conn|
@@ -616,8 +590,8 @@ module Saci
         with_conn { |conn| conn.call_pipeline(commands).as(Cable::RedisWire::RedisValue) }.as(Array(Cable::RedisWire::RedisValue))
       end
 
-      # Error replies (`-ERR ...`) also surface as `RedisDown`; those are
-      # not retried, since a second connection would fail the same way.
+      # Error replies (`-ERR ...`) also surface as `RedisDown` and are not
+      # retried; a second connection would fail the same way.
       private def self.with_conn(& : Cable::RedisWire::Conn -> Cable::RedisWire::RedisValue) : Cable::RedisWire::RedisValue
         @@conn_mutex.synchronize do
           attempts = 0

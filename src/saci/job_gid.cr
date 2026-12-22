@@ -3,18 +3,9 @@ require "./record"
 
 module Saci
   module Job
-    # Converts job arguments to JSON-safe values. In addition to the usual
-    # JSON primitives, arrays, tuples, hashes and `NamedTuple`s, a
-    # `Saci::Record::Base` instance is serialized as a GlobalID-style
-    # reference:
-    #
-    # ```
-    # {"_saci_record" => "User", "id" => 42}
-    # ```
-    #
-    # The payload remains ordinary JSON, so it crosses the durable queue
-    # boundary, survives restarts and can be inspected from the dashboard.
-    # Resolve it inside `perform` with `Saci::Job::GlobalID.load`:
+    # Converts job arguments to JSON-safe values. `Record::Base` instances
+    # serialize as GlobalID-style references (`{"_saci_record" => "User", "id" => 42}`),
+    # resolved with `GlobalID.load`; unsupported classes raise `ArgumentError`.
     #
     # ```
     # class NotifyJob < Saci::Job::Base
@@ -23,15 +14,7 @@ module Saci
     #     Notifier.call(user)
     #   end
     # end
-    #
-    # NotifyJob.perform_later({user: user, count: 3})
     # ```
-    #
-    # Every model auto-registers with `Saci::Record`'s polymorphic registry
-    # (the same registry `belongs_to polymorphic: true` uses), so resolving
-    # a reference needs no extra wiring. Unsupported argument classes raise
-    # `ArgumentError` with the offending type instead of silently JSON
-    # encoding their internals.
     module GlobalID
       RECORD_KEY = "_saci_record"
       GID_KEY    = "gid"
@@ -109,10 +92,8 @@ module Saci
         JSON::Any.new(nil)
       end
 
-      # Reject anything else at enqueue time. This deliberately catches
-      # arbitrary objects (IOs, connections, procs, custom structs without a
-      # JSON representation) so enqueueing never silently stores a useless
-      # representation.
+      # Rejects arbitrary objects (IOs, connections, procs, custom structs) so
+      # enqueueing never silently stores a useless JSON representation.
       def self.encode(value) : JSON::Any
         raise ArgumentError.new(
           "Saci::Job: unsupported job argument #{value.class}. " \
@@ -126,11 +107,9 @@ module Saci
         hash.has_key?(RECORD_KEY) || hash.has_key?(GID_KEY)
       end
 
-      # Resolves `{"_saci_record" => "User", "id" => 1}` (or a `{"gid" =>
-      # "User/1"}` / `gid://saci/User/1` reference) through the polymorphic
-      # registry. Raises `Saci::Record::RecordNotFound` when the class or
-      # row no longer exists; that is intentional: a job referring to a
-      # deleted record should fail loudly rather than silently skip work.
+      # Resolves a record reference through the polymorphic registry. Raises
+      # `RecordNotFound` when the class or row no longer exists, so a job
+      # referring to a deleted record fails loudly.
       def self.load(value : JSON::Any) : Saci::Record::Base
         hash = value.as_h?
         unless hash
@@ -142,7 +121,6 @@ module Saci
           "Couldn't find #{type} with id=#{id} for job argument")
       end
 
-      # Nilable variant for optional arguments.
       def self.load?(value : JSON::Any?) : Saci::Record::Base?
         return nil if value.nil?
         return nil unless record?(value)
@@ -153,8 +131,7 @@ module Saci
         values.map { |value| load(value) }
       end
 
-      # Serializes a record reference without going through `Job.encode`
-      # (useful in custom adapters/tests).
+      # Serializes a record reference directly (useful in custom adapters/tests).
       def self.dump(record : Saci::Record::Base) : JSON::Any
         encode(record)
       end
@@ -225,7 +202,6 @@ module Saci
       end
     end
 
-    # Public entry point used by `Job::Base` and adapters.
     def self.encode(value) : JSON::Any
       GlobalID.encode(value)
     end
