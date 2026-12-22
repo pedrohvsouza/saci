@@ -1,5 +1,163 @@
 # Changelog
 
+## 0.14.0 — unreleased
+
+The biggest release so far: a faster, leaner framework (fewer
+allocations in every hot path, multithreading that holds up under load,
+quicker builds), explicit opt-in features, `eager_load` with Rails
+semantics, safer defaults for new apps, a better development loop, and
+documentation rewritten from scratch.
+
+Upgrading from 0.13: run `saci upgrade --dry-run`, then `saci upgrade`.
+It adds the feature requires your app needs and points out the code it
+cannot rewrite. [docs/upgrading.md](docs/upgrading.md) covers every
+change below with before/after examples.
+
+**Breaking changes:**
+- **Explicit feature requires.** `require "saci"` no longer loads jobs,
+  storage, mailbox, recurring jobs or OTP. Add `require "saci/job"`,
+  `"saci/storage"`, `"saci/mailbox"`, `"saci/recurring"`, `"saci/otp"`,
+  or `require "saci/all"`. `saci doctor` warns when a feature is used
+  without its require.
+- **`CustomValue` is gone from `Record::Value`.** Custom column types
+  store the converter's database form (`Money` → `Int64`, `Vector` →
+  `String`, geometries → EWKB). `read_attribute`, `pluck` and `changes`
+  return that form; typed getters and `*_was` stay typed. Converters drop
+  their `read_value`/`cast_value` overrides.
+- **`eager_load` uses `LEFT OUTER JOIN`.** Records without a match are
+  kept (nil or an empty collection) instead of dropped. `limit`,
+  `offset` and `count` apply to base records. Through and polymorphic
+  `belongs_to` fall back to a preload instead of raising.
+- **The `:hybrid` cookie serializer is removed.** Cookies are JSON only;
+  legacy raw cookie values are no longer read.
+- **Raw SQL numerics.** `select_value`, `select_rows`, `select_all` and
+  extra `find_by_sql` columns return exact decimals as `BigDecimal`
+  instead of `String` on PostgreSQL; `as: Float64` converts explicitly.
+- **Value objects are structs.** `Importmap::Pin`,
+  `Stimulus::ControllerEntry`, `PermanentJar`, `SignedJar` and
+  `EncryptedJar` now have copy semantics.
+- **Internal `CurrentAttributes.register`, `register_capture`,
+  `reset_for` and `reset_everything!` are removed**; per-fiber state
+  lives on the `Fiber`. Nested `Current.set` restores the outer value.
+- **`Router#find`** returns a shared, read-only empty hash for routes
+  without parameters.
+- **Strong ETags** use SHA-256 (`strong_etag`, `stale?(strong: true)`);
+  weak ETags are unchanged.
+- **Mailer action names** come from the enclosing method at compile time
+  (`mail` is a macro); `only:`/`except:` callbacks now work in
+  `--no-debug` production builds.
+
+**Behavior changes:**
+- New apps call `protect_from_forgery` in `ApplicationController`;
+  `config/environments/test.cr` sets
+  `Saci::CSRF.allow_forgery_protection = false`.
+- The HTTP server enforces `request_timeout` (no data from a request in
+  progress) and `keep_alive_timeout` (idle connections). Generated apps
+  and `listen_gracefully` use 30s and 5s. Responses, SSE, streaming,
+  `send_file` and WebSocket connections are never timed.
+- Staging renders the generic error pages, like production.
+- `config.log_tags` drives request logging (it used to be stored and
+  ignored).
+- Development SQL logs are one line per statement with bind values
+  inlined and a Rails-style label (`Post Load (0.3ms)`); the request
+  line ends with `(SQL: 1.8ms, 3 queries)`. `saci db:*` commands no longer
+  print every statement; pass `--verbose` to see them.
+- `saci generate scaffold` writes the full CRUD controller, views and
+  request spec, like `scaffold_controller`. Running a generator again
+  replaces the resource route instead of duplicating it.
+- `Query#count` honors `distinct` and `select`, so
+  `associated(:comments).count` counts records, not joined rows.
+- `Record.connection = DB.open(url)` detects PostgreSQL and MySQL
+  handles instead of treating them as SQLite.
+- `rename_index` in `change` is reversed on rollback; HABTM `<<` on an
+  unsaved owner raises `RecordNotSaved`; a converter registered for an
+  ancestor class covers its subclasses.
+- Query strings and form bodies split only on `&`, so `;` stays inside
+  values.
+- Generated apps require Crystal `>= 1.22.0`, like the framework.
+
+- **Performance.** Two to 22 times fewer bytes allocated per operation
+  across views, the request pipeline, Record, cable, jobs, mailers, JSON,
+  JWT, cookies and static files, and faster in almost every benchmark.
+  Highlights:
+  - a router segment trie: static routes allocate nothing and a 404 is
+    7x faster;
+  - a structural SQL text cache per model, direct `find`/`find_by`
+    lookups and leaner hydration, dirty tracking and preloads;
+  - JSON written straight to the response (`render json:`, serializers,
+    JWT, sessions): about half the bytes and up to 59% more ops/s;
+  - lock-free reads for every read-mostly cache, 2x to 8x faster with
+    four threads;
+  - controller overhead down 37% in bytes and up about 40% in ops/s;
+  - per-fiber state for `Current`, time zones, transactions, CSRF and
+    the rest, which fixed the multithreading crash: 159k req/s with four
+    threads against 67k with one;
+  - SQL instrumentation, process-action payloads and around chains cost
+    nothing when unused; OpenSSL is no longer initialized at boot (boot
+    RSS 1.4 MB lower);
+  - precompiled `.gz` assets, served by `Static`, framework and dev
+    assets;
+  - lazy model registries, GraphQL types and converters: a generated app
+    recompiles 22% faster. The CLI links with `mold` or `lld` when
+    available.
+  - `bin/bench-check` and a CI `bench` job guard against regressions.
+- **Record.** `eager_load(comments: :author)` and hash conditions on
+  joined tables (`where(comments: {approved: true})`). Polymorphic
+  `has_one ..., as:`. Inverse associations for polymorphic `belongs_to`
+  and `through`, without extra queries. Multi-statement `execute` in
+  migrations. `blind_index ..., unique: true`. Geometry values in
+  `copy_from`. Time partition retention helpers. UUID primary keys and
+  `uuid` fields in generators (`saci g model Post id:uuid`). Schema checks can ignore schemas
+  and tables. Views and materialized views load in dependency order.
+  Schema-qualified HABTM join tables. MySQL expression indexes round-trip
+  through schema dumps. `Record.connect("sqlite3::memory:")` works and
+  shares one database across fibers.
+- **CLI.**
+  - `saci upgrade` adds the requires 0.14 needs and reports manual steps.
+  - `saci doctor` checks secrets, `database.yml`, the Saci version pin,
+    Crystal, the linker and feature requires, with `--strict` and
+    `--json`.
+  - `saci serve --watch` builds while the old process keeps serving and
+    swaps only after a successful build.
+  - `saci serve --vite` starts the Vite dev server, and the CSP allows
+    it automatically in development.
+  - `console` and `runner` take `--env`, read stdin, and the console
+    gains meta-commands (`:sql on`, `:env`, `:history`) and history.
+  - `help` covers every `new` flag, `generate otp` and `importmap`.
+- **Development.** A local error page with a source excerpt, application
+  and full traces, filtered params and redacted headers, shown only to
+  local HTML requests.
+- **HTTP and views.** Static files can follow symlinks into
+  `extra_roots`. `send_file`/`send_data` can omit the filename or the
+  whole `Content-Disposition`. `paginate_sql` paginates raw SQL and
+  `page_url` keeps the current query. `r.robots_txt` serves robots.txt
+  with rules and the sitemap URL. Frontend builds are served in
+  production.
+- **Storage.** `sanitize: true` on attachments strips EXIF, XMP and text
+  metadata from JPEG, PNG and WebP in pure Crystal, keeping the
+  orientation.
+- **Fetch.** `get_paginated` follows offset pages and `next` links,
+  `min_interval:` paces requests per origin, and `FileCache` takes
+  `ttl:` and `offline: true`.
+- **Jobs and recurring.** `Recurring.monthly(at, name, day: 1 | :last)`.
+- **Auth.** Role guards and a `return_to` login parameter.
+- **Testing.** `TestSession` takes `form:` and `json:` bodies.
+  `transactional_tests` restores the test database before its
+  transaction. `SystemTest` lets Chrome pick its DevTools port, relaunches
+  it when startup fails and honors `headless: false`.
+- **Fixes.** A double-finalized SQLite statement after `SQLITE_BUSY`
+  could crash at shutdown. `DbServer#close` waits for its poller.
+  `Views.l(Time)` formats with the translated pattern. MP4 uploads are
+  detected. `GraphQL.execute` forwards `context:`. `race_condition_ttl`
+  reaches every cache store. `Cable::RedisServer` accepts connection
+  limits. `tag_id` keeps hyphens. `Float32` job arguments survive JSON.
+  Semicolons survive param parsing.
+- **Documentation.** A slim README and a full guide set in `docs/`:
+  getting started (installation, a first app, project structure), 31
+  guides, CLI and configuration references, and an upgrade guide. The
+  repository gains a license file, contributing guide, security policy,
+  code of conduct and issue templates.
+
 ## 0.13.0 — 2026-12-19
 
 Fixes for building and running a real app: the CLI loads apps the way
