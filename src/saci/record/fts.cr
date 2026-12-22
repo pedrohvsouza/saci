@@ -1,6 +1,6 @@
 module Saci
   module Record
-    # SQLite FTS5 full-text search (Lobsters `Story.search` equivalent).
+    # SQLite FTS5 full-text search.
     #
     # ```
     # # migration (reversible: rollback drops the triggers + table)
@@ -12,31 +12,23 @@ module Saci
     # end
     #
     # Story.search_fts("crystal").where(story_type: "link").limit(10).to_a
-    # Story.where(is_deleted: false).search_fts("crystal").to_a
     # ```
     #
-    # `FTS.setup(Story, [...])` (deprecated) still does both at runtime; it
-    # skips the DDL and the rebuild when the index already matches and is
-    # in sync (`force: true` always rebuilds). Either way the index is a
-    # `<table>_fts`
-    # virtual table plus AFTER INSERT / UPDATE / DELETE triggers, so it
-    # stays in sync with normal saves (no model-callback changes needed);
-    # existing rows are backfilled. `search_fts` returns a chainable
-    # `Query` (JOIN + `MATCH ?` bind + `ORDER BY rank`, so
-    # further `where`/`limit`/`order` chaining works).
+    # The index is a `<table>_fts` virtual table plus AFTER INSERT / UPDATE /
+    # DELETE triggers, so it stays in sync with normal saves; existing rows
+    # are backfilled. `search_fts` returns a chainable `Query` (JOIN + `MATCH ?`
+    # bind + `ORDER BY rank`). `FTS.setup` (deprecated) does the same DDL at
+    # runtime and skips it when the index is already in sync.
     #
-    # SQLite-only: FTS5 is a SQLite extension. `setup` and `search_fts` raise
-    # a clear `ArgumentError` on PostgreSQL/MySQL. `search_scope` (see
-    # `TextSearch`) is the portable API: FTS5 on SQLite, `tsvector` on
-    # PostgreSQL. The query string is passed through as a bind
-    # parameter (no SQL interpolation), but it IS FTS5 MATCH syntax — callers
-    # should treat it as user search syntax, not a plain substring.
+    # SQLite-only; `setup` and `search_fts` raise `ArgumentError` on
+    # PostgreSQL/MySQL. `search_scope` (`TextSearch`) is the portable API. The
+    # query string is a bind parameter but IS FTS5 MATCH syntax, not a plain
+    # substring.
     module FTS
       @@indexed = {} of String => Array(String)
       @@mutex = Mutex.new
 
-      # Guard used by `setup`/`search_fts` (public so specs can assert the
-      # non-SQLite error without a live PG/MySQL server).
+      # Raises unless the adapter is SQLite.
       def self.ensure_sqlite!(adapter : Adapter) : Nil
         unless adapter == :sqlite
           raise ArgumentError.new(
@@ -67,17 +59,12 @@ module Saci
       # `fts_search` on the model instead (DDL belongs in a migration, and
       # registration is free at boot).
       #
-      # Runtime DDL + backfill, kept for compatibility. When `<table>_fts`
-      # already exists with the same definition (columns, `tokenize:`,
-      # `external_content:`), its three sync triggers are in place and the
-      # index is in sync with the base table, the call only registers the
-      # columns: no DDL, no rebuild. Otherwise it (re)creates what is
-      # missing or different and rebuilds the index. `force: true` always
-      # recreates the triggers and rebuilds.
-      #
-      # "In sync" means: for an own-content index, the index holds exactly
-      # the base table's primary keys; for an external-content index, the
-      # FTS5 `integrity-check` against the content table passes.
+      # Runtime DDL + backfill, kept for compatibility. Skips DDL and rebuild
+      # when `<table>_fts` matches the expected definition and is in sync
+      # (`force: true` always recreates the triggers and rebuilds). "In sync"
+      # means: own-content index holds exactly the base table's primary keys;
+      # external-content index passes FTS5 `integrity-check` against the
+      # content table.
       def self.setup(model, columns : Array, tokenize : String? = nil, external_content : Bool = false, force : Bool = false) : Nil
         setup_columns(model, columns.to_a.map(&.to_s), tokenize, external_content, force)
       end

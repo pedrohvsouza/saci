@@ -5,7 +5,7 @@ require "json"
 module Saci
   module Record
     # Non-generic base of `Type(T)`, so converters for different Crystal
-    # types can share one registry.
+    # types share one registry.
     abstract class TypeBase
       abstract def db_type(adapter : Adapter) : String
 
@@ -112,18 +112,12 @@ module Saci
     # end
     #
     # Saci::Record.register_type(Money, MoneyType.new, migration_type: :money_cents)
-    #
-    # class Product < ApplicationRecord
-    #   column id : Int64, primary: true
-    #   column price : Money
-    # end
     # ```
     #
-    # `to_db` must return a built-in `Value` (never another custom value).
-    # `from_db` receives whatever the driver or the caller supplied (a
-    # stored value, a form string, a fixture value) and returns nil when
-    # it cannot be converted. Override `read` to decode a driver-specific
-    # object, and `as_json` to control serialization (default: `to_s`).
+    # `to_db` must return a built-in `Value`. `from_db` receives whatever the
+    # driver or caller supplies and returns nil when unconvertible. Override
+    # `read` to decode a driver-specific object and `as_json` to control
+    # serialization (default `to_s`).
     abstract class Type(T) < TypeBase
       abstract def to_db(value : T, adapter : Adapter) : Value
       abstract def from_db(raw : Value) : T?

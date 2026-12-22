@@ -23,9 +23,8 @@ module Saci
 
       # Creates a PostgreSQL materialized view from a SELECT body. With
       # `with_data: false` it starts unpopulated (querying it raises until
-      # the first `refresh_materialized_view`). Add indexes with `add_index`
-      # (a unique index is required for `concurrently: true` refreshes).
-      # Auto-inverts to `drop_materialized_view`. Raises on SQLite/MySQL.
+      # the first `refresh_materialized_view`). Auto-inverts to
+      # `drop_materialized_view`; raises on SQLite/MySQL.
       def create_materialized_view(name : String | Symbol, sql : String, with_data : Bool = true, if_not_exists : Bool = false) : Nil
         ad = Record.adapter_of(@db)
         Record.ensure_materialized_views!(ad)
@@ -146,9 +145,7 @@ module Saci
       end
 
       # Recreates materialized views and their indexes (run after the
-      # tables and views they select from). Materialized views are created
-      # in dependency order, so a materialized view built on another one
-      # reloads regardless of name order. Skipped with a warning outside
+      # tables/views they select from). Skipped with a warning outside
       # PostgreSQL.
       def self.load_materialized_views(db : DB::Database | DB::Connection, views : Array(MaterializedViewInfo)) : Nil
         return if views.empty?
@@ -176,7 +173,7 @@ module Saci
       # Constant (+ `load_materialized_views` call unless `emit_load` is
       # false) for `dump` (nothing when there are none). `emit_load: false`
       # lets the caller load plain and materialized views together through
-      # `Schema.load_relations` so cross-kind dependencies resolve.
+      # `Schema.load_relations`.
       def self.emit_materialized_views(io : IO, const : String, db_expr : String, views : Array(MaterializedViewInfo), emit_load : Bool = true) : Nil
         return if views.empty?
         io << const << " = [\n"

@@ -26,31 +26,19 @@ module Saci
       # end
       #
       # citizen = Citizen.create!(national_id: "123.456.789-09")
-      # citizen.national_id_bidx                     # => "v1:5c0e…"
-      # Citizen.find_by(national_id: "12345678909")  # => citizen
-      # Citizen.exists?(national_id: ["111", "222"]) # IN over the index
-      # Citizen.find(citizen.id).national_id         # => nil (never stored)
+      # Citizen.find_by(national_id: "12345678909") # => citizen
       # ```
       #
-      # `key:` names an HMAC key (see `Saci::Crypto`). `normalize:` runs
-      # before hashing, so formatting differences still match; a value that
-      # normalizes to an empty string stores nil. The index column is
-      # declared for you unless the model already declares it; `column:`
-      # picks another name. `unique: true` adds a uniqueness validation on
-      # the attribute (matching every key version, ignoring the record
-      # itself on update, and skipping nil/empty normalized values unless
-      # `allow_nil: false`); `scope:` takes a Symbol or Array of Symbols
-      # that must also match. In migrations, `t.blind_index :national_id`
-      # (or `add_blind_index :citizens, :national_id`) adds the column with
-      # a unique index.
-      #
-      # Stored values carry their key version (`v1:`). After a new key
-      # version is added, lookups match every version, and assigning the
-      # clear value again (at the next sign-in, for example) rewrites the
-      # row with the current version. An old key can be dropped once no
-      # row uses its prefix. Hash conditions (`where`, `not`,
-      # `find_by`, `exists?`, `find_or_create_by`) use the index; `Range`
-      # conditions, raw SQL, `update_all` and `insert_all` do not.
+      # `key:` names an HMAC key (see `Saci::Crypto`); `normalize:` runs before
+      # hashing (empty result stores nil). The index column is declared unless
+      # the model already declares it; `column:` picks another name.
+      # `unique: true` adds a uniqueness validation (across key versions,
+      # ignoring the record itself on update, skipping nil/empty normalized
+      # values unless `allow_nil: false`); `scope:` restricts it. Stored values
+      # carry their key version (`v1:`); lookups match every version and
+      # reassigning the clear value rewrites the current version. Hash
+      # conditions (`where`, `not`, `find_by`, `exists?`, `find_or_create_by`)
+      # use the index; raw SQL, `Range`, `update_all` and `insert_all` do not.
       macro blind_index(attr, key, normalize = nil, column = nil, unique = false, scope = nil, allow_nil = nil, on = nil)
         {% col = column ? column.id.stringify : "#{attr.id}_bidx" %}
         {% name = attr.id.stringify %}

@@ -3,10 +3,9 @@ require "html"
 module Saci
   module Record
     # Full-text search with one model-level API: PostgreSQL `tsvector` /
-    # `tsquery` on PostgreSQL, an FTS5 index on SQLite.
+    # `tsquery` and SQLite FTS5.
     #
     # ```
-    # # migration
     # add_search_index :bills, {title: "A", body: "B"}, config: "portuguese", unaccent: true
     #
     # class Bill < ApplicationRecord
@@ -16,28 +15,14 @@ module Saci
     #
     # Bill.search("creche municipal").where(status: "open").limit(20)
     # bill.search_rank # => 0.6079
-    # Bill.search("creche", highlight: :body).first.try(&.search_highlight(:body))
     # ```
     #
-    # On PostgreSQL the scope matches `vector @@ to_tsquery(config, ...)`,
-    # where the vector is the stored `column:` when given and is otherwise
-    # computed from `against:`; it selects `ts_rank` (or `ts_rank_cd`) as
-    # `search_rank` and orders by it. `unaccent: true` uses the
-    # `<config>_unaccent` text search configuration (created by
-    # `add_search_index`, `t.tsvector ..., unaccent: true` or
-    # `create_unaccent_search_config`), so stored vectors, queries and
-    # highlights all ignore accents.
-    #
-    # On SQLite the scope joins the `<table>_fts` FTS5 index (created by
-    # `add_search_index` or `create_fts_table` with the `against` columns,
-    # in that order), ranks with `bm25` using the `against` weights and
-    # highlights with `snippet`. `config:` and `column:` are ignored there;
-    # accents are folded by the index tokenizer instead.
-    #
-    # The query string is user input: it is split into words, each word is
-    # quoted (no operator syntax reaches the database), and the words are
-    # combined with AND (`any_word: true` uses OR). `prefix: true` matches
-    # word prefixes. A blank query matches nothing.
+    # PostgreSQL matches a stored or computed `tsvector`, ranking with
+    # `ts_rank` (`ranked_by: :rank_cd` for `ts_rank_cd`); `unaccent: true`
+    # uses the `<config>_unaccent` configuration. SQLite joins the
+    # `<table>_fts` FTS5 index and ranks with `bm25`. Query words are quoted
+    # individually and combined with AND (`any_word: true` uses OR); a blank
+    # query matches nothing.
     module TextSearch
       WEIGHTS = {'A' => 1.0, 'B' => 0.4, 'C' => 0.2, 'D' => 0.1}
 
@@ -319,17 +304,16 @@ module Saci
 
     class TableDefinition
       # PostgreSQL `tsvector` column. With `against:` it is a stored
-      # generated column built from other columns (weights `"A"`..`"D"`
-      # when `against` is a Hash/NamedTuple):
+      # generated column built from other columns (weights `"A"`..`"D"` when
+      # `against` is a Hash/NamedTuple):
       #
       # ```
       # t.tsvector :search_vector, against: {title: "A", body: "B"}, config: "portuguese", unaccent: true
-      # t.index :search_vector, using: :gin
       # ```
       #
-      # `unaccent: true` creates the `<config>_unaccent` configuration
-      # (and the `unaccent` extension) before the table. Raises on
-      # SQLite/MySQL; `add_search_index` is the portable helper.
+      # `unaccent: true` creates the `<config>_unaccent` configuration and the
+      # `unaccent` extension before the table. Raises on SQLite/MySQL;
+      # `add_search_index` is the portable helper.
       def tsvector(name : String | Symbol, against = nil, config : String | Symbol = "simple", unaccent : Bool = false, null : Bool = true)
         if against.nil?
           @columns << ColumnDef.new(name.to_s, :tsvector, null, nil, false)
@@ -344,13 +328,12 @@ module Saci
     end
 
     class Migration
-      # Portable full-text index for `search_scope`. On PostgreSQL it adds
-      # a stored generated `tsvector` column (`column:`, default
-      # `search_vector`) built from `against` with its weights, plus a GIN
-      # index; `unaccent: true` uses the `<config>_unaccent`
-      # configuration (created when missing). On SQLite it creates the
-      # external-content FTS5 index `<table>_fts` over the `against`
-      # columns (tokenizer `unicode61 remove_diacritics 2` when
+      # Portable full-text index for `search_scope`. On PostgreSQL it adds a
+      # stored generated `tsvector` column (`column:`, default
+      # `search_vector`) built from `against`, plus a GIN index; `unaccent:
+      # true` uses (and creates if missing) the `<config>_unaccent`
+      # configuration. On SQLite it creates the external-content FTS5 index
+      # `<table>_fts` (tokenizer `unicode61 remove_diacritics 2` when
       # `unaccent: true`, or `tokenize:`). Reversible.
       #
       # ```
@@ -418,8 +401,8 @@ module Saci
       # ```
       #
       # Defines `Model.search(query, highlight: nil)` and the chainable
-      # `Query#search`. `highlight:` names searched columns whose
-      # highlighted excerpt is selected too (`record.search_highlight(:body)`).
+      # `Query#search`. `highlight:` names searched columns whose highlighted
+      # excerpt is selected too (`record.search_highlight(:body)`).
       macro search_scope(name, *, against, config = "simple", unaccent = false, prefix = false, any_word = false, column = nil, ranked_by = :rank, normalization = 0, highlight = nil)
         {% sname = name.id %}
         {% for m in ::Saci::Record::Query.methods %}

@@ -1,9 +1,6 @@
 module Saci
   module Record
-    # Class-level finder delegates + the `define_finders` macro (G233,
-    # G27, G291–G293). Kept in a separate file so `record/query.cr` stays
-    # focused on relation chaining; `record.cr` (coordinator-owned) must
-    # `require "./record/finders"` after `base`.
+    # Class-level finder delegates and the `define_finders` macro.
     class Base
       def self.none : Query(self)
         all.none
@@ -245,7 +242,7 @@ module Saci
         all.explain(analyze)
       end
 
-      # Compile-time alternative to Rails' `method_missing` dynamic finders:
+      # Compile-time finder methods for the given attributes:
       #
       # ```
       # class User < ApplicationRecord

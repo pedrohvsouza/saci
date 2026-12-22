@@ -1,17 +1,13 @@
 module Saci
   module Record
-    # Adapter-specific SQL fragment builders (G311). Each helper returns a
-    # SQL *expression string* — callers splice it into `where`, `select`,
-    # `order`, etc. Values/columns are treated as raw SQL (quote identifiers
-    # yourself with `Saci::Record.quote` when needed); string literals such
-    # as timezone names are escaped here.
+    # Adapter-specific SQL fragment builders. Each helper returns a SQL
+    # *expression string* to splice into `where`, `select`, `order`, etc.
+    # Values/columns are treated as raw SQL (quote identifiers with
+    # `Saci::Record.quote`); string literals such as timezone names are escaped.
     #
     # ```
-    # Saci::Record::Dialect.extract(:year, "created_at") # SQLite
-    # Saci::Record::Dialect.extract(:year, "created_at", :mysql)
-    # Saci::Record::Dialect.timestampdiff(:day, "starts_at", "ends_at", :postgres)
+    # Saci::Record::Dialect.extract(:year, "created_at", :postgres)
     # Saci::Record::Dialect.json_extract("meta.color", "meta", :mysql)
-    # Saci::Record::Dialect.convert_tz("created_at", "UTC", "America/Sao_Paulo")
     # ```
     module Dialect
       # Maps `EXTRACT` parts to SQLite `strftime` format strings.
