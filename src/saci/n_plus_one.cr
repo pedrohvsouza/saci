@@ -15,9 +15,12 @@ module Saci
   #   that were loaded together (fix: `counter_cache:`).
   #
   # ```
+  # # Top-level require: a `require` cannot be inside a runtime `if`.
   # require "saci/n_plus_one"
   #
-  # Saci::NPlusOne.enable!(raise_errors: Saci.test?)
+  # if Saci.development? || Saci.test?
+  #   Saci::NPlusOne.enable!(raise_errors: Saci.test?)
+  # end
   # app.middleware.use(Saci::NPlusOne::Middleware.new) # HTML footer
   # ```
   #
