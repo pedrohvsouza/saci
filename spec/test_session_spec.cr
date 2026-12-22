@@ -50,6 +50,75 @@ describe Saci::TestSession do
       end
     end
   end
+
+  it "posts url-encoded forms from a Hash or NamedTuple" do
+    Saci::TestSession.serve(input_router) do |app|
+      resp = app.post("/input", form: {"name" => "Ada Lovelace", "note" => "a&b=c"})
+      JSON.parse(resp.body).as_h.should eq({
+        "method"       => JSON::Any.new("POST"),
+        "content_type" => JSON::Any.new("application/x-www-form-urlencoded"),
+        "name"         => JSON::Any.new("Ada Lovelace"),
+        "note"         => JSON::Any.new("a&b=c"),
+        "msg"          => JSON::Any.new(nil),
+      })
+
+      resp = app.put("/input", form: {name: "Grace Hopper", note: "x y"})
+      parsed = JSON.parse(resp.body)
+      parsed["method"].as_s.should eq("PUT")
+      parsed["content_type"].as_s.should eq("application/x-www-form-urlencoded")
+      parsed["name"].as_s.should eq("Grace Hopper")
+      parsed["note"].as_s.should eq("x y")
+    end
+  end
+
+  it "sends JSON bodies on every verb and through request" do
+    Saci::TestSession.serve(input_router) do |app|
+      JSON.parse(app.patch("/input", json: {msg: "patched", count: 2}).body)["msg"].as_s.should eq("patched")
+      JSON.parse(app.delete("/input", json: {msg: "deleted"}).body)["msg"].as_s.should eq("deleted")
+
+      resp = app.request("POST", "/input", json: [1, 2, 3])
+      JSON.parse(resp.body)["content_type"].as_s.should eq("application/json")
+      resp = app.post("/input", json: "plain")
+      JSON.parse(resp.body)["content_type"].as_s.should eq("application/json")
+      resp = app.put("/input", json: nil)
+      JSON.parse(resp.body)["content_type"].as_s.should eq("application/json")
+
+      parsed = JSON.parse(app.delete("/input", form: {msg: "form-delete"}).body)
+      parsed["method"].as_s.should eq("DELETE")
+      parsed["msg"].as_s.should eq("form-delete")
+      parsed = JSON.parse(app.request("PATCH", "/input", form: {msg: "patch-form"}).body)
+      parsed["msg"].as_s.should eq("patch-form")
+    end
+  end
+
+  it "rejects passing both form and json" do
+    Saci::TestSession.serve(input_router) do |app|
+      expect_raises(ArgumentError, /either form: or json:/) do
+        app.post("/input", form: {name: "Ada"}, json: {name: "Ada"})
+      end
+    end
+  end
+end
+
+class TestSessionInputController < Saci::Controller
+  def show
+    render json: {
+      method:       request.method,
+      content_type: request.headers["Content-Type"]?,
+      name:         params["name"]?,
+      note:         params["note"]?,
+      msg:          params["msg"]?,
+    }
+  end
+end
+
+def input_router : Saci::Router
+  Saci::Router.new.draw do |r|
+    r.post "/input", TestSessionInputController, :show
+    r.put "/input", TestSessionInputController, :show
+    r.patch "/input", TestSessionInputController, :show
+    r.delete "/input", TestSessionInputController, :show
+  end
 end
 
 record TestSessionUser, id : Int64, email : String, session_token : String = "tok-1"

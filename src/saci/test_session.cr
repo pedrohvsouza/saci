@@ -1,5 +1,7 @@
 require "http/client"
+require "json"
 require "socket"
+require "uri"
 
 module Saci
   # Live-request test helper for request specs — exercises the full
@@ -67,9 +69,14 @@ module Saci
       end
     end
 
-    # Generic escape hatch for methods without a dedicated helper.
+    # Generic escape hatch for methods without a dedicated helper. `form:`
+    # encodes a Hash/NamedTuple URL-encoded with the form Content-Type;
+    # `json:` serializes any JSON-serializable value with application/json.
     def request(method : String, path : String, headers : HTTP::Headers? = nil,
-                body : HTTP::Client::BodyType = nil) : HTTP::Client::Response
+                body : HTTP::Client::BodyType = nil, *,
+                form : Hash(String, String) | NamedTuple | Nil = nil,
+                json = NOT_GIVEN) : HTTP::Client::Response
+      headers, body = apply_body_options(headers, body, form, json)
       exec(method, path, headers, body)
     end
 
@@ -85,20 +92,50 @@ module Saci
       exec("OPTIONS", path, headers, body)
     end
 
-    def post(path : String, headers : HTTP::Headers? = nil, body : HTTP::Client::BodyType = nil) : HTTP::Client::Response
-      exec("POST", path, headers, body)
+    def post(path : String, headers : HTTP::Headers? = nil, body : HTTP::Client::BodyType = nil, *,
+             form : Hash(String, String) | NamedTuple | Nil = nil,
+             json = NOT_GIVEN) : HTTP::Client::Response
+      request("POST", path, headers, body, form: form, json: json)
     end
 
-    def put(path : String, headers : HTTP::Headers? = nil, body : HTTP::Client::BodyType = nil) : HTTP::Client::Response
-      exec("PUT", path, headers, body)
+    def put(path : String, headers : HTTP::Headers? = nil, body : HTTP::Client::BodyType = nil, *,
+            form : Hash(String, String) | NamedTuple | Nil = nil,
+            json = NOT_GIVEN) : HTTP::Client::Response
+      request("PUT", path, headers, body, form: form, json: json)
     end
 
-    def patch(path : String, headers : HTTP::Headers? = nil, body : HTTP::Client::BodyType = nil) : HTTP::Client::Response
-      exec("PATCH", path, headers, body)
+    def patch(path : String, headers : HTTP::Headers? = nil, body : HTTP::Client::BodyType = nil, *,
+              form : Hash(String, String) | NamedTuple | Nil = nil,
+              json = NOT_GIVEN) : HTTP::Client::Response
+      request("PATCH", path, headers, body, form: form, json: json)
     end
 
-    def delete(path : String, headers : HTTP::Headers? = nil) : HTTP::Client::Response
-      exec("DELETE", path, headers)
+    def delete(path : String, headers : HTTP::Headers? = nil, body : HTTP::Client::BodyType = nil, *,
+               form : Hash(String, String) | NamedTuple | Nil = nil,
+               json = NOT_GIVEN) : HTTP::Client::Response
+      request("DELETE", path, headers, body, form: form, json: json)
+    end
+
+    private struct NotGiven
+    end
+
+    private NOT_GIVEN = NotGiven.new
+
+    private def apply_body_options(headers : HTTP::Headers?, body : HTTP::Client::BodyType,
+                                   form : Hash(String, String) | NamedTuple | Nil, json) : {HTTP::Headers?, HTTP::Client::BodyType}
+      if form
+        raise ArgumentError.new("pass either form: or json:, not both") unless json.is_a?(NotGiven)
+        headers = headers ? headers.dup : HTTP::Headers.new
+        headers["Content-Type"] = "application/x-www-form-urlencoded"
+        body = URI::Params.build do |builder|
+          form.each { |key, value| builder.add(key.to_s, value.to_s) }
+        end
+      elsif !json.is_a?(NotGiven)
+        headers = headers ? headers.dup : HTTP::Headers.new
+        headers["Content-Type"] = "application/json"
+        body = json.to_json
+      end
+      {headers, body}
     end
 
     # Logs `user` in for the following requests: writes the session
