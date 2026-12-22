@@ -37,13 +37,11 @@ module Saci
       return yield if advisory_held_by_current?(token)
       ad = adapter || adapter_of(db)
       advisory_session(db, ad) do |conn|
-        acquire_advisory_lock(conn, ad, key, timeout)
-        advisory_hold(token)
+        acquire_advisory_lock(conn, ad, key, timeout, token)
         begin
           return yield
         ensure
-          advisory_release(token)
-          release_advisory_lock(conn, ad, key)
+          release_advisory_lock(conn, ad, key, token)
         end
       end
       raise "unreachable"
@@ -61,13 +59,11 @@ module Saci
       end
       ad = adapter || adapter_of(db)
       advisory_session(db, ad) do |conn|
-        return false unless try_acquire_advisory_lock(conn, ad, key)
-        advisory_hold(token)
+        return false unless try_acquire_advisory_lock(conn, ad, key, token)
         begin
           yield
         ensure
-          advisory_release(token)
-          release_advisory_lock(conn, ad, key)
+          release_advisory_lock(conn, ad, key, token)
         end
       end
       true
@@ -106,19 +102,7 @@ module Saci
       @@advisory_mutex.synchronize { @@advisory_held[token]? == Fiber.current.object_id }
     end
 
-    private def self.advisory_held_in_process?(token : Tuple(UInt64, String)) : Bool
-      @@advisory_mutex.synchronize { @@advisory_held.has_key?(token) }
-    end
-
-    private def self.advisory_hold(token : Tuple(UInt64, String)) : Nil
-      @@advisory_mutex.synchronize { @@advisory_held[token] = Fiber.current.object_id }
-    end
-
-    private def self.advisory_release(token : Tuple(UInt64, String)) : Nil
-      @@advisory_mutex.synchronize { @@advisory_held.delete(token) }
-    end
-
-    private def self.acquire_advisory_lock(conn : DB::Database | DB::Connection, ad : Adapter, key : String | Int, timeout : Time::Span?) : Nil
+    private def self.acquire_advisory_lock(conn : DB::Database | DB::Connection, ad : Adapter, key : String | Int, timeout : Time::Span?, token : Tuple(UInt64, String)) : Nil
       if timeout.nil? && ad != :sqlite
         case ad
         when :postgres
@@ -126,10 +110,11 @@ module Saci
         when :mysql
           select_value("SELECT GET_LOCK(?, -1)", [mysql_lock_name(key)], db: conn)
         end
+        @@advisory_mutex.synchronize { @@advisory_held[token] = Fiber.current.object_id }
         return
       end
       deadline = timeout.try { |t| Time.instant + t }
-      until try_acquire_advisory_lock(conn, ad, key)
+      until try_acquire_advisory_lock(conn, ad, key, token)
         if deadline && Time.instant >= deadline
           raise AdvisoryLockTimeout.new("Could not acquire advisory lock #{key.to_s.inspect} within #{timeout}")
         end
@@ -137,25 +122,37 @@ module Saci
       end
     end
 
-    private def self.try_acquire_advisory_lock(conn : DB::Database | DB::Connection, ad : Adapter, key : String | Int) : Bool
-      case ad
-      when :postgres
-        select_value(apply_placeholders("SELECT pg_try_advisory_lock(?)", ad), [advisory_lock_id(key)], db: conn) == true
-      when :mysql
-        to_i64(select_value("SELECT GET_LOCK(?, 0)", [mysql_lock_name(key)], db: conn)) == 1
-      else
-        sqlite_try_lock(conn, key.to_s)
-      end
+    # SQLite rows are owned by the whole process, so taking the row and
+    # recording the holding fiber happen under one mutex: otherwise another
+    # thread could see our row without a holder and reclaim it as stale.
+    private def self.try_acquire_advisory_lock(conn : DB::Database | DB::Connection, ad : Adapter, key : String | Int, token : Tuple(UInt64, String)) : Bool
+      acquired = case ad
+                 when :postgres
+                   select_value(apply_placeholders("SELECT pg_try_advisory_lock(?)", ad), [advisory_lock_id(key)], db: conn) == true
+                 when :mysql
+                   to_i64(select_value("SELECT GET_LOCK(?, 0)", [mysql_lock_name(key)], db: conn)) == 1
+                 else
+                   return @@advisory_mutex.synchronize do
+                     sqlite_try_lock(conn, key.to_s).tap { |ok| @@advisory_held[token] = Fiber.current.object_id if ok }
+                   end
+                 end
+      @@advisory_mutex.synchronize { @@advisory_held[token] = Fiber.current.object_id } if acquired
+      acquired
     end
 
-    private def self.release_advisory_lock(conn : DB::Database | DB::Connection, ad : Adapter, key : String | Int) : Nil
+    private def self.release_advisory_lock(conn : DB::Database | DB::Connection, ad : Adapter, key : String | Int, token : Tuple(UInt64, String)) : Nil
       case ad
       when :postgres
+        @@advisory_mutex.synchronize { @@advisory_held.delete(token) }
         select_value(apply_placeholders("SELECT pg_advisory_unlock(?)", ad), [advisory_lock_id(key)], db: conn)
       when :mysql
+        @@advisory_mutex.synchronize { @@advisory_held.delete(token) }
         select_value("SELECT RELEASE_LOCK(?)", [mysql_lock_name(key)], db: conn)
       else
-        exec_compat(conn, "DELETE FROM #{quote(ADVISORY_LOCK_TABLE, ad)} WHERE lock_key = ? AND owner = ?", [key.to_s, advisory_owner] of Value)
+        @@advisory_mutex.synchronize do
+          @@advisory_held.delete(token)
+          exec_compat(conn, "DELETE FROM #{quote(ADVISORY_LOCK_TABLE, ad)} WHERE lock_key = ? AND owner = ?", [key.to_s, advisory_owner] of Value)
+        end
       end
     end
 
@@ -187,7 +184,7 @@ module Saci
       return false unless host == System.hostname
       pid = pid_s.to_i64? || return false
       if pid == Process.pid
-        !advisory_held_in_process?(advisory_token(db, name))
+        !@@advisory_held.has_key?(advisory_token(db, name))
       else
         !Process.exists?(pid)
       end
