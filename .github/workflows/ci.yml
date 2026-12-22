@@ -36,6 +36,26 @@ jobs:
 
   spec:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: single-threaded (1/2)
+            mode: st
+            half: "1"
+          - name: single-threaded (2/2)
+            mode: st
+            half: "2"
+          - name: opt-in requires
+            mode: requires
+            half: "0"
+          - name: multithreaded (1/2)
+            mode: mt
+            half: "1"
+          - name: multithreaded (2/2)
+            mode: mt
+            half: "2"
+    name: spec (${{ matrix.name }})
     steps:
       - uses: actions/checkout@v4
       - uses: crystal-lang/install-crystal@v1
@@ -43,31 +63,35 @@ jobs:
           crystal: "1.22"
       - name: Install dependencies
         run: shards install
-      - name: Image tools for the storage variant specs
+      # GNU ld writes a broken symbol version table for large spec binaries
+      # on the current runners ("undefined symbol: __libc_start_main"); mold
+      # avoids it and links dramatically faster than both GNU ld and lld.
+      - name: System packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libvips-tools imagemagick poppler-utils ffmpeg
-      # GNU ld writes a broken symbol version table for the full spec binary
-      # on the current runners ("undefined symbol: __libc_start_main"); lld does not.
-      - name: lld linker
-        run: sudo apt-get install -y --no-install-recommends lld
-      # Split the spec suite into two batches and isolate `requires_spec.cr`
-      # (which spawns 13 nested `crystal build` subprocesses) so peak RAM stays
-      # well below the GitHub runner's OOM/shutdown threshold (exit 143).
-      - name: Specs (single-threaded)
+          if [ "${{ matrix.mode }}" = "requires" ]; then
+            sudo apt-get install -y --no-install-recommends mold
+          else
+            sudo apt-get install -y --no-install-recommends mold libvips-tools imagemagick poppler-utils ffmpeg
+          fi
+      - name: Run specs
         run: |
+          if [ "${{ matrix.mode }}" = "requires" ]; then
+            crystal spec --link-flags=-fuse-ld=mold spec/requires_spec.cr
+            exit 0
+          fi
           mapfile -t files < <(find spec -name '*_spec.cr' ! -name 'requires_spec.cr' | sort)
           mid=$(( (${#files[@]} + 1) / 2 ))
-          crystal spec --link-flags=-fuse-ld=lld "${files[@]:0:$mid}"
-          crystal spec --link-flags=-fuse-ld=lld "${files[@]:$mid}"
-      - name: Specs (opt-in requires)
-        run: crystal spec --link-flags=-fuse-ld=lld spec/requires_spec.cr
-      - name: Specs (multithreaded)
-        run: |
-          mapfile -t files < <(find spec -name '*_spec.cr' ! -name 'requires_spec.cr' | sort)
-          mid=$(( (${#files[@]} + 1) / 2 ))
-          CRYSTAL_WORKERS=4 crystal spec -Dexecution_context --link-flags=-fuse-ld=lld "${files[@]:0:$mid}"
-          CRYSTAL_WORKERS=4 crystal spec -Dexecution_context --link-flags=-fuse-ld=lld "${files[@]:$mid}"
+          if [ "${{ matrix.half }}" = "1" ]; then
+            batch=("${files[@]:0:$mid}")
+          else
+            batch=("${files[@]:$mid}")
+          fi
+          if [ "${{ matrix.mode }}" = "mt" ]; then
+            CRYSTAL_WORKERS=4 crystal spec -Dexecution_context --link-flags=-fuse-ld=mold "${batch[@]}"
+          else
+            crystal spec --link-flags=-fuse-ld=mold "${batch[@]}"
+          fi
 
   # Generates an app with `saci new` plus every `saci generate` kind, then
   # checks that it is formatted, compiles and passes its own specs.
@@ -80,8 +104,12 @@ jobs:
           crystal: "1.22"
       - name: Install dependencies
         run: shards install
+      - name: mold linker
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mold
       - name: Generated app smoke test
-        run: SACI_SMOKE=1 crystal spec spec/generated_app_smoke_spec.cr
+        run: SACI_SMOKE=1 crystal spec --link-flags=-fuse-ld=mold spec/generated_app_smoke_spec.cr
 
   # Builds every bench/*.cr, runs it and checks bytes/op against bench/baseline.json.
   bench:
@@ -93,6 +121,10 @@ jobs:
           crystal: "1.22"
       - name: Install dependencies
         run: shards install
+      - name: mold linker
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mold
       - name: Allocation benchmarks
         run: bin/bench-check --quick
 
