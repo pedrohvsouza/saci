@@ -547,5 +547,14 @@ describe "Saci::Record deep ActiveRecord gaps" do
       joined = DeepArticle.joins(:deep_tags).where("deep_tags.name = ?", "habtm-pre-a").first
       joined.not_nil!.title.should eq("habtm-pre-1")
     end
+
+    it "raises RecordNotSaved when adding to an unsaved owner" do
+      article = DeepArticle.new(title: "habtm-unsaved")
+      tag = DeepTag.create!(name: "habtm-unsaved-tag")
+      article.deep_tags.to_a.should be_empty
+      expect_raises(Saci::Record::RecordNotSaved) { article.deep_tags << tag }
+      expect_raises(Saci::Record::RecordNotSaved) { article.add_deep_tags(tag) }
+      expect_raises(Saci::Record::RecordNotSaved) { article.deep_tags = [tag] }
+    end
   end
 end

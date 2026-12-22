@@ -231,8 +231,7 @@ has no primary key; create it with `create_join_table :articles, :tags`
 persisted owner, `<<`/`add_<name>` require a persisted target (raising
 `RecordNotSaved` for an unsaved target), and `= [...]` replaces all join
 rows, skipping targets without a primary key. On an unsaved owner the
-reader returns an empty relation, so `tags << tag` raises `ArgumentError`
-from the query while `add_tags(tag)` and `tags = [...]` raise
+reader returns an empty relation, and `<<`/`add_<name>`/`= [...]` raise
 `RecordNotSaved`. `delete` is a no-op when either record is unsaved.
 `includes` preloads the target collection in two queries, and `joins`
 works through the join table. HABTM associations are recognized by
