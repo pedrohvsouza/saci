@@ -4,8 +4,7 @@ require "openssl/hmac"
 require "crypto/subtle"
 
 module Saci
-  # Cookie configuration shared by every `CookieJar` (Rails
-  # `config.action_dispatch.cookies_*` equivalent).
+  # Cookie configuration shared by every `CookieJar`.
   #
   # ```
   # Saci::Cookies.serializer = :json          # default and only serializer
@@ -16,7 +15,7 @@ module Saci
   #
   # Serializers:
   # * `:json` — values are JSON strings, both readable and unambiguous.
-  # * `:hybrid` — removed in 0.14: legacy raw values are no longer read.
+  # * `:hybrid` — not supported: legacy raw values are no longer read.
   #   Assigning it raises `ArgumentError`.
   # * `:marshal` — **not supported**: Crystal has no `Marshal`, and accepting
   #   Ruby-marshalled payloads would create a deserialization gadget surface.
@@ -25,7 +24,7 @@ module Saci
   # Rotations are previous `SECRET_KEY_BASE` values. Signed and encrypted
   # cookies verify against the current secret first, then every rotation;
   # when an old secret is used the jar rewrites the cookie with the current
-  # secret (Rails' rotate-on-read behavior, next write uses the new secret).
+  # secret (next write uses the new secret).
   module Cookies
     MAX_VALUE_BYTES   = 4096
     DEFAULT_PURPOSE   = "cookie"
@@ -63,7 +62,7 @@ module Saci
       @@mutex.synchronize { @@same_site_protection = value }
     end
 
-    # Rails-style alias (`config.action_dispatch.cookies_same_site_protection`).
+    # Alias for `same_site_protection`.
     def self.cookies_same_site_protection : Symbol?
       same_site_protection
     end
@@ -82,7 +81,7 @@ module Saci
       @@mutex.synchronize { @@rotations = values.reject(&.empty?).dup }
     end
 
-    # Rails-style alias (`config.action_dispatch.cookies_rotations`).
+    # Alias for `rotations`.
     def self.cookies_rotations : Array(String)
       rotations
     end
@@ -469,7 +468,7 @@ module Saci
     end
   end
 
-  # Rails-like cookie jar, exposed as `cookies` in controllers.
+  # Cookie jar, exposed as `cookies` in controllers.
   #
   # ```
   # cookies[:theme] = "dark"
@@ -519,7 +518,7 @@ module Saci
       EncryptedJar.new(self, purpose, serializer)
     end
 
-    # Twenty-year cookies (Rails `cookies.permanent`).
+    # Twenty-year cookies.
     def permanent : PermanentJar
       PermanentJar.new(self)
     end

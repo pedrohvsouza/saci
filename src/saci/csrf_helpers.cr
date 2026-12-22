@@ -1,11 +1,9 @@
 module Saci
-  # Enhanced CSRF/form-token helpers. `controller.cr` keeps its historical
-  # zero-argument `form_authenticity_token` (raw global token); these
-  # overloads add Rails' `form_options:` API and masked/per-form tokens
-  # without changing the single-token flow.
+  # CSRF/form-token helpers with masked and per-form tokens.
+  # `form_authenticity_token` remains the raw global token.
   #
   # ```
-  # form_authenticity_token # raw global (legacy)
+  # form_authenticity_token # raw global token
   # form_authenticity_token(form_options: {"action" => "posts#create"})
   # per_form_authenticity_token("posts#create")
   # masked_authenticity_token        # masked global
@@ -41,8 +39,7 @@ module Saci
       CSRF.masked_token(form_authenticity_token)
     end
 
-    # The form parameter name (Rails' class-level
-    # `request_forgery_protection_token`), for `<input name="...">`.
+    # The form parameter name, for `<input name="...">`.
     def request_forgery_protection_token : String
       CSRF::PARAM_NAME
     end

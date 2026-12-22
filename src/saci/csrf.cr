@@ -21,7 +21,7 @@ module Saci
   #
   # Two token shapes are accepted (constant-time comparisons throughout):
   #
-  # * the global token itself (historical behavior), and
+  # * the global token itself, and
   # * a masked one-time-pad token produced by `mask` / `form_token`. Unmasking
   #   yields either the global token (global masked token) or
   #   `"<global>|<action>"` (per-form token). This keeps real tokens out of
@@ -66,7 +66,7 @@ module Saci
       fiber
     end
 
-    # Rails compatibility switch. Saci always accepts both global and
+    # Compatibility switch. Saci always accepts both global and
     # per-form tokens; this setting is exposed so apps can generate per-form
     # tokens by default in their own form helpers.
     def self.per_form_csrf_tokens : Bool
@@ -77,9 +77,9 @@ module Saci
       @@mutex.synchronize { @@per_form_csrf_tokens = value }
     end
 
-    # Rails `config.action_controller.allow_forgery_protection` equivalent.
-    # When false, `verify_authenticity_token` accepts every request (the
-    # generated test environment disables it so specs can post directly).
+    # Controls `verify_authenticity_token`. When false, it accepts every
+    # request (the generated test environment disables it so specs can post
+    # directly).
     def self.allow_forgery_protection : Bool
       @@mutex.synchronize { @@allow_forgery_protection }
     end
@@ -208,7 +208,7 @@ module Saci
     def self.verified_token?(cookie : String?, supplied : String?) : Bool
       return false if cookie.nil? || supplied.nil?
       return false if cookie.empty? || supplied.empty?
-      # Historical raw global token.
+      # Raw global token.
       return true if tokens_match?(cookie, supplied)
       return false unless unmasked = unmask(supplied)
       # Masked global token.

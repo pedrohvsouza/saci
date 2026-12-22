@@ -5,100 +5,35 @@ require "./record"
 
 module Saci
   module Cache
-    # Database-backed cache (Rails/Solid Cache equivalent, G145/G163).
+    # Database-backed cache.
     #
     # A `DbStore` keeps every entry in one portable table and therefore
-    # needs no Redis (or any other extra service) in production. Values use
-    # the *same* type-tagged text encoding as `MemoryStore`/`RedisStore`
-    # (`"S:<raw>"`, `"I:<n>"`, …), so swapping stores never changes what
-    # `read_value` returns. The value column is `TEXT`; drivers that hand
-    # BLOBs back as `Bytes` are normalized to text before decoding.
+    # needs no Redis. Values use the same type-tagged text encoding as
+    # `MemoryStore`/`RedisStore`, so swapping stores never changes what
+    # `read_value` returns.
     #
     # ```
-    # # Use the primary application database:
     # Saci::Cache.use_database!(Saci::Record.connection)
-    #
-    # # …or a dedicated cache database (SQLite/PostgreSQL/MySQL):
     # Saci::Cache.store = Saci::Cache::DbStore.new(
     #   url: ENV.fetch("CACHE_DATABASE_URL", "sqlite3://./db/cache.db"),
-    #   max_entries: 100_000,
-    #   max_bytes: 256_i64 * 1024 * 1024)
-    #
-    # # A named database registered with `Saci::Record.establish_connection`:
-    # Saci::Cache.store = Saci::Cache::DbStore.new(database: "cache")
+    #   max_entries: 100_000, max_bytes: 256_i64 * 1024 * 1024)
     # ```
     #
-    # Schema (created automatically by `ensure_schema!`, which the
-    # constructors call by default):
-    #
-    # ```
-    # CREATE TABLE saci_cache_entries (
-    #   key        VARCHAR(512) PRIMARY KEY,
-    #   value      TEXT NOT NULL,
-    #   expires_at BIGINT,              -- epoch milliseconds, NULL = forever
-    #   created_at BIGINT NOT NULL,     -- epoch milliseconds (portable)
-    #   updated_at BIGINT NOT NULL
-    # )
-    # ```
-    #
-    # `created_at`/`expires_at` are epoch milliseconds rather than native
-    # timestamps so comparisons, pruning and `trim` are identical on every
-    # adapter. Timestamps are UTC.
-    #
-    # Migration equivalent (the raw helper above is adapter-aware and is
-    # what `ensure_schema!` runs; either form works):
-    #
-    # ```
-    # class CreateSaciCacheEntries < Saci::Record::Migration
-    #   def change
-    #     create_table :saci_cache_entries, id: false do |t|
-    #       t.column :key, :string, null: false, primary_key: true
-    #       t.text :value, null: false
-    #       t.bigint :expires_at
-    #       t.bigint :created_at, null: false
-    #       t.bigint :updated_at, null: false
-    #       t.index :expires_at
-    #     end
-    #   end
-    # end
-    #
-    # # …or simply:
-    # # Saci::Cache::DbStore.ensure_schema!(Saci::Record.connection)
-    # ```
-    #
-    # Per-environment configuration (`db/cache` in Rails terms):
-    #
-    # ```
-    # # config/environments/development.cr
-    # Saci::Cache.store = Saci::Cache::DbStore.new(url: "sqlite3://./db/cache_development.db")
-    #
-    # # config/environments/production.cr
-    # Saci::Cache.store = Saci::Cache::DbStore.new(
-    #   url: ENV.fetch("CACHE_DATABASE_URL"),
-    #   namespace: "myapp:production",
-    #   max_entries: 1_000_000,
-    #   max_bytes: 1_073_741_824_i64) # 1 GiB
-    # ```
+    # `ensure_schema!` creates the table automatically (also callable from
+    # a migration). Epoch-millisecond timestamps keep SQL identical across
+    # adapters.
     #
     # Operational notes:
-    # * Expiry is lazy: reads/exists/increment treat expired rows as misses.
-    #   Call `prune_expired` (or `prune`) periodically — e.g. from a
-    #   recurring job — to reclaim space. `trim` enforces `max_entries` /
-    #   `max_bytes` (oldest `updated_at` first) and runs after writes when a
-    #   limit is configured.
-    # * `increment`/`decrement` are a single SQL `UPDATE` with the arithmetic
-    #   in the database (SQLite/PostgreSQL use `RETURNING`); concurrent
-    #   increments never lose an update. The first increment for a key falls
-    #   back to an `INSERT`, retrying the update when another process wins
-    #   the race.
-    # * `delete_matched` uses `GLOB` on SQLite and `LIKE` on
-    #   PostgreSQL/MySQL. `*` and `?` are supported; `%`/`_` are literal on
-    #   PostgreSQL/MySQL.
-    # * Keys longer than the column (`VARCHAR(512)`, bytes after namespace)
-    #   are not supported by PostgreSQL/MySQL; hash long keys in the caller
-    #   (the same limit Rails documents for cache keys).
+    # * Expiry is lazy; call `prune_expired` periodically to reclaim space.
+    #   `trim` enforces `max_entries`/`max_bytes` after writes.
+    # * `increment`/`decrement` are atomic SQL updates; the first increment
+    #   falls back to `INSERT` and retries on a race.
+    # * `delete_matched` uses `GLOB` on SQLite and `LIKE` elsewhere (`*` and
+    #   `?`; `%`/`_` are literal on PostgreSQL/MySQL).
+    # * Keys over 512 bytes are unsupported by PostgreSQL/MySQL; hash long
+    #   keys in the caller.
     # * A `url:` store owns its `DB::Database`; call `close` when discarding
-    #   it. A connection/primary/named store is owned by `Saci::Record`.
+    #   it.
     class DbStore < Store
       TABLE               = "saci_cache_entries"
       MAX_KEY_BYTES       =       512
@@ -475,7 +410,7 @@ module Saci
         exec(@prune_expired_sql, [now.to_unix_ms] of Record::Value).rows_affected
       end
 
-      # Alias kept for Rails/Solid Cache vocabulary.
+      # Alias for `prune_expired`.
       def prune(now : Time = Time.utc) : Int64
         prune_expired(now)
       end
@@ -933,7 +868,7 @@ module Saci
       end
     end
 
-    # Rails-style alias for `store` / `store=`.
+    # Alias for `store` / `store=`.
     def self.cache_store : Store
       store
     end

@@ -55,7 +55,7 @@ module Saci
         @etag ||= %("#{digest}")
       end
 
-      # Gzip-compressed body, built once on first use.
+      # Gzip-compressed body, built lazily.
       def gz_body : String
         @gz_body ||= String.build(@body.bytesize // 2 + 64) do |io|
           Compress::Gzip::Writer.open(io) do |gzip|

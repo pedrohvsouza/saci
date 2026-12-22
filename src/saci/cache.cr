@@ -1,37 +1,26 @@
 require "mutex"
 
 module Saci
-  # General-purpose cache (`Rails.cache` equivalent).
+  # General-purpose cache.
   #
   # ```
   # Saci::Cache.write("greeting", "hello", expires_in: 60.seconds)
   # Saci::Cache.read("greeting") # => "hello"
   # Saci::Cache.fetch("expensive", expires_in: 5.minutes) { compute }
   #
-  # # Multi-process deploys share entries over Redis — same vendored
-  # # pure-socket RESP2 client as Cable/Throttle, no new link requirements:
   # Saci::Cache.store = Saci::Cache::RedisStore.new(ENV.fetch("REDIS_URL", "redis://127.0.0.1:6379"))
-  #
-  # # …or keep entries in the database (no Redis service at all):
   # Saci::Cache.use_database!(Saci::Record.connection)
-  # Saci::Cache.store = Saci::Cache::DbStore.new(url: "sqlite3://./db/cache.db")
   # ```
   #
-  # `Saci::Cache::DbStore` (G145/G163) is defined in `cache_db.cr`, which
-  # this file requires at the bottom so the default in-process build keeps
-  # working unchanged.
+  # `Saci::Cache::DbStore` is defined in `cache_db.cr`.
   #
   # The String fast-path (`read`/`write`/`fetch` with `String`) is the
-  # primary API and the frozen contract another track (fragment caching)
-  # builds on — do not rename it. Typed values (`Int64`, `Float64`,
-  # `Bool`, `Time`, `Nil`) round-trip through secondary overloads
-  # (`write` accepts them, `read_value`/`fetch_value` return them) via an
-  # explicit type-tagged encoding (`"S:<raw>"`, `"I:<n>"`, `"F:<f>"`,
-  # `"B:0|1"`, `"T:<unix_ns>"`, `"N:"`), so there is no `Marshal` and no
-  # deserialization gadget surface. Values that arrive untagged (written
-  # by another client) decode as plain `String`s.
+  # primary API. Typed values (`Int64`, `Float64`, `Bool`, `Time`, `Nil`)
+  # use an explicit type-tagged encoding (`"S:<raw>"`, `"I:<n>"`, …), so
+  # there is no `Marshal` and no deserialization gadget surface. Untagged
+  # values decode as plain `String`s.
   #
-  # Fail behavior: `MemoryStore` never fails; `RedisStore` raises
+  # `MemoryStore` never fails; `RedisStore` raises
   # `Saci::Cache::RedisDown` on connection failure (callers decide
   # fail-open — fragment caching rescues to a miss).
   module Cache
@@ -81,7 +70,6 @@ module Saci
         ns.empty? ? key : "#{ns}:#{key}"
       end
 
-      # Shared type-tagged encoding (spec-pinned round-trips).
       protected def encode(value : Value) : String
         case value
         when String then "S:#{value}"
@@ -121,8 +109,6 @@ module Saci
         secs < 1 ? 1 : secs.to_i32
       end
 
-      # -- multi-key helpers ---------------------------------------------
-      #
       # Correct default implementations for every store; `DbStore` overrides
       # `read_multi`/`delete_multi` with a single SQL statement. Missing
       # keys are absent from the result; a key whose stored value is `nil`
