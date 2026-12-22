@@ -241,7 +241,7 @@ module Saci
   # `HTTP::WebSocketHandler` that does not keep the HTTP response's own
   # 32 KiB output buffer alive for the lifetime of the socket: the 101 reply
   # is written unbuffered (`sync`), so that buffer is never allocated. Frames
-  # go through the socket's own (smaller) buffer as before.
+  # go through the socket's own (smaller) buffer.
   class WebSocketHandler < ::HTTP::WebSocketHandler
     def call(context) : Nil
       if websocket_upgrade_request?(context.request)

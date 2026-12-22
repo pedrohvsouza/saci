@@ -343,7 +343,6 @@ module Saci
       })
     end
 
-    # Normalizes mixed collections into `{label, value}` tuples.
     private def self.collection_option_pairs(collection : Array, value_method : String, text_method : String) : Array(Tuple(String, String))
       collection.map do |item|
         case item
