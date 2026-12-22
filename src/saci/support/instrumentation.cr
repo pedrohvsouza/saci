@@ -212,7 +212,7 @@ module Saci
         "adapter" => adapter_of(db).to_s,
         "binds"   => args.size,
       }
-      if !args.empty? && Saci.log_query_binds?
+      if !args.empty? && Saci.log_queries && Saci::SQL_LOG.level <= ::Log::Severity::Info && Saci.log_query_binds?
         payload["logged_sql"] = interpolate_sql_binds(sql, args)
       end
       payload
