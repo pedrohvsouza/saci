@@ -287,10 +287,13 @@ module Saci
         end
 
         app_controller = "src/controllers/application_controller.cr"
-        auth_controller = "require \"./authentication\"\n\nclass ApplicationController < Saci::Controller\n  include Authentication\nend\n"
+        auth_controllers = [
+          "require \"./authentication\"\n\nclass ApplicationController < Saci::Controller\n  protect_from_forgery\n  include Authentication\nend\n",
+          "require \"./authentication\"\n\nclass ApplicationController < Saci::Controller\n  include Authentication\nend\n",
+        ]
         if File.exists?(app_controller)
           current = File.read(app_controller)
-          if current == auth_controller || current.strip == auth_controller.strip
+          if auth_controllers.any? { |variant| current == variant || current.strip == variant.strip }
             if Generate.pretend?
               Generate.log "  restore #{app_controller} (remove include Authentication)"
             else

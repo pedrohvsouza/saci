@@ -44,6 +44,7 @@ module Saci
     ACTION_SEPARATOR = "|"
 
     @@per_form_csrf_tokens : Bool = false
+    @@allow_forgery_protection : Bool = true
     @@mutex = Mutex.new
 
     # Per-fiber issued-token cache: `form_authenticity_token` runs before the
@@ -76,8 +77,27 @@ module Saci
       @@mutex.synchronize { @@per_form_csrf_tokens = value }
     end
 
+    # Rails `config.action_controller.allow_forgery_protection` equivalent.
+    # When false, `verify_authenticity_token` accepts every request (the
+    # generated test environment disables it so specs can post directly).
+    def self.allow_forgery_protection : Bool
+      @@mutex.synchronize { @@allow_forgery_protection }
+    end
+
+    def self.allow_forgery_protection=(value : Bool) : Bool
+      @@mutex.synchronize { @@allow_forgery_protection = value }
+      value
+    end
+
+    def self.allow_forgery_protection? : Bool
+      allow_forgery_protection
+    end
+
     def self.reset! : Nil
-      @@mutex.synchronize { @@per_form_csrf_tokens = false }
+      @@mutex.synchronize do
+        @@per_form_csrf_tokens = false
+        @@allow_forgery_protection = true
+      end
       @@reset_generation.add(1_u64, :relaxed)
     end
 

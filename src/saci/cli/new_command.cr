@@ -755,6 +755,7 @@ module Saci
       def self.application_controller : String
         <<-CRYSTAL
         class ApplicationController < Saci::Controller
+          protect_from_forgery
         end
         CRYSTAL
       end
@@ -835,6 +836,7 @@ module Saci
           Saci.log_requests = false
           Saci.show_detailed_exceptions = false
           Saci::Record.bcrypt_min_cost = true
+          Saci::CSRF.allow_forgery_protection = false
         end
         CRYSTAL
       end

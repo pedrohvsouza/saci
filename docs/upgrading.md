@@ -408,3 +408,23 @@ end
 Build mails through a named action method (e.g. `WelcomeMailer.welcome(user)`)
 rather than calling `mail(...)` directly from outside a mailer method/class
 body.
+
+## CSRF protection in generated apps
+
+New apps now generate `protect_from_forgery` in `ApplicationController` so
+state-changing requests require the authenticity token. Add it to existing
+apps too:
+
+```crystal
+class ApplicationController < Saci::Controller
+  protect_from_forgery
+end
+```
+
+`form_with`, `form_tag` and `button_to` already embed the token in non-GET
+forms. If your specs post directly without a token, disable the check in
+`config/environments/test.cr` (or `spec/spec_helper.cr`):
+
+```crystal
+Saci::CSRF.allow_forgery_protection = false
+```

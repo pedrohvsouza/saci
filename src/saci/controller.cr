@@ -934,6 +934,7 @@ module Saci
     end
 
     private def verify_authenticity_token : Nil
+      return unless CSRF.allow_forgery_protection
       unless CSRF.verified?(request, params)
         raise InvalidAuthenticityToken.new
       end

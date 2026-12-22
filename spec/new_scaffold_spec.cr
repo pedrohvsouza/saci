@@ -223,6 +223,15 @@ describe "saci new scaffold" do
     end
   end
 
+  it "enables CSRF protection in ApplicationController and disables it in test" do
+    Saci::CLI::New.application_controller.should contain("protect_from_forgery")
+    Saci::CLI::New.env_test.should contain("Saci::CSRF.allow_forgery_protection = false")
+    with_new_app("newcsrf") do |dir|
+      read_file(dir, "src", "controllers", "application_controller.cr").should contain("protect_from_forgery")
+      read_file(dir, "config", "environments", "test.cr").should contain("Saci::CSRF.allow_forgery_protection = false")
+    end
+  end
+
   it "generates the Rails-like operating surface" do
     with_new_app("newsurface") do |dir|
       %w[

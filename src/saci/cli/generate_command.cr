@@ -2384,6 +2384,7 @@ module Saci
         require "./authentication"
 
         class ApplicationController < Saci::Controller
+          protect_from_forgery
           include Authentication
         end
         CRYSTAL
@@ -2423,7 +2424,8 @@ module Saci
       end
 
       def self.default_application_controller?(content : String) : Bool
-        content.strip == "class ApplicationController < Saci::Controller\nend".strip
+        content.strip == New.application_controller.strip ||
+          content.strip == "class ApplicationController < Saci::Controller\nend"
       end
 
       def self.auth_spec_source(user_class : String, scope : String? = nil) : String
