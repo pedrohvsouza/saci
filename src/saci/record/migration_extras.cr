@@ -7,9 +7,10 @@ module Saci
     # bottom, so `require "saci"` (or `require "saci/record"`) exposes
     # everything without an extra integration line.
     class Migration
-      # `disable_ddl_transaction!` marks a migration so the runner can
-      # skip wrapping it in a transaction (required for PostgreSQL
-      # `CREATE INDEX CONCURRENTLY`, which cannot run inside one).
+      # `disable_ddl_transaction!` opts a migration out of the SQLite
+      # migrator's per-migration transaction. PostgreSQL and MySQL
+      # migrations are not wrapped in transactions by the migrator, so the
+      # marker has no effect there.
       macro disable_ddl_transaction!
         def self.ddl_transaction_disabled?
           true
