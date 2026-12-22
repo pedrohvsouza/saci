@@ -18,7 +18,7 @@ module Saci
   # Crystal's stdlib gives every accepted socket two 32 KiB I/O buffers (read
   # and write). That is generous for bulk HTTP but dominates the footprint of
   # long-lived WebSocket connections, which mostly carry small frames.
-  # `socket_buffer_size` (`Saci.config.socket_buffer_size`, 8 KiB by default)
+  # `socket_buffer_size` (`Saci.config.socket_buffer_size`, 4000 bytes by default)
   # is applied before the first read, so a request never allocates the big
   # buffers. `nil` keeps the stdlib default.
   #

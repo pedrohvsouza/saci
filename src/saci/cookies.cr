@@ -473,7 +473,7 @@ module Saci
   #
   # ```
   # cookies[:theme] = "dark"
-  # cookies.write(:theme, "dark", expires: 30.days, secure: true)
+  # cookies.write(:theme, "dark", expires: 30.days.from_now, secure: true)
   # cookies.signed[:user_id] = user.id.to_s
   # cookies.signed(purpose: "remember")[:token] = "abc"
   # cookies.encrypted[:token] = "secret-value"
