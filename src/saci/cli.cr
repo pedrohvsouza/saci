@@ -218,7 +218,7 @@ module Saci
           model NAME [field:type ...]          model + migration + spec
           controller NAME [action ...]         controller + request spec
           migration NAME [field:type ...]      migration (AddXToY, AddIndex...)
-          scaffold NAME [field:type ...]       model + controller + migration + specs
+          scaffold NAME [field:type ...]       model + migration + controller + views + specs
           scaffold_controller NAME [field:type ...] controller + ECR views (existing model)
           resource NAME [field:type ...]       model + migration + JSON controller + route helper
           admin NAME [field:type ...]          namespaced admin scaffold (search/sort/pages)

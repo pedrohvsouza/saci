@@ -1,7 +1,7 @@
 module Saci
   module CLI
     # `saci app:update` — re-applies the `saci new` scaffold without
-    # clobbering user files (G122).
+    # clobbering user files.
     #
     # Every stock file is written through the generator writer, so:
     # * missing files are created;

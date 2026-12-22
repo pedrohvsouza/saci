@@ -463,7 +463,8 @@ Saci::CSRF.allow_forgery_protection = false
 `config.request_timeout` and `config.keep_alive_timeout` (and the values from
 `config/server.yml` loaded by `Saci::Deploy::ServerConfig`) are now enforced
 by Saci's HTTP server. Generated apps use 5s keep-alive and 30s request
-timeouts:
+timeouts (`listen_gracefully` also picks up the `ServerConfig` defaults unless
+the `Configuration` or `ServerConfig` value is `nil`/`off`):
 
 - an idle keep-alive connection is closed after `keep_alive_timeout`;
 - a request in progress (request line, headers or body) that sends no data
@@ -474,3 +475,31 @@ The timeouts only cover reading requests: long response writes, SSE/streaming,
 `send_file` and upgraded WebSocket connections are unaffected. Set either
 value to `nil` (or `off` in `config/server.yml`) to restore the previous
 no-timeout behavior.
+
+## Staging error pages and log tags
+
+Staging now renders the same generic error pages as production (`Saci.staging?`
+enables `ShowExceptions` with `default_error_pages`), while detailed exception
+pages remain development-only. Set `config.exceptions_app` if your staging
+deployment needs custom pages.
+
+`Configuration#log_tags` now delegates to `Saci.log_tags` instead of holding a
+separate unused array. Reading `config.log_tags` returns the active request
+tags and assigning it changes request logging (previously assigning it had no
+effect on requests).
+
+## Generated scaffold and staging templates
+
+`saci generate scaffold` now writes the full CRUD controller, ECR views,
+request spec and the plain `r.resources "name", ...` route (the same files
+`scaffold_controller` writes); `saci destroy scaffold` removes all of them.
+Rerunning a generator replaces or skips an existing resource route for the
+same resource instead of adding a duplicate.
+
+Generated `config/environments/staging.cr` no longer defines `Saci.staging?`
+or duplicates the secret check (`Saci::Secrets` already enforces secrets in
+staging and production). Generated `config/initializers/cors.cr` documents the
+real `config.cors` API, generated templates no longer contain internal gap
+references, the README references `docs/guides/geo.md` and runs Docker without
+`--rm` alongside `--restart unless-stopped`. Generated apps now require
+Crystal `>= 1.22.0` in `shard.yml`, matching the framework.

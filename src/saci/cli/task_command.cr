@@ -1,6 +1,6 @@
 module Saci
   module CLI
-    # `saci task` / `saci task:list` / `saci task NAME` (G118/G229).
+    # `saci task` / `saci task:list` / `saci task NAME`.
     #
     # Task files live in `lib/tasks/**/*.cr` and use the `task` DSL (or
     # `Saci::Task.define`). Listing is a static parse (no boot/compile);

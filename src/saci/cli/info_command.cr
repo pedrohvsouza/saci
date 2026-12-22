@@ -3,7 +3,7 @@ require "file_utils"
 module Saci
   module CLI
     # `saci about|stats|notes|middleware|initializers|dbconsole|dev:cache|
-    # log:clear|tmp:clear|time:zones|restart` (G119).
+    # log:clear|tmp:clear|time:zones|restart`.
     #
     # All of these are static/introspective: they never boot the app (the
     # only exception is `initializers:run`, which uses the runner wrapper

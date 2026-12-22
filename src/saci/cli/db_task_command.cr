@@ -1,7 +1,7 @@
 module Saci
   module CLI
     # `saci db:prepare|setup|reset|version|migrate:status|fixtures:load|...`
-    # (G39/G40/G113) — the rest of the Rails `db:*` surface, on top of the
+    # the rest of the Rails `db:*` surface, on top of the
     # existing `db:migrate|rollback|schema:*|seed` commands.
     #
     # SQLite targets run in-process (the framework already links the sqlite

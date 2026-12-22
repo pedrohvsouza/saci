@@ -44,7 +44,7 @@ module Saci
         end
       end
 
-      # `saci credentials:fetch KEY [--to PATH|--write PATH]` (G180/8.1).
+      # `saci credentials:fetch KEY [--to PATH|--write PATH]`.
       # Reads a (possibly dotted) key from encrypted credentials; prints
       # the value, or writes it verbatim to PATH. Exits 1 when missing.
       def self.fetch(args : Array(String)) : Int32

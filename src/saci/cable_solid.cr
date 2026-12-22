@@ -31,6 +31,12 @@ module Saci
     class DbAdapter
       MESSAGE_TABLE = "saci_cable_messages"
 
+      # SQLite allows one writer at a time and returns `SQLITE_BUSY` to other
+      # connections instead of waiting unless a busy timeout is configured;
+      # serialize cable operations on SQLite so concurrent pollers and
+      # broadcasts from one process do not collide.
+      @@sqlite_mutex = Mutex.new
+
       getter table : String
       getter adapter : Symbol
 
@@ -93,25 +99,29 @@ module Saci
       # Creates the table (and a best-effort `created_at` index; MySQL's
       # `CREATE INDEX` has no `IF NOT EXISTS`, so it is skipped there).
       def ensure_schema! : Nil
-        exec_sql(create_table_sql)
-        return if @adapter == :mysql
-        begin
-          exec_sql("CREATE INDEX IF NOT EXISTS #{quote("idx_#{@table}_created_at")} ON #{quote(@table)} (#{quote("created_at")})")
-        rescue
-          # Older SQLite/MySQL variants: the table is still usable.
+        with_sqlite_lock do
+          exec_sql(create_table_sql)
+          return if @adapter == :mysql
+          begin
+            exec_sql("CREATE INDEX IF NOT EXISTS #{quote("idx_#{@table}_created_at")} ON #{quote(@table)} (#{quote("created_at")})")
+          rescue
+            # Older SQLite/MySQL variants: the table is still usable.
+          end
         end
       end
 
       def insert(stream : String, payload : String, created_at : Time = Time.utc) : Int64
-        ms = created_at.to_unix_ms
-        if @adapter == :postgres
-          value = @db.scalar(@insert_returning_sql, stream, payload, ms)
-          case value
-          when Int then value.to_i64
-          else          0_i64
+        with_sqlite_lock do
+          ms = created_at.to_unix_ms
+          if @adapter == :postgres
+            value = @db.scalar(@insert_returning_sql, stream, payload, ms)
+            case value
+            when Int then value.to_i64
+            else          0_i64
+            end
+          else
+            @db.exec(@insert_sql, stream, payload, ms).last_insert_id
           end
-        else
-          @db.exec(@insert_sql, stream, payload, ms).last_insert_id
         end
       end
 
@@ -125,25 +135,31 @@ module Saci
       end
 
       def fetch_after(id : Int64, limit : Int32 = 500) : Array(Message)
-        rows = [] of Message
-        @db.query(@fetch_sql, id, limit) do |rs|
-          rs.each do
-            rows << Message.new(rs.read(Int64), rs.read(String), rs.read(String))
+        with_sqlite_lock do
+          rows = [] of Message
+          @db.query(@fetch_sql, id, limit) do |rs|
+            rs.each do
+              rows << Message.new(rs.read(Int64), rs.read(String), rs.read(String))
+            end
           end
+          rows
         end
-        rows
       end
 
       def max_id : Int64
-        value = @db.scalar(@max_id_sql)
-        case value
-        when Int then value.to_i64
-        else          0_i64
+        with_sqlite_lock do
+          value = @db.scalar(@max_id_sql)
+          case value
+          when Int then value.to_i64
+          else          0_i64
+          end
         end
       end
 
       def cleanup_before(cutoff_ms : Int64) : Int64
-        @db.exec(@cleanup_sql, cutoff_ms).rows_affected
+        with_sqlite_lock do
+          @db.exec(@cleanup_sql, cutoff_ms).rows_affected
+        end
       end
 
       # `?` -> `$1, $2, ...` for PostgreSQL; other adapters use `?`.
@@ -164,6 +180,14 @@ module Saci
 
       private def exec_sql(sql : String) : DB::ExecResult
         @db.exec(adapt(sql))
+      end
+
+      private def with_sqlite_lock(& : -> T) : T forall T
+        if @adapter == :sqlite
+          @@sqlite_mutex.synchronize { yield }
+        else
+          yield
+        end
       end
     end
 

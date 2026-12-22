@@ -3,7 +3,7 @@ require "./util"
 
 module Saci
   module CLI
-    # `saci importmap:install` / `saci importmap:json` (G72).
+    # `saci importmap:install` / `saci importmap:json`.
     #
     # The coordinator wires dispatch in `src/saci/cli.cr`; this file contains
     # the implementation only, so it can be required independently by specs.
