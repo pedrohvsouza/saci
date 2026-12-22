@@ -42,7 +42,6 @@ module Saci
         !ok? && !@required
       end
 
-      # Hard failure (`required` and not ok).
       def failure? : Bool
         !ok? && @required
       end
@@ -57,9 +56,9 @@ module Saci
       end
     end
 
-    # Pre-flight checks for deployment (G141/G142/G144): secret, database URL
-    # shape, and writable runtime directories. No network or database
-    # connection is attempted.
+    # Pre-flight checks for deployment: secret, database URL shape, and
+    # writable runtime directories. No network or database connection is
+    # attempted.
     def self.environment_checks(db_url : String? = nil, root : String = Saci.root) : Array(Check)
       checks = [] of Check
 
@@ -82,13 +81,8 @@ module Saci
     end
 
     # Prints a doctor report. Returns 0 when all checks pass, 1 otherwise.
-    #
-    # The default report keeps the original deployment checks (secret,
-    # database URL, writable runtime directories) so existing callers such as
-    # `bin/doctor` / `script/doctor.cr` in slimmer runtime containers keep
-    # working unchanged. Pass `extended: true` (or `strict`/`json`) for the
-    # full `saci doctor` diagnostics: toolchain, shard pins and opt-in
-    # feature requires.
+    # Pass `extended: true` (or `strict`/`json`) for the full `saci doctor`
+    # diagnostics: toolchain, shard pins and opt-in feature requires.
     def self.doctor(io : IO = STDOUT, db_url : String? = nil, root : String = Saci.root,
                     strict : Bool = false, json : Bool = false, extended : Bool = false,
                     check_tools : Bool = true, feature_scan : Bool = true) : Int32
@@ -187,9 +181,8 @@ module Saci
       end
     end
 
-    # Structured boot summary (G141): one compact block instead of scattered
-    # puts. Safe to call in every environment; the database URL password is
-    # redacted.
+    # Structured boot summary: one compact block instead of scattered puts.
+    # Safe to call in every environment; the database URL password is redacted.
     def self.boot_summary(io : IO = STDOUT, app : String? = nil, db_url : String? = nil, server : ServerConfig = ServerConfig.current) : String
       name = app || ENV["SACI_APP"]? || "app"
       database = db_url || configured_database_url
@@ -286,10 +279,6 @@ module Saci
       ENV["DATABASE_URL"]?
     end
 
-    # Rich `saci doctor` secret check: accepts SECRET_KEY_BASE,
-    # RAILS_MASTER_KEY or config/master.key + credentials.yml.enc. Missing in
-    # development is an advisory warning (tmp/.dev_secret fallback); missing
-    # in production/staging is a hard failure.
     private def self.check_doctor_secret(root : String) : Check
       if secret = ENV["SECRET_KEY_BASE"]?
         return Check.new("SECRET_KEY_BASE", false, "set but empty") if secret.empty?
@@ -560,7 +549,6 @@ module Saci
       checks
     end
 
-    # Removes a Crystal `#` comment while ignoring `#` inside string literals.
     private def self.strip_crystal_comment(line : String) : String
       in_quote : Char? = nil
       escaped = false

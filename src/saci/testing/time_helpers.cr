@@ -16,7 +16,7 @@ module Saci
   module Testing
     # Per-fiber time-travel stack. A stack (instead of one value) makes
     # nested `travel_to` blocks restore exactly one level; `travel_back`
-    # clears the whole stack like Rails.
+    # clears the whole stack.
     # Current (possibly traveled) time for the calling fiber. Outside a
     # `travel_to`/`travel`/`freeze_time` block this is the real wall clock.
     def self.current_time : Time
@@ -80,7 +80,7 @@ module Saci
       end
     end
 
-    # Freezes at `time` — Rails' `freeze_time(time)` form.
+    # Freezes at `time`.
     def self.freeze_time(time : Time, & : -> T) : T forall T
       travel_to(time) { yield }
     end
@@ -108,7 +108,7 @@ module Saci
 end
 
 struct Time
-  # Rails-style `Time.current`: the traveled clock when active, otherwise
+  # `Time.current`: the traveled clock when active, otherwise
   # the framework's zone-aware implementation (`Saci::Time.current`). Using
   # `previous_def` keeps `Time.use_zone` / `SACI_TIME_ZONE` working in tests
   # that travel time.

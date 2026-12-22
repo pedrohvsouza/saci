@@ -13,7 +13,6 @@ module Saci
 
       ANSI_ESCAPE = /\x1b\[[0-9;?]*[ -\/]*[@-~]/
 
-      # A running `npm run dev` process and the origin it serves.
       class DevServer
         getter process : Process
         getter url : String
@@ -38,7 +37,6 @@ module Saci
         false
       end
 
-      # True when `frontend/package.json` has a `dev` script for Vite.
       def self.dev?(dir : String = DIR) : Bool
         script?("dev", dir)
       end
@@ -61,8 +59,6 @@ module Saci
         raise Error.new("npm run build failed in #{dir}/") unless status.success?
       end
 
-      # Starts `npm run watch` in the background; nil when the package has
-      # no `watch` script.
       def self.spawn_watch(dir : String = DIR) : Process?
         return nil unless script?("watch", dir)
         install_if_needed(dir)
@@ -70,9 +66,7 @@ module Saci
         Process.new(npm, args: ["run", "watch"], chdir: dir, output: STDOUT, error: STDERR)
       end
 
-      # Extracts the dev server origin from one or more lines of Vite output
-      # (`➜ Local: http://localhost:5173/`, with or without ANSI colors).
-      # Returns `scheme://host[:port]` without path or trailing slash.
+      # Extracts `scheme://host[:port]` from Vite output, stripping ANSI colors.
       def self.parse_dev_url(output : String) : String?
         clean = output.gsub(ANSI_ESCAPE, "")
         clean.each_line do |line|
@@ -90,7 +84,6 @@ module Saci
         nil
       end
 
-      # Alias for `parse_dev_url`.
       def self.detect_dev_url(output : String) : String?
         parse_dev_url(output)
       end

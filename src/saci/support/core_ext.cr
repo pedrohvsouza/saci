@@ -1,16 +1,16 @@
 require "json"
 require "uri"
 
-# ActiveSupport-style core extensions. Only methods Crystal does not already
-# provide are added; stdlib `try`, `in?`, `String#blank?/present?/presence`,
-# and `Enumerable#in_groups_of` are intentionally left untouched.
+# Core extensions. Only methods Crystal does not already provide are added;
+# stdlib `try`, `in?`, `String#blank?/present?/presence`, and
+# `Enumerable#in_groups_of` are intentionally left untouched.
 #
-# `method_missing`/dynamic receivers do not exist in Crystal, so a few Rails
+# `method_missing`/dynamic receivers do not exist in Crystal, so a few
 # conveniences are explicit: `OrderedOptions#[]`, `StringInquirer#is?`, and
 # `try(&block)` (stdlib) rather than `object.try(:name)`.
 
-# Rails `Object#blank?`: only nil, false, empty strings/collections are
-# blank. Numbers (including 0) and times are present.
+# `Object#blank?`: only nil, false, empty strings/collections are blank.
+# Numbers (including 0) and times are present.
 class Object
   def blank? : Bool
     false
@@ -48,7 +48,7 @@ struct Nil
 end
 
 struct Bool
-  # Rails considers `false` blank; `true` is present.
+  # `false` is blank; `true` is present.
   def blank? : Bool
     !self
   end
@@ -72,7 +72,7 @@ class Array(T)
     end
   end
 
-  # "a, b, and c" (Rails `to_sentence`).
+  # "a, b, and c".
   def to_sentence(connector : String = "and", last_connector : String? = nil) : String
     items = map(&.to_s)
     case items.size
@@ -84,7 +84,7 @@ class Array(T)
     end
   end
 
-  # Balanced groups (Rails `in_groups`). Elements are nil-padded; use the
+  # Balanced groups. Elements are nil-padded; use the
   # two-argument overload for a typed fill value.
   def in_groups(number : Int) : Array(Array(T?))
     raise ArgumentError.new("number must be positive") if number <= 0
@@ -259,7 +259,7 @@ module Saci
     end
   end
 
-  # Ordered string-keyed options (Rails `OrderedOptions`). Values are typed
+  # Ordered string-keyed options. Values are typed
   # by the caller: `OrderedOptions(Int32 | String).new`.
   class OrderedOptions(V)
     include Enumerable({String, V})
@@ -458,7 +458,7 @@ module Saci
     end
   end
 
-  # Compile-time descendant tracking (Rails `DescendantsTracker`). Include in
+  # Compile-time descendant tracking. Include in
   # a base class and call `Base.descendants` / `Base.subclasses`; Crystal's
   # macro `@type.all_subclasses` resolves the hierarchy at compile time, so no
   # runtime `inherited` hook is needed and results are class-name strings.
@@ -521,8 +521,8 @@ module Saci
     {% end %}
   end
 
-  # Rails-style `extract_options!` for an args array whose last element is an
-  # options hash. (Crystal splat arguments are Tuples, so this is explicit.)
+  # Extracts an options hash from the last element of an args array.
+  # (Crystal splat arguments are Tuples, so this is explicit.)
   def self.extract_options!(args : Array(Hash(String, V))) : Hash(String, V) forall V
     args.pop? || {} of String => V
   end

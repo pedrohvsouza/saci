@@ -27,8 +27,6 @@ private def measure(label : String, n : Int32, warmup : Int32? = nil, &)
   puts "%s\tbytes/op=%.1f\tops/s=%.1f" % [label, bytes, best_ops]
 end
 
-# -- Serializer ---------------------------------------------------------------
-
 class BenchJsonAuthor
   getter id : Int64
   getter name : String
@@ -111,8 +109,6 @@ BENCH_JSON_POSTS = Array.new(100) do |i|
   )
 end
 
-# -- Render json: -------------------------------------------------------------
-
 class BenchJsonModel < Saci::Record::Base
   table "bench_json_models"
   column id : Int64, primary: true
@@ -160,8 +156,6 @@ class BenchJsonRenderController < Saci::Controller
     render json: BenchJsonModelSerializer.collection(BENCH_JSON_MODELS, root: true)
   end
 end
-
-# -- Session / JWT / Audit / Cable -------------------------------------------
 
 BENCH_JSON_SESSION_STORE = Saci::SessionStore::CookieStore.new
 BENCH_JSON_SESSION_DATA  = {
@@ -225,8 +219,6 @@ BENCH_JSON_CABLE_PAYLOAD = {
   message: "hello \"cable\"",
   tags:    ["a", "b"],
 }
-
-# -- Measure ------------------------------------------------------------------
 
 serializer_sink = nil
 measure("serializer.one", 20_000, 2_000) do

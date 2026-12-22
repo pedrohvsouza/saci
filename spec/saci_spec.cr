@@ -375,8 +375,8 @@ class SpecSkipController < SpecAfterController
   end
 end
 
-# Regression: a before filter that renders/redirects must halt the
-# remaining filters of the same controller too (Rails semantics).
+# A before filter that renders/redirects must halt the remaining filters of
+# the same controller too.
 class SpecHaltController < SpecAppController
   before_action :first_halts
   before_action :second_runs

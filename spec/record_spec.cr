@@ -1179,8 +1179,8 @@ describe "Saci::Record" do
     end
     OrmUser.exists?(email: "tx@x.io").should be_true
 
-    # DB::Rollback is swallowed by design (like ActiveRecord::Rollback):
-    # the transaction rolls back and returns nil.
+    # DB::Rollback is swallowed by design: the transaction rolls back and
+    # returns nil.
     result = Saci::Record::Base.transaction do
       OrmUser.create!(name: "Nope", email: "nope@x.io")
       raise DB::Rollback.new
@@ -1386,10 +1386,9 @@ describe "Saci::Record" do
   end
 end
 
-# Regression: models that inherit through an intermediate base class (the
-# common `ApplicationRecord < Saci::Record::Base` pattern) used to run leaf
-# validations twice — `run_validations` called `__saci_run_validations` in
-# every subclass hook AND via `super` from the leaf.
+# Models that inherit through an intermediate base class (the common
+# `ApplicationRecord < Saci::Record::Base` pattern) must run leaf validations
+# once, not both from every subclass hook and via `super` from the leaf.
 
 class OrmIntermediateBase < Saci::Record::Base
 end

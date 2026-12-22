@@ -492,7 +492,7 @@ describe "controller/view helper integration" do
   end
 end
 
-# "/" inside a scope/namespace/mount is the scope's own path (Rails).
+# "/" inside a scope/namespace/mount is the scope's own path.
 def scope_root_router : Saci::Router
   Saci::Router.new.draw do |r|
     r.root RouteHelpersHomeController, :index

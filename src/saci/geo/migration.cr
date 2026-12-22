@@ -11,9 +11,8 @@ module Saci
       geometry_collection: "GeometryCollection",
     }
 
-    # Column SQL type in the form PostgreSQL prints it back
-    # (`format_type`), so schema dumps reload exactly:
-    # `geometry(MultiPolygon,4674)`, `geography(PointZ,4326)`, `geometry`.
+    # Column SQL type in the form PostgreSQL prints it back (`format_type`),
+    # so schema dumps reload exactly.
     def self.column_sql_type(kind : String, type : Symbol, srid : Int32?, z : Bool, m : Bool) : String
       name = GEOMETRY_TYPE_NAMES[type]? || raise ArgumentError.new("Unknown geometry type #{type.inspect} (expected one of #{GEOMETRY_TYPE_NAMES.keys.join(", ")})")
       name += "Z" if z

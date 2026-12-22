@@ -1,7 +1,7 @@
 require "./time_zone"
 
 module Saci
-  # Request/job-scoped globals, Rails `CurrentAttributes` style.
+  # Request/job-scoped globals.
   #
   # ```
   # Saci::Current.user = user
@@ -135,7 +135,7 @@ module Saci
       end
     end
 
-    # Rails `Current.set(user: ...) { ... }`; restores previous values (or
+    # `Current.set(user: ...) { ... }`; restores previous values (or
     # removes them if they were unset) after the block, including on raise.
     # Without a block the assignments persist until `reset`.
     macro set(**attrs, &block)

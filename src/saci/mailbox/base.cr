@@ -164,7 +164,7 @@ module Saci
         inbound_email.incinerate_later
       end
 
-      # Alias for `incinerate` matching Action Mailbox's terminology.
+      # Alias for `incinerate`.
       def forget : Nil
         inbound_email.forget
       end

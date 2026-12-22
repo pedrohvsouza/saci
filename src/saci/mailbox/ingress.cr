@@ -219,7 +219,7 @@ module Saci
       end
     end
 
-    # Mounts the ingress controller on a router. Defaults to the Rails-style
+    # Mounts the ingress controller on a router. Defaults to
     # `POST /rails/action_mailbox/:provider/inbound_emails`.
     #
     # ```

@@ -9,7 +9,7 @@ module Saci
     #
     # Edits are line-based and stay "add if absent", so rerunning a
     # generator (including with `--force`) never duplicates a route. The
-    # caller falls back to printing the old hint when no draw block is
+    # caller falls back to printing the hint when no draw block is
     # found.
     module RouterEdit
       enum Result

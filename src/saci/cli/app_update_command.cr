@@ -1,17 +1,9 @@
 module Saci
   module CLI
     # `saci app:update` — re-applies the `saci new` scaffold without
-    # clobbering user files.
-    #
-    # Every stock file is written through the generator writer, so:
-    # * missing files are created;
-    # * identical files are skipped quietly;
-    # * files that differ are skipped with a warning unless `--force`
-    #   (or an interactive `y`) is given;
-    # * `--pretend` previews everything and writes nothing.
-    #
-    # `--template`-style custom app templates for `saci new` are out of
-    # scope; use `saci new` then `saci app:update` for existing apps.
+    # clobbering user files. Missing files are created, identical files are
+    # skipped, and differing files are skipped with a warning unless
+    # `--force` (or an interactive `y`) is given; `--pretend` previews.
     module AppUpdate
       def self.run(args : Array(String)) : Int32
         pretend = false
@@ -60,7 +52,6 @@ module Saci
         "Usage: saci app:update [--pretend] [--force]\n\nCopies missing scaffold files (entrypoint, controllers, models, views, config environments, locales, specs, db runners) without overwriting user files. --force overwrites differing files; --pretend previews."
       end
 
-      # path -> stock content, using the same `New` templates as `saci new`.
       def self.manifest(name : String, kind : String) : Array(Tuple(String, String))
         [
           {"src/#{name}.cr", New.entrypoint(name, kind)},

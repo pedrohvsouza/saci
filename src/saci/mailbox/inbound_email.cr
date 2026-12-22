@@ -138,8 +138,8 @@ module Saci
       end
 
       # The `mail` column stores JSON metadata; this reader returns the
-      # parsed `Message` instead (Rails `InboundEmail#mail` behavior). Use
-      # `mail_json` for parsed JSON or `mail_metadata` for the raw string.
+      # parsed `Message` instead. Use `mail_json` for parsed JSON or
+      # `mail_metadata` for the raw string.
       def mail : Message
         mail_message
       end
@@ -231,7 +231,7 @@ module Saci
         self
       end
 
-      # Rails Mailbox-style alias: drop the raw source now.
+      # Alias for `incinerate`: drop the raw source now.
       def forget : self
         incinerate
       end

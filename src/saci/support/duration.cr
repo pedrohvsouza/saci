@@ -1,7 +1,7 @@
 require "./time_zone"
 require "./time_helpers"
 
-# Rails-style duration helpers.
+# Duration helpers.
 #
 # Crystal already defines `5.minutes`, `2.days`, `3.weeks`, `1.month` and
 # `1.year` (`Int#months`/`#years` return `Time::MonthSpan`). Saci adds:
@@ -61,7 +61,7 @@ end
 
 struct Time::MonthSpan
   # Overrides stdlib's `Time.local`-based implementation so duration helpers
-  # follow `Time.zone` like Rails (calendar arithmetic is applied in-zone).
+  # follow `Time.zone` (calendar arithmetic is applied in-zone).
   def from_now : Time
     Time.current + self
   end

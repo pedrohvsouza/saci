@@ -95,8 +95,7 @@ module Saci
         File.exists?(BINARY) && File.exists?(STAMP) && File.read(STAMP) == stamp
       end
 
-      # What the binary was built from, hashed (FNV-1a 64): the compiler,
-      # its flags, the spec files and every watched file with its mtime.
+      # Hash (FNV-1a 64) of the compiler, flags, spec files and watched mtimes.
       def self.fingerprint(files : Array(String), flags : Array(String)) : String
         parts = [] of String
         if crystal = Process.find_executable("crystal")
@@ -121,8 +120,8 @@ module Saci
         Watch.roots + ["spec"]
       end
 
-      # Every spec file of the suite, plus selected files that live outside
-      # `spec/**/*_spec.cr`, so one binary serves every selection.
+      # Every spec file, plus selected files outside `spec/**/*_spec.cr`, so
+      # one binary serves every selection.
       def self.suite_files(selection : Array(String)) : Array(String)
         (Dir["spec/**/*_spec.cr"].sort + selection).uniq
       end
@@ -131,8 +130,8 @@ module Saci
         !!(arg =~ /\.cr(:\d+)?\z/) || Dir.exists?(arg)
       end
 
-      # Selected spec files, `file:line` locations, and the remaining
-      # options, the way `crystal spec` reads its arguments.
+      # Selected spec files/locations and leftover options, parsed as
+      # `crystal spec` does.
       def self.select_specs(args : Array(String)) : Tuple(Array(String), Array(Tuple(String, String)), Array(String))
         selected = args.select { |a| spec_argument?(a) }
         options = args.reject { |a| selected.includes?(a) }
@@ -159,8 +158,7 @@ module Saci
         {files.uniq, locations, options}
       end
 
-      # Splits leftover options into spec runner options (run time) and
-      # compiler options (build time).
+      # Splits leftover options into run-time spec options and build-time options.
       def self.split_options(options : Array(String)) : Tuple(Array(String), Array(String))
         runtime = [] of String
         compiler = [] of String
@@ -206,7 +204,6 @@ module Saci
         lines
       end
 
-      # `require` lines relative to `dir`, where the runner file lives.
       def self.runner_source(files : Array(String), dir : String) : String
         base = ::Path[File.expand_path(dir)]
         files.join('\n') do |file|

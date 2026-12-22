@@ -313,7 +313,6 @@ module Saci
         "require \"#{rel}\""
       end
 
-      # File-relative require from `from_dir` to `to_path` (no extension).
       def self.relative_path(from_dir : String, to_path : String) : String
         from = from_dir.split("/").reject(&.empty?)
         to = to_path.split("/").reject(&.empty?)

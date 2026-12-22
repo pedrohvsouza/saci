@@ -17,9 +17,8 @@ module Saci
     #
     # Text uses WinAnsi-encoded standard Type 1 fonts, so no font files need
     # to be embedded. Content is generated page by page; tables repeat their
-    # header on page breaks. JPEG/PNG embedding is intentionally not
-    # implemented (see the README/gap notes); use `draw_text`, `line` and
-    # `rectangle` to compose custom graphics.
+    # header on page breaks. JPEG/PNG embedding is not implemented; use
+    # `draw_text`, `line` and `rectangle` to compose custom graphics.
     class PDF
       alias Color = Tuple(Float64, Float64, Float64)
 

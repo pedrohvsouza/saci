@@ -17,9 +17,8 @@ module Saci
         "uuid"     => "UUID",
       }
 
-      # `--pretend` (dry run) and `--force` are global: accepted anywhere in
-      # the `saci generate` argv and stripped before KIND dispatch, so nested
-      # generators (scaffold -> model + controller) share the same mode.
+      # `--pretend` (dry run) and `--force` are global: stripped before KIND
+      # dispatch so nested generators (scaffold -> model + controller) share them.
 
       @@pretend : Bool = false
       @@force : Bool = false
@@ -75,8 +74,7 @@ module Saci
         @@skips.includes?(feature.to_s)
       end
 
-      # Prompt answers are read from here instead of STDIN directly so specs
-      # (and piped callers) can inject answers. Restore with `reset_input!`.
+      # Prompt answers are read from here so specs/piped callers can inject them.
       def self.input=(io : IO) : Nil
         @@input = io
       end
@@ -85,9 +83,7 @@ module Saci
         @@input = STDIN
       end
 
-      # All generator output (status lines, previews, prompts, hints) goes
-      # through here instead of STDOUT directly so specs can capture it.
-      # Restore with `reset_output!`.
+      # All generator output goes through here so specs can capture it.
       def self.output=(io : IO) : Nil
         @@output = io
       end
@@ -125,7 +121,7 @@ module Saci
       end
 
       # Routes/require lines go into the app's draw block. False means no
-      # draw block was found, so the caller prints the old copy-paste hint.
+      # draw block was found, so the caller prints the copy-paste hint.
       def self.add_routes(lines : Array(String), requires : Array(String) = [] of String) : Bool
         RouterEdit.add(lines, requires: requires, pretend: pretend?, io: output) != RouterEdit::Result::NotFound
       end
@@ -172,16 +168,6 @@ module Saci
         @@output.print(*args)
       end
 
-      # Central writer every generator funnels through. Returns :created,
-      # :overwritten, :identical or :skipped (:pretend_create,
-      # :pretend_overwrite, :pretend_identical under `--pretend`, which
-      # prints statuses + a content preview and writes nothing).
-      #
-      # Existing targets with different content prompt
-      # `overwrite? [y/n/a/q]` unless `--force`/all was given. The generated
-      # `db/migrations.cr` manifest is derived state (rebuilt from
-      # `db/migrate/*.cr`), so it passes `prompt: false` and always
-      # overwrites like before — identical content still skips.
       # What a generator writes for `content`: the `Saci::` prefix dropped
       # where the app allows it (see `Util.unprefix_target?`) and a final
       # newline, so generated files pass `crystal tool format --check`.
@@ -263,8 +249,6 @@ module Saci
         end
       end
 
-      # Reads one y/n/a/q answer. Never hangs CI: a TTY blocks for the user,
-      # while piped input honors a piped answer and treats EOF as "no".
       private def self.prompt_overwrite(path : String) : Symbol
         input = @@input
         if input.is_a?(IO::FileDescriptor) && input.tty?
@@ -280,8 +264,6 @@ module Saci
         end
       end
 
-      # `--pretend` body preview: first PREVIEW_LINES lines of the would-be
-      # content, with a truncation note when longer.
       private def self.print_preview(content : String) : Nil
         lines = content.lines
         lines.first(PREVIEW_LINES).each { |line| puts line.chomp }
@@ -487,8 +469,6 @@ module Saci
         end
       end
 
-      # Real HTTP verb + path per action for generated request specs
-      # (create->POST, update->PATCH, destroy->DELETE; rest GET).
       def self.controller_request_for(base_path : String, action : String) : Tuple(String, String)
         case action
         when "index"   then {"get", "/#{base_path}"}
@@ -693,26 +673,22 @@ module Saci
         name
       end
 
-      # Migration directory per database (Rails' `migrations_paths`):
+      # Migration directory per database:
       # `db/migrate/` for primary, `db/<name>_migrate/` for named ones.
       def self.migrations_dir(database : String? = nil) : String
         Saci::DBTasks.migrations_dir(database)
       end
 
-      # Manifest constant per database: `SACI_MIGRATIONS` (primary, kept for
-      # backward compatibility) and `SACI_<NAME>_MIGRATIONS`.
+      # Manifest constant per database: `SACI_MIGRATIONS` (primary) and
+      # `SACI_<NAME>_MIGRATIONS`.
       def self.manifest_constant(database : String) : String
         database == "primary" ? "SACI_MIGRATIONS" : "SACI_#{database.upcase}_MIGRATIONS"
       end
 
-      # True for a migration file of any database (`db/migrate/x.cr`,
-      # `db/<name>_migrate/x.cr`).
       def self.migration_path?(path : String) : Bool
         /\Adb\/(?:[a-z][a-z0-9_]*_)?migrate\/[^\/]+\.cr\z/.matches?(path)
       end
 
-      # Databases with a migration set on disk: primary always, plus one per
-      # `db/<name>_migrate/` directory.
       def self.migration_databases : Array(String)
         named = Dir.glob("db/*_migrate").select { |d| Dir.exists?(d) }.map do |d|
           validate_database_name!(File.basename(d).rchop("_migrate"))
@@ -771,8 +747,8 @@ module Saci
            "SACI_MIGRATION_SETS = {#{index}}"]).join("\n") + "\n"
       end
 
-      # Creates the app-wide parent (ApplicationJob, ...) for apps made before
-      # `saci new` generated it, and says how to load it ahead of the glob.
+      # Creates the app-wide parent (ApplicationJob, ...) and says how to load
+      # it ahead of the glob.
       def self.ensure_base_class(path : String, content : String) : Nil
         return if File.exists?(path)
         write_file(path, content)
@@ -975,12 +951,10 @@ module Saci
         scaffold_controller([class_name] + fields) unless skip?(:controller)
       end
 
-      # Admin-namespace scaffold (RailsAdmin-flavored minimal): namespaced
-      # controller (search on string columns + sortable headers + pagination
-      # via `Saci::Pagination.paginate`) + namespaced ECR views + request
-      # spec. Inserts the route under `/admin` in the draw block (reusing
-      # an existing namespace), or prints the hint when there is none.
-      # Reruns overwrite like the other generators.
+      # Admin-namespace scaffold: namespaced controller (search on string
+      # columns + sortable headers + pagination via `Saci::Pagination.paginate`)
+      # + namespaced ECR views + request spec. Inserts the route under `/admin`
+      # in the draw block (reusing an existing namespace), or prints the hint.
       def self.admin(args : Array(String)) : Nil
         raw_name = args.first? || raise Error.new("Usage: saci generate admin Name [field:type ...]")
         fields = parse_fields(args.size > 1 ? args[1..] : [] of String)
@@ -1113,8 +1087,6 @@ module Saci
         body.gsub(/^ *__ASSIGN__$/m, indent_body(assignments))
       end
 
-      # One assignment line per field for the generated `update` action
-      # (unindented — the caller re-indents every line to the action body).
       private def self.admin_assignment(class_name : String, name : String, type : String) : String
         case type
         when "string", "text"
@@ -1283,7 +1255,7 @@ module Saci
       end
 
       # `saci generate task reports:daily` -> lib/tasks/reports/daily.cr.
-      # Namespaced names use subdirectories, matching Rails' task layout.
+      # Namespaced names use subdirectories.
       def self.task(args : Array(String)) : Nil
         raw = args.shift? || raise Error.new("Usage: saci generate task NAME (e.g. reports:daily)")
         ensure_app!
@@ -1358,8 +1330,7 @@ module Saci
         CRYSTAL
       end
 
-      # `saci generate test Post` -> spec/models/post_test.cr (Rails test
-      # generator layout; Saci specs remain `crystal spec`).
+      # `saci generate test Post` -> spec/models/post_test.cr.
       def self.model_test(args : Array(String)) : Nil
         raw = args.shift? || raise Error.new("Usage: saci generate test NAME")
         ensure_app!
@@ -1905,8 +1876,8 @@ module Saci
         CRYSTAL
       end
 
-      # Names used by the authentication generator. The default scope keeps
-      # the historical file and class names; `--scope=staff` prefixes them
+      # Names used by the authentication generator. The default scope uses
+      # unprefixed names; `--scope=staff` prefixes them
       # (`StaffSessionsController`, `/staff/login`, `current_staff`).
       struct AuthNames
         getter scope : String?
@@ -2040,7 +2011,6 @@ module Saci
         end
       end
 
-      # Pulls `--scope=NAME` / `--scope NAME` out of the generator args.
       def self.extract_auth_scope(args : Array(String)) : {String?, Array(String)}
         scope = nil
         rest = [] of String

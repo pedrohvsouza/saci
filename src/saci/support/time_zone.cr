@@ -1,11 +1,10 @@
 require "time"
 
 module Saci
-  # `Saci::Time` is an alias for Crystal's `Time`, so `Saci::Time.zone` reads
-  # naturally alongside Rails examples.
+  # `Saci::Time` is an alias for Crystal's `Time`.
   alias Time = ::Time
 
-  # Rails-style time zone support built on Crystal's `Time::Location`.
+  # Time zone support built on Crystal's `Time::Location`.
   #
   # ```
   # Saci::TimeZone.default = "Europe/Madrid"
@@ -235,9 +234,9 @@ class Fiber
   end
 end
 
-# `Time.zone`, `Time.current`, and `Time.use_zone` (Rails `TimeWithZone`
-# facade). The zone object is `Saci::TimeZone`; instants remain ordinary
-# `Time` values carrying a `Time::Location`.
+# `Time.zone`, `Time.current`, and `Time.use_zone`. The zone object is
+# `Saci::TimeZone`; instants remain ordinary `Time` values carrying a
+# `Time::Location`.
 struct Time
   def self.zone : Saci::TimeZone
     Saci::TimeZone.current
@@ -259,7 +258,7 @@ struct Time
     Saci::TimeZone.with_zone(value) { yield }
   end
 
-  # Current instant in `Time.zone` (Rails `Time.current`).
+  # Current instant in `Time.zone`.
   def self.current : Time
     Saci::TimeZone.current.now
   end

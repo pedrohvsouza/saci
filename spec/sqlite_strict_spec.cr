@@ -143,7 +143,7 @@ describe "SQLite STRICT tables" do
       end
       strict_decltypes(db, "strict_things")["note"].should eq("TEXT")
       strict_decltypes(db, "strict_uuids")["id"].should eq("TEXT")
-      # Non-strict tables keep the historical declared types.
+      # Non-strict tables keep their declared types.
       strict_decltypes(db, "strict_loose")["name"].should eq("VARCHAR(255)")
       strict_decltypes(db, "strict_loose")["price"].should eq("TEXT_DECIMAL")
     end

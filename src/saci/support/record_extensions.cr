@@ -1,10 +1,10 @@
 require "./core_ext"
 
-# Record-level ActiveSupport conveniences. Required after `saci/record`.
+# Record-level conveniences. Required after `saci/record`.
 module Saci
   module Record
     class Base
-      # Rails `as_json(only:, except:, methods:)`. `methods:` cannot call
+      # `as_json(only:, except:, methods:)`. `methods:` cannot call
       # arbitrary Crystal methods by name; it is accepted for source
       # compatibility but ignored (add computed keys in application code).
       def as_json(*, only : Array(String | Symbol)? = nil, except : Array(String | Symbol)? = nil, methods : Array(String | Symbol)? = nil) : Hash(String, JSON::Any)
@@ -20,7 +20,7 @@ module Saci
         result
       end
 
-      # URL segment for this record (Rails `to_param`): primary key as string.
+      # URL segment for this record: primary key as string.
       def to_param : String
         value = read_attribute(self.class.primary_key_name)
         value.nil? ? "" : value.to_s

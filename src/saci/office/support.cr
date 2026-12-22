@@ -3,10 +3,9 @@ require "file"
 module Saci
   # Office document generation (spreadsheets, PDF, CSV).
   #
-  # The layer is deliberately dependency-free: XLSX is a ZIP package written
-  # with the stdlib DEFLATE implementation, PDF is emitted directly, and CSV
-  # uses RFC 4180 quoting. No external shards (caxlsx/prawn equivalents) are
-  # needed.
+  # The layer is dependency-free: XLSX is a ZIP package written with the
+  # stdlib DEFLATE implementation, PDF is emitted directly, and CSV uses
+  # RFC 4180 quoting.
   module Office
     # Excel's day-zero is 1899-12-30 (1900 is treated as a leap year by the
     # format, hence the 2-day offset from the Unix epoch).
@@ -52,7 +51,7 @@ module Saci
       time.to_unix_f / SECONDS_PER_DAY + EXCEL_EPOCH_OFFSET
     end
 
-    # Rails-ish column header: `first_name` -> `First Name`.
+    # Column header: `first_name` -> `First Name`.
     def self.humanize(name : String) : String
       words = name.gsub('_', ' ').gsub('-', ' ').split
       return name if words.empty?

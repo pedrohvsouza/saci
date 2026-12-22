@@ -3,8 +3,7 @@ require "../config_file"
 
 module Saci
   module Deploy
-    # HTTP server settings (G138). Saci runs on Crystal's stdlib
-    # `HTTP::Server`, which is deliberately simpler than Puma:
+    # HTTP server settings. Saci runs on Crystal's stdlib `HTTP::Server`:
     #
     # * there is **no cluster/worker mode** — one OS process owns one server;
     # * `threads` maps to Crystal execution contexts and only takes effect when

@@ -532,7 +532,7 @@ module Saci
       @@provider_mutex.synchronize { @@ses_settings = settings }
     end
 
-    # Rails-style alias for `delivery_adapter`.
+    # Alias for `delivery_adapter`.
     def self.delivery_method : Symbol
       delivery_adapter
     end

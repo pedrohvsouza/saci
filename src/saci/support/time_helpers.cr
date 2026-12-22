@@ -1,18 +1,18 @@
 require "./time_zone"
 
-# Rails-compatible calendar/date helpers.
+# Calendar/date helpers.
 #
-# Crystal ships `Time#at_beginning_of_*`/`at_end_of_*`; Saci adds the Rails
-# spellings (`beginning_of_*`, `end_of_*`), `advance`, `change`, `all_day`,
+# Crystal ships `Time#at_beginning_of_*`/`at_end_of_*`; Saci adds
+# `beginning_of_*`, `end_of_*`, `advance`, `change`, `all_day`,
 # `on_day?`, `to_date`, and `to_fs` formats. Crystal has no `Date` type, so
 # Saci provides a small value-type `Date` (`Date.current` respects Time.zone).
 struct Time
-  # Rails `Time#utc_offset` returns a `Time::Span`.
+  # `Time#utc_offset` as a `Time::Span`.
   def utc_offset : Time::Span
     offset.seconds
   end
 
-  # Rails `Time#beginning_of_week` (week starts Monday unless told otherwise).
+  # `beginning_of_week` (week starts Monday unless told otherwise).
   def beginning_of_week(start_day : Symbol = :monday) : Time
     at_beginning_of_week(day_of_week(start_day))
   end
@@ -54,7 +54,7 @@ struct Time
   end
 
   # Shifts calendar units in the receiver's location. Months/years clamp to
-  # the last valid day (Jan 31 + 1 month => Feb 28/29), matching Rails.
+  # the last valid day (Jan 31 + 1 month => Feb 28/29).
   def advance(*, seconds : Int = 0, minutes : Int = 0, hours : Int = 0,
               days : Int = 0, weeks : Int = 0, months : Int = 0, years : Int = 0) : Time
     shift(years: years, months: months, weeks: weeks, days: days,
@@ -83,7 +83,7 @@ struct Time
     Time.local(y, mo, d, h, mi, s, nanosecond: ns, location: location)
   end
 
-  # Whole-day range (exclusive end, like Rails' `all_day`).
+  # Whole-day range (exclusive end).
   def all_day : Range(Time, Time)
     beginning_of_day...end_of_day
   end
@@ -100,7 +100,7 @@ struct Time
     Date.new(year, month, day)
   end
 
-  # `:short`, `:long`, `:db`, `:number`, `:default` (Rails `to_fs`).
+  # `:short`, `:long`, `:db`, `:number`, `:default`.
   def to_fs(format : Symbol = :default) : String
     to_s(Time.format_pattern(format))
   end
@@ -161,12 +161,12 @@ struct Date
     new(time.year, time.month, time.day)
   end
 
-  # Rails `Date.current`: today in `Time.zone`.
+  # Today in `Time.zone`.
   def self.current : Date
     new(Time.current)
   end
 
-  # System-local today (Rails `Date.today`).
+  # System-local today.
   def self.today : Date
     new(Time.local)
   end

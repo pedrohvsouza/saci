@@ -1,6 +1,6 @@
 module Saci
   module Testing
-    # A small, compile-time FactoryBot-like factory system.
+    # A small compile-time factory system.
     #
     # ```
     # factory :user, User do
@@ -32,7 +32,7 @@ module Saci
     #   key (the target has no id yet). `create` creates the target and sets
     #   `<assoc>_id`. `has_many` children are created only by `create`.
     # * `attributes_for` evaluates plain attributes/overrides and omits
-    #   associations (like FactoryBot's attribute strategy).
+    #   associations.
     # * Lazy blocks receive a `Context` as their single argument; use
     #   `Factory.sequence("name")` for per-call counter values.
     module Factory

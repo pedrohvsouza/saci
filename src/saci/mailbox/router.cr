@@ -10,8 +10,8 @@ module Saci
     class ConfigurationError < Error
     end
 
-    # Rails ActionMailbox-style routing DSL. Routes are checked in
-    # registration order; the first match wins.
+    # Routing DSL for inbound email. Routes are checked in registration
+    # order; the first match wins.
     #
     # ```
     # Saci::Mailbox.router = Saci::Mailbox::Router.new.draw do |r|
@@ -86,7 +86,7 @@ module Saci
         add_route(mailbox, combined)
       end
 
-      # Rails-style keyword route:
+      # Keyword route:
       #
       # ```
       # router.route to: "support@example.com", mailbox: :support

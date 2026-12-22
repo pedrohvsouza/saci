@@ -50,12 +50,8 @@ module Saci
 
     class Base
       # Saci mailers are class methods (`def self.welcome`), so callbacks wrap
-      # the `mail` build rather than a Rails-style instance dispatch. That
-      # covers normal actions (whose body is the `mail` call) and keeps the
-      # existing class-method API; a raise before `mail` is reached is outside
-      # the callback chain.
-      #
-      # -- callback registries (overridden by the macros below) ----------------
+      # the `mail` build rather than instance dispatch; a raise before `mail`
+      # is reached is outside the callback chain.
       def self.__saci_before_callbacks : Array(Callback)
         @@__saci_before_callbacks ||= [] of Callback
       end
@@ -242,8 +238,7 @@ module Saci
 
       # Handles an exception raised while running an action. The handler
       # receives the exception and must return a fallback `Mail` (or nil to
-      # let the exception propagate). Handlers are matched last-registered
-      # first, like Rails.
+      # let the exception propagate). Handlers are matched last-registered first.
       macro rescue_from(error, **opts)
         {% first = !@type.constants.map(&.stringify).includes?("SACI_RESCUE_FROM_HOOK") %}
         {% if first %}

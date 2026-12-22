@@ -37,8 +37,6 @@ class Saci::Router
   end
 end
 
-# ---- Route sets mirrored from the existing router specs + the benchmark ----
-
 private def diff_spec_router : Saci::Router
   Saci::Router.new.draw do |r|
     r.root RouterSpecController, :index
@@ -296,8 +294,6 @@ private def diff_benchmark_router : Saci::Router
   end
 end
 
-# ---- Old linear matcher reference ----
-
 private def diff_old_extract(route : Saci::Router::Route, match : Regex::MatchData) : Hash(String, String)
   path_params = route.defaults.dup
   route.param_names.each do |name|
@@ -339,8 +335,6 @@ private def diff_old_find_path(router : Saci::Router, path : String) : {Saci::Ro
   end
   nil
 end
-
-# ---- Path generation ----
 
 private def diff_name_byte?(byte : UInt8) : Bool
   (65_u8 <= byte <= 90_u8) || (97_u8 <= byte <= 122_u8) || (48_u8 <= byte <= 57_u8) || byte == 95_u8

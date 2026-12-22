@@ -2,7 +2,7 @@ module Saci
   module CLI
     # `saci destroy KIND NAME` — inverse of the generators.
     #
-    # Safety rules (documented because Rails' destroy is unconditional):
+    # Safety rules:
     # * only files the matching generator owns are considered;
     # * a file whose content differs from what the generator would write
     #   now triggers `remove <path>? [y/n/a/q]` (use `--force` to skip);
@@ -141,8 +141,6 @@ module Saci
         end
       end
 
-      # Removes migrations by their generated class/file suffix. Used by
-      # model/scaffold/resource destroy; matches only our naming pattern.
       def self.destroy_migrations(class_name : String, suffix : String) : Nil
         paths = Dir.glob("db/migrate/*_#{suffix}.cr", "db/*_migrate/*_#{suffix}.cr")
         if paths.empty?
@@ -364,10 +362,8 @@ module Saci
         remove("src/models/application_record.cr", New.application_record)
       end
 
-      # Deletes one owned file. `expected` is the content the generator
-      # would produce now; a mismatch prompts unless `--force`/all was
-      # answered. `expected == nil` means the path itself is unambiguous
-      # (timestamped migration, test skeleton), so no content prompt.
+      # Deletes one owned file. `expected` is the generator's current content;
+      # nil skips the content prompt because the path itself is unambiguous.
       def self.remove(path : String, expected : String?) : Nil
         unless File.exists?(path)
           Generate.log "  skip #{path} (not found)"
@@ -379,7 +375,6 @@ module Saci
           return
         end
 
-        # Compare against what the generator actually wrote.
         expected = Generate.final_content(path, expected) if expected
         if expected.nil? || Generate.force? || File.read(path) == expected
           delete_file(path)
@@ -408,9 +403,6 @@ module Saci
         Generate.log "  remove #{path}"
       end
 
-      # Best-effort action discovery for destroy controller/scaffold: keeps
-      # the expected-content comparison useful even when the user does not
-      # repeat the action list.
       def self.actions_from(path : String) : Array(String)?
         return nil unless File.exists?(path)
         actions = [] of String

@@ -83,8 +83,8 @@ describe "Saci::Record.clean_database! (SQLite)" do
       clean_db_assert_clean(db)
       clean_db_master(db).should eq(before)
 
-      # New connections (the old code wiped `<fts>_config`/`<fts>_data`, so
-      # a fresh connection failed with `vtable constructor failed`).
+      # Wiping `<fts>_config`/`<fts>_data` makes a fresh connection fail with
+      # `vtable constructor failed`; new connections must keep working.
       db.close
       db = Saci::Record.connect(url)
       Saci::Record.clean_database!

@@ -1,11 +1,11 @@
 require "spec"
 require "../src/saci"
 
-# Regression for crystal-db 0.14 `Pool#checkout`: a connection created for
-# a checkout was published to `@idle` and the pool mutex released before the
-# creator re-took it, so a second fiber (another thread under
-# -Dexecution_context) could check out the very same connection. Two users
-# of one PG connection desynchronize its protocol.
+# crystal-db 0.14 `Pool#checkout`: a connection created for a checkout was
+# published to `@idle` and the pool mutex released before the creator re-took
+# it, so a second fiber (another thread under -Dexecution_context) could check
+# out the same connection. Two users of one PG connection desynchronize its
+# protocol.
 class PoolRaceResource
   getter owner = Atomic(Int64).new(0_i64)
 

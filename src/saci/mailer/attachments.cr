@@ -131,7 +131,7 @@ module Saci
       end
     end
 
-    # Ordered attachment collection with Rails-like assignment syntax:
+    # Ordered attachment collection with hash-like assignment syntax:
     #
     # ```
     # attachments["report.pdf"] = {mime_type: "application/pdf", path: path}

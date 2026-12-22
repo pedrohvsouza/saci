@@ -1,6 +1,6 @@
 module Saci
   module Middleware
-    # Trusted-proxy aware client-IP resolution (Rails `ActionDispatch::RemoteIp`).
+    # Trusted-proxy aware client-IP resolution.
     #
     # ```
     # Saci.configure do |config|
@@ -20,9 +20,9 @@ module Saci
       include Conditional
 
       # Loopback and private ranges (where kamal-proxy, Docker networks and
-      # most reverse proxies reach the app from). Rails trusts these by
-      # default; Saci leaves `trusted_proxies` empty, and generated apps opt
-      # in through `config/initializers/trusted_proxies.cr`.
+      # most reverse proxies reach the app from). `trusted_proxies` is empty
+      # by default; generated apps opt in through
+      # `config/initializers/trusted_proxies.cr`.
       PRIVATE_NETWORKS = [
         "127.0.0.0/8", "::1/128",
         "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
