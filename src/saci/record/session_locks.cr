@@ -20,18 +20,17 @@ module Saci
     #
     # ```
     # Saci::Record.with_advisory_lock("etl:census") { CensusImport.run }
-    # Saci::Record.with_advisory_lock("etl:census", timeout: 30.seconds) { ... } # raises AdvisoryLockTimeout
+    # Saci::Record.with_advisory_lock("etl:census", timeout: 30.seconds) { ... }
     # ```
     #
     # PostgreSQL uses session advisory locks (`pg_advisory_lock`; string keys
-    # are hashed to a 64-bit key), MySQL `GET_LOCK`. The lock is taken and
-    # released on one pinned connection (the open transaction's, when there
-    # is one), and released when the block exits, even on error. SQLite has
-    # no advisory locks: a row in `saci_advisory_locks` (created on first
-    # use) plays the lock, polled every 50ms while waiting; a row left by a
-    # dead process on the same host is reclaimed. Nested calls for the same
-    # key on the same fiber re-enter without waiting. Returns the block's
-    # value. `adapter:` overrides adapter detection for raw handles.
+    # are hashed to 64 bits), MySQL `GET_LOCK`; `timeout:` raises
+    # `AdvisoryLockTimeout`. SQLite has no advisory locks, so a row in
+    # `saci_advisory_locks` (created on first use, polled every 50ms) plays
+    # the lock and stale rows from a dead host-local process are reclaimed.
+    # The lock is released when the block exits, even on error; nested calls
+    # for the same key on the same fiber re-enter immediately. Returns the
+    # block's value. `adapter:` overrides adapter detection for raw handles.
     def self.with_advisory_lock(key : String | Int, *, timeout : Time::Span? = nil, db : DB::Database | DB::Connection = connection, adapter : Adapter? = nil, &)
       name = key.to_s
       token = advisory_token(db, name)
@@ -194,8 +193,8 @@ module Saci
       end
     end
 
-    # Runs the block with a per-statement time limit: a statement that
-    # runs longer is cancelled by the server and raises `StatementTimeout`.
+    # Runs the block with a per-statement time limit: a statement that runs
+    # longer is cancelled by the server and raises `StatementTimeout`.
     #
     # ```
     # Saci::Record.with_statement_timeout(2.seconds) { Sector.find_by_sql(EXPENSIVE_SQL, [id]) }
@@ -203,12 +202,11 @@ module Saci
     #
     # PostgreSQL sets `statement_timeout` for the block with `set_config(...,
     # true)` inside a transaction (the block joins the open one, or one is
-    # started), restoring the previous value afterwards. MySQL sets the
-    # session `max_execution_time` (which only limits SELECTs) on the
-    # pinned transaction connection. SQLite has no statement timeouts and
-    # raises `ArgumentError`; check `statement_timeout_supported?` first or
-    # use the controller-level `statement_timeout`, which skips SQLite.
-    # Models with their own `connects_to` database are not affected.
+    # started) and restores the previous value afterwards. MySQL sets the
+    # session `max_execution_time` (SELECTs only) on the pinned transaction
+    # connection. SQLite raises `ArgumentError`; check
+    # `statement_timeout_supported?` first. Models with their own
+    # `connects_to` database are not affected.
     def self.with_statement_timeout(timeout : Time::Span, db : DB::Database | DB::Connection = connection, &block : -> T) : T forall T
       ms = timeout.total_milliseconds.ceil.to_i64
       raise ArgumentError.new("with_statement_timeout needs a positive timeout (got #{timeout})") if ms <= 0

@@ -2,17 +2,14 @@ require "openssl/hmac"
 
 module Saci
   module Record
-    # Attribute encryption behind `encrypts` (Rails Active Record
-    # Encryption). Values are stored as AES-256-GCM envelopes
-    # (`base64(iv)--base64(ciphertext)--base64(tag)`).
+    # Attribute encryption behind `encrypts`. Values are stored as AES-256-GCM
+    # envelopes (`base64(iv)--base64(ciphertext)--base64(tag)`).
     #
-    # Keys come from, in order: `Encryption.primary_key=` /
-    # `deterministic_key=`, then the credentials entries
-    # `record_encryption.primary_key` / `record_encryption.deterministic_key`,
-    # then `secret_key_base`. Each is stretched to a 32-byte AES key with
-    # HMAC-SHA256. Prefer dedicated keys in credentials: with the
-    # `secret_key_base` fallback, rotating that secret makes existing
-    # ciphertexts unreadable unless the old one goes in `previous_keys`.
+    # Keys come from `Encryption.primary_key=` / `deterministic_key=`, then
+    # `record_encryption.*` credentials, then `secret_key_base` (stretched
+    # with HMAC-SHA256). Prefer dedicated keys: rotating the `secret_key_base`
+    # fallback makes existing ciphertexts unreadable unless the old value is
+    # in `previous_keys`.
     module Encryption
       class Error < Exception
       end
@@ -69,7 +66,6 @@ module Saci
         raise DecryptionError.new("could not decrypt the value with the configured keys")
       end
 
-      # Column value written to the database.
       def self.encode(value : Value, deterministic : Bool, downcase : Bool) : Value
         case value
         when Nil    then nil
@@ -79,7 +75,6 @@ module Saci
         end
       end
 
-      # Column value read back from the database.
       def self.decode(value : Value) : Value
         value.is_a?(String) ? decrypt(value) : value
       end

@@ -5,9 +5,8 @@ require "../password_reset"
 
 module Saci
   module Record
-    # Generates a URL-safe random token (24 random bytes → 32 base64url
-    # chars, no padding), backing `has_secure_token`. Uses
-    # `Random::Secure` (CSPRNG).
+    # Generates a URL-safe random token (24 random bytes, no padding) using
+    # `Random::Secure` (CSPRNG); backs `has_secure_token`.
     def self.secure_token(bytes : Int = 24) : String
       raw = Bytes.new(bytes)
       Random::Secure.random_bytes(raw)
@@ -16,8 +15,8 @@ module Saci
   end
 
   class Record::Base
-    # Rails-like `has_secure_token`. Requires a `String` column named after
-    # the attribute (`token` by default):
+    # `has_secure_token` macro. Requires a `String` column named after the
+    # attribute (`token` by default):
     #
     # ```
     # class User < ApplicationRecord
@@ -25,18 +24,13 @@ module Saci
     #   has_secure_token :api_token
     # end
     #
-    # user = User.create!(email: "a@b.c") # api_token auto-generated
-    # user.regenerate_api_token!          # new token, saved (bang)
+    # user.regenerate_api_token! # new token, saved
     # ```
     #
-    # The token is generated in a `before_validation on: :create` hook and
-    # only when blank — explicit values are kept and updates never
-    # overwrite. Uniqueness is validated at the model level; add a DB
-    # unique index too (model validation alone races under concurrency):
-    #
-    # ```
-    # add_index :users, :api_token, unique: true
-    # ```
+    # The token is generated in a `before_validation on: :create` hook only
+    # when blank (explicit values are kept; updates never overwrite).
+    # Uniqueness is validated at the model level; add a DB unique index too,
+    # because model validation alone races under concurrency.
     macro has_secure_token(attr = :token)
       validates {{attr}}, uniqueness: true
 
@@ -110,8 +104,6 @@ module Saci
       nil
     end
 
-    # Decodes a stringified id from a signed payload back into the primary
-    # key's column type (nil when unparseable).
     def self.__saci_pk_from_string(s : String) : Value
       col_type = __saci_column_names.find { |(n, _)| n == __saci_primary_key }.try(&.[1])
       case col_type
@@ -125,21 +117,16 @@ module Saci
       end
     end
 
-    # Rails-like `authenticate_by`: finds by the non-password attributes
-    # (single query) then verifies the password via `authenticate`.
-    # Returns the record on success, nil otherwise — unknown login and
-    # wrong password are indistinguishable (no user enumeration, matching
-    # password-reset conventions):
+    # Finds by the non-password attributes (one query), then verifies the
+    # password via `authenticate`. Returns the record or nil; unknown login
+    # and wrong password are indistinguishable. A miss still costs one bcrypt
+    # digest (dummy hash) so the timing matches. Raises `ArgumentError`
+    # without `password:` or an identifying attribute, and
+    # `UnknownAttributeError` for unknown finder attributes.
     #
     # ```
     # User.authenticate_by(email: "a@b.c", password: "secret")
     # ```
-    #
-    # Timing: a miss still costs one bcrypt digest (dummy hash), so
-    # unknown-login and wrong-password failures take ~the same time.
-    # Raises `ArgumentError` when `password` is missing or when no
-    # identifying attribute is given (refusing to match the first row),
-    # and `UnknownAttributeError` for unknown finder attributes.
     def self.authenticate_by(**attrs : Object) : self?
       ad = Record.adapter_of(connection)
       cols_meta = __saci_column_names

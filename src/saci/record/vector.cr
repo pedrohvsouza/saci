@@ -267,10 +267,9 @@ module Saci
     end
 
     class TableDefinition
-      # pgvector column: `t.vector :embedding, dimensions: 1024` renders
-      # `VECTOR(1024)` on PostgreSQL (after `enable_extension :vector`) and
-      # `TEXT` elsewhere. Index it with
-      # `t.index :embedding, using: :hnsw, opclass: :vector_cosine_ops`.
+      # `t.vector :embedding, dimensions: 1024` renders `VECTOR(1024)` on
+      # PostgreSQL (after `enable_extension :vector`) and `TEXT` elsewhere.
+      # Index it with `t.index :embedding, using: :hnsw, opclass: :vector_cosine_ops`.
       def vector(name : String | Symbol, dimensions : Int32? = nil, null : Bool = true)
         @columns << ColumnDef.new(name.to_s, :vector, null, nil, false, size: dimensions)
       end
