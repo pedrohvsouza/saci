@@ -77,6 +77,28 @@ describe Saci::SystemTest do
     (Time.instant - started).should be < 5.seconds
   end
 
+  it "forwards headless to the browser args" do
+    args_file = File.join(SPEC_TMP, "saci-system-args-#{Process.pid}-#{Random.rand(1_000_000)}")
+    script = File.join(SPEC_TMP, "saci-system-fake-browser-#{Process.pid}-#{Random.rand(1_000_000)}")
+    File.write(script, "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"#{args_file}\"\nexit 1\n")
+    File.chmod(script, 0o755)
+    begin
+      expect_raises(Saci::SystemTest::Error) do
+        Saci::SystemTest.new("http://127.0.0.1:1", headless: false, timeout: 1.second, browser: script)
+      end
+      File.read(args_file).should_not contain("--headless=new")
+
+      File.delete(args_file)
+      expect_raises(Saci::SystemTest::Error) do
+        Saci::SystemTest.new("http://127.0.0.1:1", headless: true, timeout: 1.second, browser: script)
+      end
+      File.read(args_file).should contain("--headless=new")
+    ensure
+      File.delete(script) if File.exists?(script)
+      File.delete(args_file) if File.exists?(args_file)
+    end
+  end
+
   it "drives a page with forms, clicks, scopes and screenshots" do
     pending! "Chrome/Chromium not found (set CHROME_BIN)" unless Saci::SystemTest.available?
 

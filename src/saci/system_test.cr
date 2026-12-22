@@ -92,7 +92,7 @@ module Saci
       @messages = Channel(JSON::Any).new(256)
       @stderr = IO::Memory.new
       executable = browser || self.class.browser || raise Error.new("Chrome/Chromium not found. Set CHROME_BIN.")
-      launch = self.class.launch(executable, window_size, @timeout, @stderr)
+      launch = self.class.launch(executable, window_size, @timeout, @stderr, headless)
       @process = launch.process
       @profile = launch.profile
       @port = launch.port
@@ -550,12 +550,12 @@ module Saci
 
     LAUNCH_ATTEMPTS = 3
 
-    protected def self.launch(executable : String, window_size : String, timeout : Time::Span, stderr : IO::Memory) : Launch
+    protected def self.launch(executable : String, window_size : String, timeout : Time::Span, stderr : IO::Memory, headless : Bool = true) : Launch
       failure = nil
       LAUNCH_ATTEMPTS.times do
         profile = File.join(Dir.tempdir, "saci-chrome-#{Process.pid}-#{Random::Secure.hex(4)}")
         Dir.mkdir_p(profile)
-        process = Process.new(executable, args: chrome_args(window_size, profile),
+        process = Process.new(executable, args: chrome_args(window_size, profile, headless),
           output: Process::Redirect::Close, error: Process::Redirect::Pipe)
         log = IO::Memory.new
         error = process.error
@@ -577,9 +577,10 @@ module Saci
       raise Error.new("#{failure.try(&.message)}\n#{log}")
     end
 
-    private def self.chrome_args(window_size : String, profile : String) : Array(String)
-      [
-        "--headless=new",
+    private def self.chrome_args(window_size : String, profile : String, headless : Bool = true) : Array(String)
+      args = [] of String
+      args << "--headless=new" if headless
+      args.concat([
         "--no-sandbox",
         "--disable-gpu",
         "--disable-dev-shm-usage",
@@ -593,7 +594,8 @@ module Saci
         "--remote-debugging-port=0",
         "--user-data-dir=#{profile}",
         "about:blank",
-      ]
+      ])
+      args
     end
 
     # Chrome picks a free port itself (no race for a port chosen up front)
