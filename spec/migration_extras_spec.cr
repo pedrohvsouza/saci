@@ -614,6 +614,11 @@ describe "column helpers (G36)" do
       names.should_not contain("index_mx_removable_on_a_and_b")
       idx = Saci::Record::Introspection.indexes(db, "mx_removable").find! { |i| i.name == "index_mx_removable_ab" }
       idx.columns.should eq(["a", "b"])
+
+      MxRenameIndex.new(db).down
+      names = Saci::Record::Introspection.indexes(db, "mx_removable").map(&.name)
+      names.should contain("index_mx_removable_on_a_and_b")
+      names.should_not contain("index_mx_removable_ab")
     end
   end
 end

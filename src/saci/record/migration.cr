@@ -484,7 +484,7 @@ module Saci
     #
     # Define `change` with reversible operations (`create_table`,
     # `add_column`, `add_index`, `add_foreign_key`, `rename_table`,
-    # `rename_column`) for automatic rollback, or `up`/`down`
+    # `rename_column`, `rename_index`) for automatic rollback, or `up`/`down`
     # for full control. `drop_table`/`remove_column`/`remove_index`/
     # `remove_foreign_key`/`change_column` inside `change` raise
     # `IrreversibleMigration` on rollback (`change_column` and the
@@ -1236,10 +1236,18 @@ module Saci
 
       # Renames an index. PostgreSQL/MySQL rename in place; SQLite has no
       # such statement, so the index definition is introspected and
-      # recreated under the new name.
+      # recreated under the new name. Auto-inverts.
       def rename_index(table : String | Symbol, old_name : String | Symbol, new_name : String | Symbol) : Nil
         ad = Record.adapter_of(@db)
         tbl, old_s, new_s = table.to_s, old_name.to_s, new_name.to_s
+        if @inverting
+          @inverse_ops << -> { rename_index_now(ad, tbl, new_s, old_s); nil }
+          return
+        end
+        rename_index_now(ad, tbl, old_s, new_s)
+      end
+
+      private def rename_index_now(ad : Adapter, tbl : String, old_s : String, new_s : String) : Nil
         if ad == :sqlite
           idx = Introspection.indexes(@db, tbl).find { |i| i.name == old_s }
           unless idx

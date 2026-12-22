@@ -360,7 +360,7 @@ the conventional name, and `if_exists: true`; it is irreversible inside
 :posts, [:author_id, :created_at]` derives the conventional name.
 `rename_index(table, old_name, new_name)` renames in place on PostgreSQL
 and MySQL; on SQLite it introspects and recreates the index under the new
-name (it has no automatic rollback; see above). An expression column such
+name. It auto-inverts in `change`. An expression column such
 as `"lower(name)"` is slugged into the conventional name
 (`index_schools_on_lower_name`) for both `add_index` and `remove_index`.
 
