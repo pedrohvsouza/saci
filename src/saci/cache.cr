@@ -64,8 +64,17 @@ module Saci
         increment(key, -by)
       end
 
-      abstract def fetch(key : String, expires_in : Time::Span? = nil, race_condition_ttl : Time::Span? = nil, &block : -> String) : String
-      abstract def fetch_value(key : String, expires_in : Time::Span? = nil, race_condition_ttl : Time::Span? = nil, &block : -> Value) : Value
+      abstract def fetch(key : String, expires_in : Time::Span? = nil, &block : -> String) : String
+      abstract def fetch_value(key : String, expires_in : Time::Span? = nil, &block : -> Value) : Value
+
+      # Stores without stampede protection ignore `race_condition_ttl`.
+      def fetch(key : String, expires_in : Time::Span?, race_condition_ttl : Time::Span?, &block : -> String) : String
+        fetch(key, expires_in, &block)
+      end
+
+      def fetch_value(key : String, expires_in : Time::Span?, race_condition_ttl : Time::Span?, &block : -> Value) : Value
+        fetch_value(key, expires_in, &block)
+      end
 
       protected def namespaced(key : String) : String
         ns = @namespace
