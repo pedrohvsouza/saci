@@ -31,6 +31,10 @@ module Saci
       @key : String? = nil
       @value : Base | Array(Base) | Nil = nil
       @hash : Hash(String, Base | Array(Base) | Nil)? = nil
+      # Foreign key or polymorphic type/id identity captured when a missing
+      # association is cached as nil, so a later foreign-key change still
+      # reloads it.
+      @nil_identities : Hash(String, Value)? = nil
 
       def has_key?(key : String) : Bool
         if @key == key
@@ -63,6 +67,7 @@ module Saci
       end
 
       def []=(key : String, value : Base | Array(Base) | Nil) : Nil
+        @nil_identities.try(&.delete(key))
         if hash = @hash
           hash[key] = value
         elsif @key.nil? || @key == key
@@ -82,6 +87,19 @@ module Saci
         @key = nil
         @value = nil
         @hash.try(&.clear)
+        @nil_identities.try(&.clear)
+      end
+
+      def set_nil_identity(key : String, value : Value) : Nil
+        identities = @nil_identities ||= {} of String => Value
+        identities[key] = value
+      end
+
+      def nil_identity_matches?(key : String, value : Value) : Bool
+        identities = @nil_identities
+        return false unless identities
+        return false unless identities.has_key?(key)
+        identities[key] == value
       end
     end
 
@@ -1355,6 +1373,14 @@ module Saci
       # Assigns one eager-loaded association (called by preloaders).
       def __saci_set_assoc(key : String, value : Base | Array(Base) | Nil) : Nil
         __saci_assoc_cache[key] = value
+      end
+
+      # Caches a missing association as nil, remembering the foreign key or
+      # polymorphic identity it was missing for.
+      def __saci_set_assoc_nil(key : String, identity : Value? = nil) : Nil
+        cache = __saci_assoc_cache
+        cache[key] = nil
+        cache.set_nil_identity(key, identity) unless identity.nil?
       end
 
       def save : Bool
@@ -3650,7 +3676,12 @@ module Saci
             i = __saci_get_attr({{id_col}})
             if __saci_assoc_cache.has_key?({{name.id.stringify}})
               %cached = __saci_assoc_cache[{{name.id.stringify}}].as(Saci::Record::Base?)
-              if %cached.nil? ? (t.nil? || i.nil?) : (%cached.class.name == t.to_s && %cached.__saci_get_attr(%cached.class.__saci_primary_key) == i)
+              %valid = if %cached.nil?
+                         (t.nil? || i.nil?) || __saci_assoc_cache.nil_identity_matches?({{name.id.stringify}}, "#{t}\u0000#{i}")
+                       else
+                         %cached.class.name == t.to_s && %cached.__saci_get_attr(%cached.class.__saci_primary_key) == i
+                       end
+              if %valid
                 Saci::Record.notify_preloaded_read(self, {{name.id.stringify}})
                 return %cached
               end
@@ -3769,7 +3800,12 @@ module Saci
           if __saci_assoc_cache.has_key?({{name.id.stringify}})
             %cached = __saci_assoc_cache[{{name.id.stringify}}].as({{k}}?)
             %fk_now = __saci_get_attr({{fk_str}})
-            if %cached.nil? ? %fk_now.nil? : %cached.__saci_get_attr({{k}}.__saci_primary_key) == %fk_now
+            %valid = if %cached.nil?
+                       %fk_now.nil? || __saci_assoc_cache.nil_identity_matches?({{name.id.stringify}}, %fk_now)
+                     else
+                       %cached.__saci_get_attr({{k}}.__saci_primary_key) == %fk_now
+                     end
+            if %valid
               Saci::Record.notify_preloaded_read(self, {{name.id.stringify}})
               return %cached
             end

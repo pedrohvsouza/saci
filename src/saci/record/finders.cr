@@ -37,8 +37,8 @@ module Saci
         all.preload(**nested)
       end
 
-      def self.eager_load(*names : Symbol) : Query(self)
-        all.eager_load(*names)
+      def self.eager_load(*names, **nested) : Query(self)
+        all.eager_load(*names, **nested)
       end
 
       def self.without(*names : Symbol) : Query(self)
