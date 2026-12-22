@@ -155,23 +155,51 @@ module Saci
         ENV[CACHE_ENV]? != "0"
       end
 
+      def self.mold_available? : Bool
+        !Process.find_executable("mold").nil?
+      end
+
       def self.lld_available? : Bool
         !Process.find_executable("ld.lld").nil?
       end
 
       # Linker flags appended to `crystal build` when the caller did not pick
-      # one. On Linux with `ld.lld` installed, `-fuse-ld=lld` noticeably
-      # shortens link times; `SACI_LINKER=default` or `SACI_NO_LLD=1` opts out
-      # and an explicit `--link-flags` in `existing_flags` always wins.
+      # one. On Linux, prefers `mold` when installed and falls back to `ld.lld`;
+      # both noticeably shorten link times compared to GNU `ld`.
+      # `SACI_LINKER=mold|lld|default` selects explicitly, `SACI_NO_LLD=1`
+      # disables automatic linker selection, and an explicit `--link-flags` in
+      # `existing_flags` always wins.
       def self.default_link_flags(existing_flags : Array(String) = [] of String,
                                   platform : String = PLATFORM,
-                                  lld : Bool? = nil) : Array(String)
+                                  lld : Bool? = nil,
+                                  mold : Bool? = nil) : Array(String)
         return [] of String unless platform == "linux"
-        return [] of String if ENV["SACI_LINKER"]? == "default" || ENV["SACI_NO_LLD"]? == "1"
+        linker = ENV["SACI_LINKER"]?
+        return [] of String if linker == "default" || ENV["SACI_NO_LLD"]? == "1"
         return [] of String if existing_flags.any? { |flag| flag == "--link-flags" || flag.starts_with?("--link-flags=") }
-        available = lld.nil? ? lld_available? : lld
-        return [] of String unless available
-        ["--link-flags=-fuse-ld=lld"]
+
+        case linker
+        when "mold"
+          has_mold = mold.nil? ? mold_available? : mold
+          return has_mold ? ["--link-flags=-fuse-ld=mold"] : [] of String
+        when "lld"
+          has_lld = lld.nil? ? lld_available? : lld
+          return has_lld ? ["--link-flags=-fuse-ld=lld"] : [] of String
+        end
+
+        has_mold = if !mold.nil?
+                     mold
+                   elsif !lld.nil?
+                     false
+                   else
+                     mold_available?
+                   end
+        return ["--link-flags=-fuse-ld=mold"] if has_mold
+
+        has_lld = lld.nil? ? lld_available? : lld
+        return ["--link-flags=-fuse-ld=lld"] if has_lld
+
+        [] of String
       end
 
       # `crystal build <args>`; true when it succeeded. Automatically uses
