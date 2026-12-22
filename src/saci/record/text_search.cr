@@ -403,7 +403,7 @@ module Saci
     class Query(T)
       # Appends select-list entries, keeping the default column list.
       def __saci_select_append(frags : Array(String)) : Query(T)
-        base = @select_cols.try(&.dup) || @klass.__saci_column_names.map { |(n, _)| qualified(n) }
+        base = extras_select_cols.try(&.dup) || @klass.__saci_column_names.map { |(n, _)| qualified(n) }
         spawn(select_cols: base + frags)
       end
     end
