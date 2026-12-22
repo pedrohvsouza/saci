@@ -273,6 +273,167 @@ describe "deployment/config scaffold" do
     end
   end
 
+  describe "rich doctor diagnostics (0.14)" do
+    it "reports toolchain, shards, directories and features in text and JSON" do
+      with_deploy_app("richdoctor") do |dir|
+        db_url = Saci::ConfigFile.database_url("development", path: File.join(dir, "config", "database.yml"))
+        checks = Saci::Deploy.doctor_checks(root: dir, db_url: db_url, check_tools: false)
+        names = checks.map(&.name)
+        %w[SECRET_KEY_BASE database config/database.yml storage log tmp shard.yml shard.lock saci\ version optional\ features].each do |name|
+          names.should contain(name)
+        end
+        secret = checks.find { |check| check.name == "SECRET_KEY_BASE" }.not_nil!
+        secret.ok?.should be_true
+        secret.detail.should contain("config/master.key")
+        checks.find { |check| check.name == "shard.lock" }.not_nil!.label.should eq("WARN")
+
+        File.write(File.join(dir, "shard.lock"), <<-YAML)
+        version: 0.1.0
+        shards:
+          saci:
+            github: pedrohvsouza/saci
+            version: #{Saci::VERSION}
+        YAML
+        matching = Saci::Deploy.doctor_checks(root: dir, db_url: db_url, check_tools: false)
+        matching.find { |check| check.name == "shard.lock" }.not_nil!.ok?.should be_true
+        version_check = matching.find { |check| check.name == "saci version" }.not_nil!
+        version_check.ok?.should be_true
+        version_check.detail.should contain(Saci::VERSION)
+
+        io = IO::Memory.new
+        Saci::Deploy.doctor(io, db_url: db_url, root: dir, extended: true, check_tools: false).should eq(0)
+        io.to_s.should contain("config/database.yml")
+        io.to_s.should contain("saci version")
+        io.to_s.should contain("optional features")
+
+        json_io = IO::Memory.new
+        Saci::Deploy.run_doctor(json_io, db_url: db_url, root: dir, json: true, check_tools: false).should eq(0)
+        parsed = JSON.parse(json_io.to_s)
+        parsed["ok"].as_bool.should be_true
+        parsed["env"].as_s.should eq(Saci.env)
+        parsed["saci_version"].as_s.should eq(Saci::VERSION)
+        parsed["crystal_version"].as_s.should eq(Crystal::VERSION)
+        parsed["checks"].as_a.map { |check| check["name"].as_s }.should contain("shard.yml")
+        parsed["summary"]["total"].as_i.should eq(parsed["checks"].as_a.size)
+        parsed["summary"]["failures"].as_i.should eq(0)
+      end
+    end
+
+    it "warns on missing secrets in development and fails in production" do
+      root = File.join(SPEC_TMP, "saci-doctor-secret-#{Random.rand(1_000_000)}")
+      env_keys = %w[APP_ENV SECRET_KEY_BASE RAILS_MASTER_KEY]
+      saved = env_keys.to_h { |key| {key, ENV[key]?} }
+      begin
+        {"storage", "log", "tmp"}.each { |sub| Dir.mkdir_p(File.join(root, sub)) }
+        File.write(File.join(root, "shard.yml"), "name: secredoct\n")
+
+        saved.each_key { |key| ENV.delete(key) }
+        ENV["APP_ENV"] = "development"
+        dev = Saci::Deploy.doctor_checks(root: root, db_url: "sqlite3://./storage/dev.db", check_tools: false, feature_scan: false)
+        secret = dev.find { |check| check.name == "SECRET_KEY_BASE" }.not_nil!
+        secret.ok?.should be_false
+        secret.required?.should be_false
+        secret.label.should eq("WARN")
+        secret.detail.should contain("dev_secret")
+
+        ENV["APP_ENV"] = "production"
+        prod = Saci::Deploy.doctor_checks(root: root, db_url: "sqlite3://./storage/prod.db", check_tools: false, feature_scan: false)
+        secret = prod.find { |check| check.name == "SECRET_KEY_BASE" }.not_nil!
+        secret.ok?.should be_false
+        secret.required?.should be_true
+        secret.label.should eq("FAIL")
+        Saci::Deploy.run_doctor(IO::Memory.new, root: root, db_url: "sqlite3://./storage/prod.db",
+          check_tools: false, feature_scan: false).should eq(1)
+
+        ENV["SECRET_KEY_BASE"] = "x" * 64
+        with_secret = Saci::Deploy.doctor_checks(root: root, db_url: "sqlite3://./storage/prod.db", check_tools: false, feature_scan: false)
+        with_secret.find { |check| check.name == "SECRET_KEY_BASE" }.not_nil!.ok?.should be_true
+
+        ENV.delete("SECRET_KEY_BASE")
+        Dir.mkdir_p(File.join(root, "config"))
+        File.write(File.join(root, "config", "master.key"), "a" * 64 + "\n")
+        File.write(File.join(root, "config", "credentials.yml.enc"), "encrypted")
+        with_key = Saci::Deploy.doctor_checks(root: root, db_url: "sqlite3://./storage/prod.db", check_tools: false, feature_scan: false)
+        key_check = with_key.find { |check| check.name == "SECRET_KEY_BASE" }.not_nil!
+        key_check.ok?.should be_true
+        key_check.detail.should contain("config/master.key")
+      ensure
+        saved.each do |key, value|
+          if value
+            ENV[key] = value
+          else
+            ENV.delete(key)
+          end
+        end
+        FileUtils.rm_rf(root)
+      end
+    end
+
+    it "flags invalid config/database.yml and version mismatches" do
+      with_deploy_app("badconfig") do |dir|
+        db_url = Saci::ConfigFile.database_url("development", path: File.join(dir, "config", "database.yml"))
+        File.write(File.join(dir, "shard.lock"), <<-YAML)
+        version: 0.1.0
+        shards:
+          saci:
+            github: pedrohvsouza/saci
+            version: 0.0.1
+        YAML
+        File.write(File.join(dir, "config", "database.yml"), "development: [unterminated\n")
+        checks = Saci::Deploy.doctor_checks(root: dir, db_url: db_url, check_tools: false, feature_scan: false)
+        db_config = checks.find { |check| check.name == "config/database.yml" }.not_nil!
+        db_config.ok?.should be_false
+        db_config.required?.should be_true
+        db_config.label.should eq("FAIL")
+        version_check = checks.find { |check| check.name == "saci version" }.not_nil!
+        version_check.ok?.should be_false
+        version_check.required?.should be_false
+        version_check.detail.should contain("0.0.1")
+        version_check.detail.should contain(Saci::VERSION)
+      end
+    end
+
+    it "warns when opt-in features are referenced without their requires" do
+      with_deploy_app("featuredoctor") do |dir|
+        db_url = Saci::ConfigFile.database_url("development", path: File.join(dir, "config", "database.yml"))
+        File.write(File.join(dir, "src", "models", "post.cr"), <<-CR)
+        class Post < ApplicationRecord
+          column id : Int64, primary: true
+          column geom : Saci::Geo::Geometry
+          has_one_attached :cover
+        end
+        CR
+        checks = Saci::Deploy.doctor_checks(root: dir, db_url: db_url, check_tools: false)
+        geo = checks.find { |check| check.name == "feature geo" }.not_nil!
+        geo.ok?.should be_false
+        geo.required?.should be_false
+        geo.label.should eq("WARN")
+        geo.detail.should contain("src/models/post.cr:3")
+        geo.detail.should contain(%(require "saci/geo"))
+        storage = checks.find { |check| check.name == "feature storage" }.not_nil!
+        storage.detail.should contain(%(require "saci/storage"))
+
+        entry = File.join(dir, "src", "featuredoctor.cr")
+        File.write(entry, File.read(entry).sub(%(require "saci"\n), %(require "saci"\nrequire "saci/geo"\nrequire "saci/storage"\n)))
+        fixed = Saci::Deploy.doctor_checks(root: dir, db_url: db_url, check_tools: false)
+        fixed.find { |check| check.name == "feature geo" }.should be_nil
+        fixed.find { |check| check.name == "feature storage" }.should be_nil
+        fixed.find { |check| check.name == "optional features" }.not_nil!.ok?.should be_true
+
+        File.write(File.join(dir, "src", "extra.cr"), "module Extra\n  def self.otp\n    Saci::OTP\n  end\nend\n")
+        File.write(entry, File.read(entry) + %(require "saci/all"\n))
+        all_loaded = Saci::Deploy.doctor_checks(root: dir, db_url: db_url, check_tools: false)
+        all_loaded.find { |check| check.name == "feature otp" }.should be_nil
+        all_loaded.find { |check| check.name == "optional features" }.not_nil!.ok?.should be_true
+
+        # --strict turns advisory feature warnings into exit code 1.
+        File.write(entry, File.read(entry).sub(%(require "saci/all"\n), ""))
+        Saci::Deploy.run_doctor(IO::Memory.new, root: dir, db_url: db_url, check_tools: false).should eq(0)
+        Saci::Deploy.run_doctor(IO::Memory.new, root: dir, db_url: db_url, check_tools: false, strict: true).should eq(1)
+      end
+    end
+  end
+
   describe "Kamal 2 and Thruster (G165/G166)" do
     it "generates a Kamal 2 config aligned with the Dockerfile and /up" do
       with_deploy_app("kamalpg", db: "postgres") do |dir|
