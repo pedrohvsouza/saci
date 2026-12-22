@@ -499,8 +499,6 @@ module Saci
       {feature: "n_plus_one", pattern: /\bSaci::NPlusOne\b/},
       {feature: "mailbox", pattern: /\bSaci::Mailbox\b/},
       {feature: "recurring", pattern: /\bSaci::Recurring\b/},
-      {feature: "cache_db", pattern: /\bSaci::Cache::DbStore\b|\bSaci::Cache\.use_database!\b/},
-      {feature: "throttle_db", pattern: /\bSaci::Throttle::DbStore\b/},
       {feature: "cable_record", pattern: /\bSaci::Cable\.broadcasting_for\b|\bbroadcasts_for\b/},
       {feature: "cable_solid", pattern: /\bSaci::Cable::(?:DbAdapter|DbServer)\b/},
       {feature: "cable_wake", pattern: /\bSaci::Cable::LocalWake\b/},
