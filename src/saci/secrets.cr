@@ -8,11 +8,9 @@ module Saci
   class CookieOverflow < Exception
   end
 
-  # Application secret + signed values. The secret comes from
-  # `SECRET_KEY_BASE`; without it, a random dev secret is generated once and
-  # persisted to `tmp/.dev_secret` (never commit it — add `tmp/` to
-  # `.gitignore`). In production there is no fallback: booting without a
-  # secret raises instead of silently running with an insecure default.
+  # Application secret + signed values. The secret comes from `SECRET_KEY_BASE`;
+  # without it, a random dev secret is persisted to `tmp/.dev_secret`. In
+  # production there is no fallback: booting without a secret raises.
   module Secrets
     class MissingSecretInProduction < Exception
     end
@@ -51,9 +49,7 @@ module Saci
       end
     end
 
-    # `ENV["SECRET_KEY_BASE"]` without copying the environment value on every
-    # lookup: the cached String is reused while the process environment still
-    # holds the same bytes.
+    # Cached environment lookup (reused while env bytes are unchanged).
     private def self.environment_secret : String?
       ptr = LibC.getenv("SECRET_KEY_BASE")
       return nil if ptr.null?
@@ -74,8 +70,7 @@ module Saci
       value
     end
 
-    # Reads `secret_key_base` from the encrypted credentials file, if the
-    # file and master key are present. Never raises (returns nil).
+    # Reads `secret_key_base` from encrypted credentials; never raises.
     private def self.credentials_secret : String?
       value = Credentials.dig("secret_key_base")
       value.nil? || value.empty? ? nil : value
@@ -95,14 +90,9 @@ module Saci
       @@mutex.synchronize { @@secret = nil }
     end
 
-    # Derives a 32-byte AES key for `purpose` (e.g. `"cookie"`,
-    # `"session"`) from the app secret via HMAC-SHA256. Purpose separation
-    # means a value encrypted for one use never decrypts for another.
-    # (HMAC, not `Digest`, because stdlib digests can't link on OpenSSL ≥ 3.2.)
-    #
-    # Memoized per (secret, purpose): the derivation costs an HMAC, and
-    # every encrypted cookie read and write needs the key. Callers must not
-    # mutate the returned bytes.
+    # Derives a 32-byte AES key for `purpose` from the app secret via
+    # HMAC-SHA256 (HMAC because stdlib digests cannot link on OpenSSL >= 3.2).
+    # Memoized per (secret, purpose); callers must not mutate the bytes.
     def self.encrypted_key(purpose : String) : Bytes
       secret = secret_key_base
       cache_key = {secret, purpose}
@@ -169,9 +159,8 @@ module Saci
       end
     end
 
-    # Computes HMAC-SHA256 into a stack buffer and yields the digest slice.
-    # The slice is only valid for the duration of the block.
-    # :nodoc:
+    # Computes HMAC-SHA256 into a stack buffer; the slice is valid only during
+    # the block. :nodoc:
     def self.hmac_sha256(key, data, & : Bytes ->) : Nil
       key_slice = key.to_slice
       data_slice = data.to_slice
@@ -201,8 +190,8 @@ module Saci
 
     # Returns the payload, or nil when tampered/malformed.
     def self.verify_signed(signed : String) : String?
-      # Signature is fixed-width (SHA256 hex); split from the right so `--`
-      # inside the payload encoding can never confuse parsing.
+      # Signature is fixed-width; split from the right so `--` inside the
+      # payload encoding cannot confuse parsing.
       size = signed.bytesize
       return nil if size < 67
       bytes = signed.to_slice

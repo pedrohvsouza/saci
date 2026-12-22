@@ -2,28 +2,17 @@ module Saci
   module Recurring
     # Database store for `Saci::Recurring` (`Recurring.store = :db` or
     # `Recurring.configure(store: :db)`). Works on SQLite, PostgreSQL and
-    # MySQL; the tables are created on first use (`ensure_schema!`).
+    # MySQL; tables are created on first use.
     #
-    # * `saci_recurring_tasks` — one row per entry name: the schedule key,
-    #   the next due time (`next_due_ms`, Unix milliseconds) and the mark
-    #   of the replica running it. A fire claims its slot with a single
-    #   conditional `UPDATE ... WHERE next_due_ms = <slot> AND running_by
-    #   IS NULL`, so of all replicas racing for the slot exactly one
-    #   wins; the others read the new due time and skip. A running mark
-    #   older than `lock_timeout` (default 1 hour) belongs to a dead
-    #   process and is taken over (its run is logged as `"abandoned"`).
-    # * `saci_recurring_runs` — the run log: start, end, status and error
-    #   of every fire, shown by the job dashboard and `Recurring.runs`.
-    #   The scheduler deletes finished runs older than `run_retention`
-    #   (default 30 days, `nil` keeps everything) at most once an hour;
-    #   `prune` does it on demand.
+    # `saci_recurring_tasks` stores each entry's schedule key, next due time
+    # (Unix ms) and running mark. A fire claims its slot with a conditional
+    # `UPDATE`, so one replica wins; a mark older than `lock_timeout` is taken
+    # over (logged as `"abandoned"`). `saci_recurring_runs` is the run log,
+    # pruned after `run_retention` (default 30 days).
     #
-    # On restart an entry reuses the stored due time, so a slot that
-    # already ran is not repeated and one that came due while every
-    # replica was down fires once. Changing an entry's schedule (cron,
-    # zone or interval) reschedules it from the current time. When the
-    # database cannot be reached, entries do not fire (the error is
-    # reported through `Job.report_error`) rather than risk double runs.
+    # Stored due times survive restarts so already-run slots are not repeated;
+    # schedule changes reschedule from now. DB errors are reported through
+    # `Job.report_error`; entries do not fire rather than risk double runs.
     module Db
       TASKS_TABLE = "saci_recurring_tasks"
       RUNS_TABLE  = "saci_recurring_runs"

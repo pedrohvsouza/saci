@@ -4,34 +4,20 @@ require "./backtrace_cleaner"
 require "./unit_of_work"
 
 module Saci
-  # N+1 query detection for development and test, in the spirit of Ruby's
-  # Bullet. It reports:
-  #
-  # * N+1 queries: an association loaded one record at a time on records
-  #   that were loaded together (fix: `includes`);
-  # * unused eager loading: an `includes` whose records nobody read (fix:
-  #   remove it);
-  # * per-record counts: `size`/`empty?`/`any?` running `COUNT` on records
-  #   that were loaded together (fix: `counter_cache:`).
+  # N+1 query detection for development and test: reports N+1 queries
+  # (`includes`), unused eager loading (remove), and per-record `COUNT`
+  # queries (`counter_cache:`).
   #
   # ```
   # # Top-level require: a `require` cannot be inside a runtime `if`.
   # require "saci/n_plus_one"
-  #
   # if Saci.development? || Saci.test?
   #   Saci::NPlusOne.enable!(raise_errors: Saci.test?)
   # end
-  # app.middleware.use(Saci::NPlusOne::Middleware.new) # HTML footer
+  # app.middleware.use(Saci::NPlusOne::Middleware.new)
   # ```
   #
-  # Once enabled, every request, job, Cable channel action and task is
-  # tracked (see `Saci.around_unit_of_work`). `track` tracks any block.
-  #
-  # ```
-  # Saci::NPlusOne.disable_kind(:counter_cache)
-  # Saci::NPlusOne.allow(:unused_eager_loading, model: "Author")
-  # Saci::NPlusOne.stacktrace_includes = ["lib/my_shard/"]
-  # ```
+  # Once enabled, requests, jobs, channels and tasks are tracked.
   module NPlusOne
     Log = ::Log.for("saci.n_plus_one")
 
@@ -288,8 +274,7 @@ module Saci
       @@mutex.synchronize { @@stacktrace_excludes = list }
     end
 
-    # Restores every setting changed after `enable!`: allowed cases,
-    # disabled kinds, stack trace filters, call site depth and callbacks.
+    # Restores every setting changed after `enable!`.
     def self.reset_settings! : Nil
       @@mutex.synchronize do
         @@allowed.clear
@@ -318,9 +303,8 @@ module Saci
       State.session?
     end
 
-    # Tracks the block and returns what it found. Nested calls join the
-    # outer session, which reports everything once at its end (and returns
-    # an empty array from the inner call). Detection must be enabled.
+    # Tracks the block and returns what it found. Nested calls join the outer
+    # session, which reports at its end. Detection must be enabled.
     def self.track(unit : String? = nil, raise_errors : Bool? = nil, & : -> _) : Array(Warning)
       if State.session?
         yield
@@ -347,13 +331,9 @@ module Saci
 
     HEADER = "X-Saci-N-Plus-One"
 
-    # Tracks each request. With `footer: true` (the default) it appends the
-    # warnings to HTML responses: one `<style>` (with the response's CSP
-    # nonce when it has one) and plain markup, no script. With
-    # `headers: true` (the default) JSON responses and responses without a
-    # body carry them in an `X-Saci-N-Plus-One` header, a JSON array of
-    # one-line messages, for API clients and XHR (a cross-origin client
-    # needs it in `Access-Control-Expose-Headers`).
+    # Tracks each request. With `footer: true` (default), appends warnings to
+    # HTML responses (CSP nonce respected); with `headers: true` (default),
+    # exposes them in an `X-Saci-N-Plus-One` header as a JSON array.
     class Middleware
       include HTTP::Handler
 
@@ -425,7 +405,6 @@ module Saci
         @html
       end
 
-      # True once part of the body went straight to the client.
       def passed_through? : Bool
         @decided && @buffer.nil?
       end

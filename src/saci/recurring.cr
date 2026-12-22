@@ -4,61 +4,34 @@ require "mutex"
 require "set"
 
 module Saci
-  # Registry-form recurring jobs (cron / every-interval). No `Job::Base`
-  # edits needed — blocks typically enqueue one job:
+  # Recurring jobs (cron / every-interval) registered as blocks, typically
+  # enqueueing a job:
   #
   # ```
-  # Saci::Recurring.every(5.minutes, "expire-ribbons") do
-  #   ExpireRibbonsJob.perform_later({}) # adapter decides (:async/:db/...)
-  # end
-  # Saci::Recurring.cron("*/5 * * * *", "refresh-stats") do
-  #   RefreshStatsJob.perform_later({})
-  # end
-  # Saci::Recurring.daily("03:00 America/Sao_Paulo", "etl:census") do
-  #   CensusImportJob.perform_later({})
-  # end
-  #
-  # Saci::Recurring.configure(store: :db) # optional: shared state + run log
+  # Saci::Recurring.every(5.minutes, "expire-ribbons") { ExpireRibbonsJob.perform_later({}) }
+  # Saci::Recurring.cron("*/5 * * * *", "refresh-stats") { RefreshStatsJob.perform_later({}) }
+  # Saci::Recurring.configure(store: :db)
   # Saci::Recurring.start
   # ```
   #
-  # Semantics:
-  # - Time zones: cron entries are evaluated in their own zone
-  #   (`time_zone:`, a sixth cron field, or `Recurring.time_zone`, UTC by
-  #   default). DST: a time skipped when clocks go forward runs shifted by
-  #   the gap; a time repeated when clocks go back runs once, unless the
-  #   hour field is `*` (then it runs in both passes, keeping the cadence).
-  # - Missed ticks collapse to a single catch-up run: after firing, the next
-  #   due time is computed from *now*, never replayed as a burst. Jobs MUST
-  #   still be idempotent (at-least-once, like every other queue).
-  # - Single-flight per key: a fire is skipped while its key is already
-  #   running (extra ticks skip, never overlap, never queue).
-  # - Blocks should be fast (a single `perform_later`): `run_due` executes
-  #   blocks inline, so a slow block delays the scheduler tick. Long work
-  #   belongs in the job, which can additionally declare
-  #   `limits_concurrency to: 1` for its own overlap guard.
-  # - Stores: `:memory` (default) keeps state and a bounded run log in the
-  #   process; run `start` on ONE replica. `:db` (`Recurring::Db`) keeps
-  #   the next due time, the running mark and the run log in the database:
-  #   every replica may run `start`, each slot fires once, and a restart
-  #   neither re-runs a finished slot nor skips one that came due while
-  #   the process was down (it fires once on the next tick).
-  # - `cache_dedup = true` (with a shared `RedisStore` Cache) is the older
-  #   best-effort multi-replica guard for the memory store: duplicate
-  #   fires for the same due-minute collapse to one. The claim is
-  #   `exist?`+`write`, so exact-tie races can still double-fire; cache
-  #   failures fail OPEN.
+  # Cron entries use `time_zone:`, a sixth cron field, or `time_zone` (UTC
+  # default). DST gaps shift forward; repeated times run once unless the hour
+  # field is `*`. Missed ticks collapse to one catch-up run; jobs must still be
+  # idempotent. Single-flight per key skips a fire while already running. Blocks
+  # should be fast (a single `perform_later`).
+  #
+  # Stores: `:memory` (default, single replica) or `:db` (shared state and run
+  # log; every replica may run `start`, each slot fires once). `cache_dedup` is
+  # a best-effort multi-replica guard for the memory store.
   module Recurring
     DEFAULT_TICK        = 30.seconds
     DEFAULT_DEDUP_TTL   = 1.hour
     DEFAULT_MEMORY_RUNS = 200
 
-    # Five-field cron (minute hour dom month dow), parsed stdlib-only.
-    # Each field: `*`, `*/n`, `n`, `a-b`, `a-b/n`, lists (`1,15,30`).
-    # Month/DOW accept numbers or 3-letter names (`JAN`, `MON`); DOW `0`
-    # and `7` are both Sunday. NOT supported (raise `ArgumentError`): `L`,
-    # `W`, `#`, `?`, seconds/year fields. Day-of-month vs day-of-week
-    # follows standard cron: when both are restricted, either may match.
+    # Five-field cron (minute hour dom month dow), parsed stdlib-only. Fields
+    # accept `*`, `*/n`, `n`, `a-b`, `a-b/n`, lists; month/DOW names allowed,
+    # DOW 0 and 7 = Sunday. `L`, `W`, `#`, `?`, seconds/year fields are
+    # unsupported (`ArgumentError`).
     class CronExpr
       getter minutes : Set(Int32)?
       getter hours : Set(Int32)?
@@ -76,7 +49,7 @@ module Saci
         "THU" => 4, "FRI" => 5, "SAT" => 6,
       }
 
-      # Days scanned for the next match (~4 years, so Feb 29 resolves).
+      # Days scanned for the next match (~4 years; resolves Feb 29).
       SCAN_DAYS = 1462
 
       @hours_list : Array(Int32)
@@ -108,11 +81,9 @@ module Saci
         true
       end
 
-      # Next matching wall-clock minute strictly after `after`, evaluated
-      # in `location` and returned in UTC. A time that falls in a DST gap
-      # runs shifted forward by the gap (02:30 becomes 03:30); a time that
-      # repeats when clocks go back runs once, at its first occurrence,
-      # unless the hour field is `*`, which runs in both passes.
+      # Next matching wall-clock minute strictly after `after` in `location`,
+      # returned in UTC. DST gaps shift forward; repeated times run at their
+      # first occurrence unless the hour field is `*`.
       def next_after(after : Time, location : Time::Location = Time::Location::UTC) : Time
         after = after.to_utc
         local = after.in(location)
@@ -165,8 +136,8 @@ module Saci
         raise ArgumentError.new("recurring: cron expression has no match within #{SCAN_DAYS} days")
       end
 
-      # Yields the instants a wall-clock time maps to in `location` and
-      # returns the earliest instant any later wall time could map to.
+      # Yields the instants a wall time maps to and returns the earliest
+      # instant a later wall time could map to.
       private def wall_instants(wall : Time, location : Time::Location, & : Time ->) : Time
         before = location.lookup(wall - 1.day).offset
         after = location.lookup(wall + 1.day).offset
@@ -306,16 +277,15 @@ module Saci
       end
     end
 
-    # Wall-clock cron schedule evaluated in `location` (UTC unless the
-    # entry names a zone). Registration is due for the current minute
-    # when it matches, so a matching minute fires on the first tick.
+    # Wall-clock cron schedule evaluated in `location` (UTC unless the entry
+    # names a zone). A matching current minute fires on the first tick.
     class Cron < Schedule
       getter expr : CronExpr
       getter source : String
       getter location : Time::Location
 
-      # `source` may end with an IANA zone (`"0 3 * * * America/Sao_Paulo"`);
-      # it must agree with `location` when both are given.
+      # `source` may end with an IANA zone; it must agree with `location` when
+      # both are given.
       def initialize(source : String, location : Time::Location? = nil)
         parts = source.split
         if parts.size == 6
@@ -367,9 +337,8 @@ module Saci
       end
     end
 
-    # One execution of an entry, from the run log. `status` is
-    # `"running"`, `"succeeded"`, `"failed"` or `"abandoned"` (the process
-    # died mid-run and a later fire took over).
+    # One execution of an entry. `status` is `"running"`, `"succeeded"`,
+    # `"failed"` or `"abandoned"` (taken over after a dead process).
     struct Run
       getter id : String
       getter name : String
@@ -458,12 +427,9 @@ module Saci
       register(name, Interval.new(span), &block)
     end
 
-    # Cron entry (`"*/5 * * * *"`). The expression is evaluated in
-    # `time_zone:` (an IANA name or a `Time::Location`), in a zone named
-    # as a sixth field (`"0 3 * * * America/Sao_Paulo"`), or else in
-    # `Recurring.time_zone` (UTC by default). Raises `ArgumentError` on
-    # bad syntax, an unknown zone, or an expression with no match in ~4
-    # years (e.g. Feb 30).
+    # Cron entry (`"*/5 * * * *"`), evaluated in `time_zone:`, a zone named as
+    # a sixth field, or `Recurring.time_zone` (UTC default). Raises
+    # `ArgumentError` on bad syntax, unknown zone, or no match in ~4 years.
     def self.cron(expr : String, name : String, time_zone : String | Time::Location | Nil = nil, &block : ->) : Entry
       register(name, Cron.new(expr, schedule_location(expr, time_zone)), &block)
     end
@@ -475,10 +441,8 @@ module Saci
       cron(daily_expr(at), name, time_zone, &block)
     end
 
-    # Monthly entry at a wall-clock time on day *day* (`1..28`, or `:last`
-    # for the last day of each month): `monthly("03:00", "billing", day: 1)`
-    # or `monthly("03:00 America/Sao_Paulo", "billing", day: 15, time_zone: ...)`.
-    # Same as the matching cron expression for numbered days.
+    # Monthly entry on `day` (`1..28`, or `:last` for the month's last day):
+    # `monthly("03:00", "billing", day: 1)`.
     def self.monthly(at : String, name : String, day : Int | Symbol = 1,
                      time_zone : String | Time::Location | Nil = nil, &block : ->) : Entry
       case day
@@ -531,17 +495,10 @@ module Saci
       parts.join(" ")
     end
 
-    # Keeps the time partitions of `table` (made with `create_table ...,
-    # partition_by: {range: :column}`) created ahead of time: registers a
-    # cron entry, `"partitions:<table>"` by default, that runs
-    # `Record.create_time_partitions(table, every:, ahead:)`. Periods and
-    # the cron schedule use `time_zone` (UTC by default). Create the first
-    # partitions in the migration as well, since the entry only fires on
-    # its schedule:
-    #
-    # ```
-    # Saci::Recurring.maintain_partitions(:readings, every: :month, ahead: 3)
-    # ```
+    # Keeps time partitions of `table` created ahead of time by registering a
+    # cron entry that runs `Record.create_time_partitions`. Periods and the
+    # schedule use `time_zone` (UTC default); create first partitions in the
+    # migration too, since the entry only fires on its schedule.
     def self.maintain_partitions(table : String | Symbol, *, every period : Symbol = :month, ahead : Int32 = 3,
                                  cron expr : String = "0 0 * * *", time_zone : String | Time::Location | Nil = nil,
                                  name : String? = nil, db : DB::Database? = nil) : Entry
@@ -618,9 +575,7 @@ module Saci
     # Saci::Recurring.configure(store: :db, run_retention: 90.days)
     # ```
     #
-    # `db:` defaults to the primary database; `lock_timeout:` and
-    # `run_retention:` are described on `Recurring::Db`. Options left out
-    # keep their current value.
+    # Options left out keep their current value.
     def self.configure(store : Symbol? = nil, db : DB::Database? = nil,
                        lock_timeout : Time::Span? = nil, run_retention : Time::Span? = nil,
                        time_zone : String | Time::Location | Nil = nil) : Nil
@@ -713,17 +668,11 @@ module Saci
       @@mutex.synchronize { @@running || false }
     end
 
-    # Fires every entry with `next_due <= now` (default `Time.utc`),
-    # inline. Returns the number fired. A fire advances `next_due` past
-    # now first (missed ticks collapse to ONE catch-up run), skips while
-    # its key is already running (single-flight), and reports block
-    # errors through `Saci::Job.report_error` without failing the tick.
-    # Every fire is recorded in the run log.
-    #
-    # With the `:db` store the due slot is claimed in the database first
-    # (see `Recurring::Db`), so across any number of replicas each slot
-    # runs once; a replica that loses the claim picks up the new due time
-    # and skips.
+    # Fires every entry with `next_due <= now`, inline. Returns count fired.
+    # Advances `next_due` past now first (missed ticks collapse to one catch-up),
+    # skips keys already running, and reports block errors via
+    # `Job.report_error`. With `:db`, the slot is claimed in the database so
+    # each slot runs once across replicas; losers refresh and skip.
     def self.run_due(now : Time = Time.utc) : Int32
       db_store = store == :db
       if db_store

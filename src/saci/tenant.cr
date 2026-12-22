@@ -14,28 +14,21 @@ class Fiber
 end
 
 module Saci
-  # Row-level tenant scoping (Rails `acts_as_tenant` style).
+  # Row-level tenant scoping (`acts_as_tenant` style):
   #
   # ```
   # class School < ApplicationRecord
-  #   column id : Int64, primary: true
   #   column municipality_code : String
   #   acts_as_tenant :municipality_code
   # end
   #
-  # Saci::Tenant.with_tenant("1234567") do
-  #   School.count                        # WHERE "schools"."municipality_code" = '1234567'
-  #   School.create!(name: "EMEF Centro") # municipality_code filled in
-  # end
-  #
-  # School.count                                 # raises Saci::Tenant::NoTenantSet
-  # Saci::Tenant.without_tenant { School.count } # every tenant
+  # Saci::Tenant.with_tenant("1234567") { School.count }
+  # Saci::Tenant.without_tenant { School.count }
   # ```
   #
-  # The current tenant lives on the running fiber, so concurrent requests
-  # and jobs never see each other's tenant, and a fiber started with
-  # `spawn` starts without one. The router clears it around every request,
-  # and jobs enqueued inside a tenant run inside the same tenant.
+  # The current tenant lives on the running fiber, so concurrent requests and
+  # jobs never share it; spawned fibers start without one. The router clears it
+  # around requests, and jobs enqueued in a tenant run in the same tenant.
   module Tenant
     alias Id = Int32 | Int64 | String | UUID
 

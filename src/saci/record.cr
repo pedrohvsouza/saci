@@ -68,80 +68,36 @@ class Fiber
 end
 
 module Saci
-  # ActiveRecord-equivalent ORM (crystal-db: SQLite, PostgreSQL, MySQL).
-  #
-  # SQLite works out of the box. PostgreSQL/MySQL need their driver shard
-  # in YOUR app (the framework never requires drivers itself — see below):
-  #
-  # ```yaml
-  # # shard.yml
-  # dependencies:
-  #   pg:
-  #     github: will/crystal-pg
-  #     version: "~> 0.30.0"
-  # ```
-  #
-  # ```
-  # require "pg" # or require "mysql"
-  # Saci::Record.connect("postgres://localhost/myapp")
-  # ```
-  #
-  # Why app-owned? `DB.open` resolves the driver through a virtual dispatch
-  # that links EVERY registered driver's connect path — including pg's
-  # `Digest`-based auth, which cannot link on systems with OpenSSL ≥ 3.2
-  # (removed `EVP_MD_*` symbols; same reason Saci vendors its GCM binding).
-  # Requiring drivers in the framework would break linking for all users
-  # on modern systems, including pure-SQLite ones.
+  # ORM over crystal-db (SQLite, PostgreSQL, MySQL). SQLite works out of the
+  # box; PostgreSQL/MySQL drivers belong in the app because `DB.open` links
+  # every registered driver's connect path, and pg's `Digest`-based auth breaks
+  # linking with OpenSSL >= 3.2.
   #
   # ```
   # Saci::Record.connection = DB.open("sqlite3://./app.db")
-  # #
-  # # class ApplicationRecord < Saci::Record::Base
-  # end
   #
-  # class Post < ApplicationRecord
+  # class Post < Saci::Record::Base
   #   column id : Int64, primary: true
   #   column title : String
   #   column published : Bool
   #   timestamps
-  #
-  #   validates :title, presence: true, max_length: 200
-  #
-  #   belongs_to :user
+  #   validates :title, presence: true
   # end
   #
   # Post.where(published: true).order(title: :asc).limit(10).to_a
   # ```
   #
-  # Adapter notes (SQLite is the reference implementation):
-  # * Placeholders are written `?` everywhere; PostgreSQL queries are
-  #   rewritten to `$1, $2, …` at execution. MySQL uses `?` natively.
-  # * Identifiers are double-quoted on SQLite/PostgreSQL and backticked on
-  #   MySQL (`Record.quote`).
-  # * `Time`/`Bool` bind natively on PostgreSQL/MySQL; on SQLite they are
-  #   stored as RFC3339 text / `0`/`1` (`Record.to_db`).
-  # * Exact `Decimal`/`BigDecimal` money columns bind as their canonical
-  #   decimal string (never Float64). SQLite stores them in TEXT-affinity
-  #   `TEXT_DECIMAL`; PostgreSQL/MySQL use native `NUMERIC`/`DECIMAL`
-  #   (`Record.db_type`).
-  # * Auto-increment PKs: `AUTOINCREMENT` (SQLite), `BIGSERIAL` (PostgreSQL),
-  #   `BIGINT AUTO_INCREMENT` (MySQL). Inserts use `RETURNING` on PostgreSQL
-  #   (`last_insert_id` is unsupported by crystal-pg).
+  # Queries use `?` placeholders (rewritten to `$n` for PostgreSQL); identifiers
+  # are double-quoted or backticked per adapter. Decimals bind as canonical text
+  # on SQLite and native numeric types elsewhere; SQLite stores Time as RFC3339.
   module Record
-    # Public exact-decimal type for `column price : Decimal` /
-    # `column price : Saci::Record::Decimal`. Backed by Crystal's stdlib
-    # `BigDecimal` (arbitrary precision), never by `Float64`.
+    # Exact-decimal type for `column price : Decimal`, backed by stdlib
+    # `BigDecimal` (never `Float64`).
     alias Decimal = BigDecimal
 
-    # Every value a column, condition or assignment may carry.
-    # `Array(String)` covers `:string_array` columns (`column tags :
-    # Array(String)`), stored natively as `TEXT[]` on PostgreSQL and as
-    # JSON text on SQLite/MySQL. `BigDecimal` covers exact `Decimal`
-    # columns (money) after G297 — stored as canonical text on SQLite.
-    # Numeric arrays and `Hash(String, String)` follow the same rule
-    # (native `INTEGER[]`/`HSTORE` on PostgreSQL, JSON text elsewhere);
-    # `UUID` is native on PostgreSQL and canonical text elsewhere. Custom
-    # column types are stored in their registered converter's database form.
+    # Every value a column, condition or assignment may carry. Arrays and
+    # hashes use native types on PostgreSQL and JSON text elsewhere; custom
+    # column types use their registered converter's database form.
     alias Value = String | Int16 | Int32 | Int64 | Float32 | Float64 | Bool | Time | Bytes | UUID | Array(String) | Array(Int32) | Array(Int64) | Array(Float64) | Hash(String, String) | BigDecimal | Nil
 
     # Database adapters, detected from the connection URL scheme
@@ -155,10 +111,8 @@ module Saci
     class RecordNotSaved < Exception
     end
 
-    # Raised by `Base#throw_abort` (Rails `throw :abort`) to halt a save or
-    # destroy from a `before_*` or `around_*` callback. `save`/`destroy`
-    # rescue it and return false; app code never sees it unless it is
-    # raised after the database write (from an `after_*` callback).
+    # Raised by `Base#throw_abort` from a `before_*`/`around_*` callback to
+    # halt save or destroy; they rescue it and return false.
     class CallbackAbort < Exception
       def initialize
         super("throw_abort was called outside a before_* or around_* callback (the record was already written)")
@@ -170,16 +124,16 @@ module Saci
     class RecordNotDestroyed < Exception
     end
 
-    # Raised by `dependent: :restrict_with_exception` when a record still
-    # has dependent children at destroy time (Rails-compatible).
+    # Raised by `dependent: :restrict_with_exception` when a record still has
+    # dependent children at destroy time.
     class DeleteRestrictionError < Exception
     end
 
     class UnknownAttributeError < Exception
     end
 
-    # Raised when a single-table inheritance row names a `type` that is not
-    # a loaded subclass of the queried model (Rails `SubclassNotFound`).
+    # Raised when an STI row's `type` is not a loaded subclass of the queried
+    # model.
     class SubclassNotFound < Exception
     end
 
@@ -201,19 +155,14 @@ module Saci
 
     # Open transactions: (database, connection) pairs stored on the fiber, so
     # concurrent fibers never share one and nested blocks reuse the right
-    # database's transaction. Entries push/pop symmetrically — no leaks.
+    # database's transaction.
 
-    # Named databases. `"primary"` is the default; `connection=` assigns it.
-    # Additional databases (other SQLite files, …) are registered explicitly:
-    #
-    # ```
-    # Saci::Record.establish_connection("analytics", "sqlite3://./db/analytics.db")
-    # ```
+    # Named databases (`"primary"` is the default); additional databases are
+    # registered with `establish_connection`.
     @@databases = Atomic(Hash(String, DB::Database)).new({} of String => DB::Database)
     @@databases_mutex = Mutex.new
 
-    # Connection URLs per database name (adapter detection; see
-    # `adapter_for_url`).
+    # Connection URLs per database name (adapter detection).
     @@database_urls = {} of String => String
     @@database_adapters = Atomic(Hash(String, Adapter)).new({} of String => Adapter)
     @@database_urls_mutex = Mutex.new
@@ -245,7 +194,7 @@ module Saci
       end
     end
 
-    # Adapter of a named database (`:sqlite` when nothing was recorded for it).
+    # Adapter of a named database (`:sqlite` when nothing was recorded).
     def self.adapter_for_name(name : String) : Adapter
       if adapter = @@database_adapters.get(:acquire)[name]?
         return adapter
@@ -267,10 +216,8 @@ module Saci
       end
     end
 
-    # Adapter behind a live handle. Registered connections use their
-    # recorded URL; an unregistered `DB.open(url)` is detected from the URI
-    # it was opened with; transaction connections resolve to their owning
-    # database (and pooled connections to their context database).
+    # Adapter behind a live handle, resolved from the recorded URL, the URI it
+    # was opened with, or its owning database.
     def self.adapter_of(db : DB::Database | DB::Connection) : Adapter
       if db.is_a?(DB::Database)
         snapshot = @@databases.get(:acquire)
@@ -349,9 +296,8 @@ module Saci
       size
     end
 
-    # Quotes an identifier for the adapter (`"x"` on SQLite/PostgreSQL,
-    # `` `x` `` on MySQL). A dotted name is schema-qualified and each part
-    # is quoted on its own: `"staging.sectors"` renders `"staging"."sectors"`.
+    # Quotes an identifier for the adapter; a dotted name is schema-qualified
+    # and each part quoted on its own: `"staging.sectors"` -> `"staging"."sectors"`.
     def self.quote(name : String | Symbol, adapter : Adapter = :sqlite) : String
       q = adapter == :mysql ? '`' : '"'
       s = name.is_a?(String) ? name : name.to_s
@@ -378,9 +324,8 @@ module Saci
       name.to_s.gsub('.', '_')
     end
 
-    # Rewrites `?` placeholders to `$1, $2, …` for PostgreSQL; all other
-    # adapters use `?` natively. Only applies to SQL text — bound values
-    # are never touched. `?` inside single-quoted literals is left alone.
+    # Rewrites `?` placeholders to `$1, $2, ...` for PostgreSQL, leaving `?`
+    # inside single-quoted literals alone.
     def self.apply_placeholders(sql : String, adapter : Adapter) : String
       return sql unless adapter == :postgres
       return sql unless sql.includes?('?')
@@ -428,11 +373,9 @@ module Saci
       end
     end
 
-    # `SET search_path TO ...` on every connection of a PostgreSQL pool
-    # (current and future ones). `path` is a list of schema names or a
-    # comma-separated string (`"staging, public"`). A `search_path` URL
-    # parameter (`postgres://…/app?search_path=staging,public`) applies
-    # this automatically.
+    # `SET search_path TO ...` on every connection of a PostgreSQL pool. `path`
+    # is an array or comma-separated string; a `search_path` URL parameter
+    # applies this automatically.
     def self.apply_search_path(db : DB::Database, path : String | Array(String)) : Nil
       sql = search_path_sql(path)
       db.setup_connection { |conn| conn.exec(sql) }
@@ -454,17 +397,8 @@ module Saci
       db.query(apply_placeholders(sql, adapter_of(db)), args: args) { |rs| yield rs }
     end
 
-    # Runs one or more SQL statements without bind values. PostgreSQL uses
-    # the simple query protocol, so multi-statement scripts, `DO` blocks
-    # and function bodies run as-is; SQLite runs the script through
-    # `sqlite3_exec` and MySQL executes each statement after splitting.
-    #
-    # ```
-    # Saci::Record.exec_script(db, <<-SQL)
-    # CREATE TABLE events (id BIGSERIAL PRIMARY KEY);
-    # CREATE INDEX events_id_idx ON events (id);
-    # SQL
-    # ```
+    # Runs one or more SQL statements without bind values (PostgreSQL simple
+    # query protocol, SQLite `sqlite3_exec`, MySQL split statements).
     def self.exec_script(db : DB::Database | DB::Connection, sql : String) : Nil
       if db.is_a?(DB::Connection)
         exec_script_on(db, sql)
@@ -503,8 +437,7 @@ module Saci
     end
 
     # Splits a SQL script on top-level semicolons without touching quoted
-    # strings, identifiers or comments (used where the driver has no
-    # multi-statement protocol).
+    # strings, identifiers or comments.
     private def self.split_sql_statements(sql : String) : Array(String)
       statements = [] of String
       current = String::Builder.new
@@ -577,11 +510,8 @@ module Saci
       db.scalar(apply_placeholders(sql, adapter_of(db)), args: args)
     end
 
-    # Fiber-local default-database override (`connected_to`).
-
-    # `search_path:` (PostgreSQL only) sets the schema search path of
-    # every pooled connection, like a `?search_path=staging,public` URL
-    # parameter: `establish_connection("etl", url, search_path: ["staging", "public"])`.
+    # Registers a named database. `search_path:` (PostgreSQL only) sets the
+    # schema search path of every pooled connection.
     def self.establish_connection(name : String, url : String, search_path : String | Array(String) | Nil = nil) : DB::Database
       adapter = adapter_for_url(url) # fail fast on unknown schemes
       if search_path && adapter != :postgres
@@ -665,10 +595,8 @@ module Saci
       end
     end
 
-    # Re-points the primary database without running connection tuning.
-    # Used by test helpers that restore their own database while another
-    # connection/transaction may be active (tuning would deadlock on the
-    # pool mutex in that situation).
+    # Re-points the primary database without connection tuning (test helpers
+    # restore it while a connection/transaction may be active).
     def self.assign_primary(db : DB::Database) : Nil
       cancel_pending_app_connection
       adapter = adapter_of_handle(db)
@@ -728,12 +656,9 @@ module Saci
       tx_for_database(db) || db
     end
 
-    # Enforce foreign keys on Saci-managed SQLite connections (SQLite
-    # leaves `PRAGMA foreign_keys` off by default, silently ignoring
-    # `foreign_key: true`). Set to false before connecting to opt out; an
-    # explicit `?foreign_keys=` URL param always wins, whether the URL went
-    # through `connect`/`establish_connection` or `DB.open` before
-    # `connection=` (the database's own URI is recorded when it is opened).
+    # Enforce foreign keys on Saci-managed SQLite connections (SQLite defaults
+    # off, silently ignoring `foreign_key: true`). Set false before connecting
+    # to opt out; an explicit `?foreign_keys=` URL param always wins.
     class_property sqlite_foreign_keys : Bool = true
 
     # Enables the per-model SQL text cache. Disable for differential tests or
@@ -741,11 +666,9 @@ module Saci
     class_property sql_cache_enabled : Bool = true
 
     private def self.apply_sqlite_tuning(db : DB::Database, url : String?) : Nil
-      # SQLite tuning for web workloads, applied to every pooled connection
-      # (existing and future): WAL lets readers proceed during writes,
-      # busy_timeout makes concurrent writers wait instead of failing.
-      # The database's own URI wins over a URL recorded for its name (a
-      # stale one from an earlier `connect`, when `connection=` replaces it).
+      # SQLite tuning per pooled connection: WAL lets readers proceed during
+      # writes, busy_timeout makes writers wait instead of failing. The
+      # database's own URI wins over a URL recorded for its name.
       uri = db.saci_uri || url.try { |u| URI.parse(u) }
       explicit_fks = uri.try(&.query_params.has_key?("foreign_keys")) || false
       enforce_fks = sqlite_foreign_keys && !explicit_fks
@@ -756,20 +679,17 @@ module Saci
       end
     end
 
-    # Block runs inside a transaction (reuses the current one for the same
-    # database if nested in the same fiber). Raise to roll back
-    # (`DB::Rollback` rolls back silently and returns nil, like
-    # ActiveRecord::Rollback). No atomicity across databases.
-    # `after_commit` model callbacks registered inside the block are
-    # deferred: they run after the outermost commit and are discarded on
-    # rollback.
+    # Runs the block inside a transaction (reuses the current one for the same
+    # database in this fiber). Raise to roll back (`DB::Rollback` rolls back
+    # silently and returns nil). `after_commit` callbacks registered inside are
+    # deferred until outermost commit and discarded on rollback. No cross-database
+    # atomicity.
     def self.transaction(&block : DB::Connection -> T) : T? forall T
       transaction_on(connection, &block)
     end
 
-    # `checkout` pins the transaction to a connection already checked out
-    # of `db` (for per-connection setup that must run outside a
-    # transaction, like SQLite `PRAGMA foreign_keys`).
+    # `checkout` pins the transaction to a connection already checked out of
+    # `db` (for per-connection setup outside a transaction).
     def self.transaction_on(db : DB::Database | DB::Connection, checkout : DB::Connection? = nil, &block : DB::Connection -> T) : T? forall T
       if db.is_a?(DB::Connection)
         block.call(db)
@@ -842,11 +762,8 @@ module Saci
       end
     end
 
-    # Deferred `after_commit` hooks for this fiber. Each entry records the
-    # database it belongs to so per-database commits/rollbacks only affect
-    # their own hooks.
-    # Registers a hook to run when the current outermost transaction on
-    # `db` commits (call only while inside that transaction).
+    # Registers a hook to run when the current outermost transaction on `db`
+    # commits (call only inside it). Hooks are fiber-local per database.
     def self.defer_after_commit(db : DB::Database, &block : -> Nil) : Nil
       fiber = Fiber.current
       hooks = fiber.__saci_after_commit_hooks
@@ -915,9 +832,8 @@ module Saci
       end
     end
 
-    # Coerces input into the exact `BigDecimal` type used by `Decimal`
-    # columns. Accepts strings, all numeric types (including Float64/Int
-    # inputs, converted through their decimal text) and nil.
+    # Coerces input into `BigDecimal` for `Decimal` columns; accepts strings,
+    # numeric types (through decimal text) and nil.
     def self.to_decimal(v : Object) : BigDecimal?
       case v
       when Nil        then nil
@@ -940,7 +856,7 @@ module Saci
     end
 
     # Parses a decimal stored as text (SQLite `TEXT_DECIMAL`) or a driver's
-    # numeric representation (`PG::Numeric#to_s` is exact).
+    # numeric representation.
     def self.parse_decimal?(s : String) : BigDecimal?
       return nil if s.strip.empty?
       BigDecimal.new(s.strip)
@@ -960,23 +876,12 @@ module Saci
       end
     end
 
-    # Converts user input into a DB-safe bind value. SQLite stores `Bool`
-    # as `0`/`1` and `Time` as RFC3339 text; PostgreSQL/MySQL bind both
-    # natively through their drivers. `Array(String)` (for `:string_array`
-    # columns) binds natively on PostgreSQL (`TEXT[]`) and is JSON-encoded
-    # to text elsewhere.
-    #
-    # `Decimal`/`BigDecimal` (exact money) binds as its canonical decimal
-    # string on every adapter. SQLite stores it in a `TEXT_DECIMAL` column
-    # (TEXT affinity preserves every digit; NUMERIC affinity would coerce
-    # through REAL); PostgreSQL/MySQL parse the string into their native
-    # NUMERIC/DECIMAL type without a Float64 round-trip.
-    #
-    # `UUID` binds natively on PostgreSQL and as its canonical lowercase
-    # text elsewhere. Numeric arrays bind as PG arrays on PostgreSQL and
-    # JSON text elsewhere; `Hash(String, String)` binds as an `hstore`
-    # literal on PostgreSQL and JSON text elsewhere. Values of a type
-    # added with `register_type` go through that type's `to_db`.
+    # Converts user input into a DB-safe bind value: SQLite stores Bool as
+    # 0/1 and Time as RFC3339 text; arrays/hashes bind natively on PostgreSQL
+    # (`TEXT[]`/`hstore`) and as JSON text elsewhere. `Decimal` binds as
+    # canonical text (SQLite `TEXT_DECIMAL` avoids REAL coercion; PostgreSQL/
+    # MySQL parse into NUMERIC/DECIMAL). `UUID` is native on PostgreSQL, text
+    # elsewhere. Registered types go through their `to_db`.
     def self.to_db(v : Object, adapter : Adapter = :sqlite) : Value
       case v
       when Nil                                           then nil
@@ -997,8 +902,8 @@ module Saci
       end
     end
 
-    # Rails-like blank? for validation gating (`allow_blank`): nil, false
-    # and empty/whitespace strings (or empty arrays/blobs) are blank.
+    # Blank for validation gating (`allow_blank`): nil, false, empty/whitespace
+    # strings, empty arrays/blobs.
     def self.blank?(v : Value) : Bool
       case v
       when Nil    then true
@@ -1070,15 +975,9 @@ module Saci
       end
     end
 
-    # Logical column types (migration DSL) per adapter.
-    #
-    # `enum_values`/`enum_type` serve `:enum` columns (PostgreSQL needs the
-    # standalone type name; MySQL renders `ENUM(...)` inline; SQLite stores
-    # `TEXT`). `precision`/`scale` serve `:decimal` (exact money, default
-    # `NUMERIC(38,18)` / `DECIMAL(38,18)`; SQLite uses the TEXT-affinity
-    # `TEXT_DECIMAL` so values are never coerced through REAL) and
-    # `precision` (0..6) alone serves `:datetime` (`TIMESTAMP(p)` on
-    # PostgreSQL, `DATETIME(fsp)` on MySQL, ignored on SQLite).
+    # Logical column types (migration DSL) per adapter. `enum_values`/
+    # `enum_type` serve `:enum`; `precision`/`scale` serve exact `:decimal`
+    # (`TEXT_DECIMAL` on SQLite); `precision` alone serves `:datetime`.
     def self.db_type(logical : Symbol, adapter : Adapter, enum_values : Array(String)? = nil, enum_type : String? = nil, precision : Int32? = nil, scale : Int32? = nil) : String
       case logical
       when :string   then "VARCHAR(255)"
@@ -1172,11 +1071,9 @@ module Saci
       exec_compat(db, "UPDATE #{quote(table, ad)} SET #{sets} WHERE #{quote(pk, ad)} = ?", vals)
     end
 
-    # -- single-table inheritance registry ---------------------------------
-    # Every concrete STI model registers its class name, the names of its
-    # ancestors, a factory and its columns from `Base.inherited`. Queries
-    # use it to list a model's subclasses (`WHERE type IN (...)`) and to
-    # instantiate each row as the class its `type` column names.
+    # Every concrete STI model registers its name, ancestors, factory and
+    # columns from `Base.inherited`; queries list subclasses (`WHERE type IN`)
+    # and instantiate rows as the class the `type` column names.
     struct StiClass
       getter name : String
       getter ancestors : Array(String)
@@ -1209,18 +1106,9 @@ module Saci
       end
     end
 
-    # -- polymorphic registry ---------------------------------------------
-    # `belongs_to ... polymorphic: true` stores `<name>_type` (class name)
-    # + `<name>_id` and resolves through these batch fetchers. Every model
-    # auto-registers itself via `Base.inherited` (full name + demodulized
-    # short name), so `has_many ... as: :notifiable` targets resolve
-    # without extra wiring. Custom type strings can be registered manually:
-    #
-    # ```
-    # Saci::Record.register_polymorphic("Comment") { |ids| Comment.where(...).to_a.map(&.as(Base)) }
-    # ```
-    # Auto-registered model classes are stored as class objects and turned
-    # into a fetcher only when polymorphic resolution asks for them.
+    # `belongs_to ... polymorphic: true` stores `<name>_type` + `<name>_id`
+    # and resolves through these batch fetchers. Models auto-register via
+    # `Base.inherited`; custom types use `register_polymorphic`.
     struct PolymorphicModelEntry
       getter klass : Base.class
 
@@ -1296,14 +1184,10 @@ module Saci
       h
     end
 
-    # Reads one result column of unknown type (raw `select` expressions,
-    # aggregates, group keys) into a `Value`. Exact decimals (`PG::Numeric`
-    # on PostgreSQL, `BigDecimal` elsewhere) become `BigDecimal` without a
-    # Float64 round-trip so money aggregates keep every digit. Anything the
-    # drivers return outside `Value` (and not a numeric) degrades to its
-    # string form. crystal-pg decodes `json`/`jsonb` as `JSON::PullParser`
-    # — consume it to its raw source text (not `to_s`, which is the
-    # parser's inspect).
+    # Reads one result column of unknown type into a `Value`. Exact decimals
+    # (`PG::Numeric`, `BigDecimal`) become `BigDecimal` without Float64;
+    # other driver types degrade to their string form. crystal-pg decodes
+    # `json`/`jsonb` as `JSON::PullParser`, consumed to raw source text.
     def self.read_generic(rs : DB::ResultSet) : Value
       case v = rs.read
       when Value
@@ -1320,13 +1204,9 @@ module Saci
       end
     end
 
-    # Reads one column from a result set given the declared column type.
-    # Native drivers return native values (real booleans/timestamps/ints);
-    # SQLite returns the text/int encodings `to_db` produced.
-    #
-    # String-backed columns (`String`, `JSON`) on PostgreSQL are read
-    # untyped: `json`/`jsonb` arrive as `JSON::PullParser` (which
-    # `read(String?)` rejects), so convert here instead.
+    # Reads one column given its declared type. Native drivers return native
+    # values; SQLite returns the text/int encodings `to_db` produced. On
+    # PostgreSQL, `json`/`jsonb` arrive as `JSON::PullParser`, converted here.
     def self.read_typed(rs : DB::ResultSet, col_type : String, adapter : Adapter = :sqlite) : Value
       case col_type
       when "Bool"
@@ -1338,9 +1218,8 @@ module Saci
         adapter == :sqlite ? rs.read(Int64?) : rs.read(Int32?)
       when "Float64" then rs.read(Float64?)
         # Exact decimal. SQLite stores canonical text (`TEXT_DECIMAL`);
-        # crystal-pg decodes NUMERIC as `PG::Numeric`, whose `#to_s` is exact
-        # (no Float64 round-trip); crystal-mysql decodes DECIMAL as Float64
-        # (driver limitation — see the G297 notes), so convert through text.
+        # crystal-pg decodes NUMERIC as exact `PG::Numeric`; crystal-mysql
+        # decodes DECIMAL as Float64, so convert through text.
       when "Decimal"
         case v = rs.read
         when Nil        then nil

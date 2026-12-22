@@ -4,41 +4,21 @@ require "./record"
 require "./pagination"
 
 module Saci
-  # Ransack-style filtering (G303).
+  # Search/filter builder over `Record::Query`.
   #
   # ```
-  # class Post < Saci::Record::Base
-  #   searchable_attributes :title, :status, :views, :created_at
-  # end
-  #
   # search = Saci::Search.new(Post, params)
   # search.result # => Record::Query(Post)
   # search.sort("views desc").result
-  # search.page # => Saci::Pagination::Page(Post)
-  #
-  # # Same thing through the generated class helper:
-  # Post.search(params).page
+  # search.page # => Pagination::Page(Post)
   # ```
   #
-  # Params are accepted as `Saci::Params`, `Hash(String, String)`,
-  # `Hash(String, JSON::Any)`, `JSON::Any`, or nil. Both the nested
-  # `q[name_cont]=x` spelling (as parsed by `Saci::Params`) and a flat
-  # JavaScript-friendly hash are handled.
-  #
-  # Supported predicates:
-  # `_eq`, `_not_eq`, `_cont`, `_start`, `_end`, `_gt`, `_gteq`, `_lt`,
-  # `_lteq`, `_in`, `_null`, `_present`, `_matches`, `_does_not_match`.
-  # `q[s]` accepts `"created_at desc"` or a comma-separated list.
-  #
-  # Identifier safety: an attribute must be in the model's
-  # `searchable_attributes`/`ransackable_attributes` whitelist *and* be a
-  # real column. Names are quoted with `Saci::Record.quote`; values are
-  # always bound. Unknown attributes/predicates are ignored, never
-  # interpolated into SQL.
-  #
-  # `searchable_attributes` defaults to every model column. Declare it
-  # explicitly to hide sensitive columns. The primary key is always
-  # searchable so `q[id_in]=...` works.
+  # Params accept `Saci::Params`, string/JSON hashes, `JSON::Any`, or nil;
+  # nested `q[name_cont]=x` and flat hashes work. Predicates: `_eq`,
+  # `_not_eq`, `_cont`, `_start`, `_end`, `_gt`, `_gteq`, `_lt`, `_lteq`,
+  # `_in`, `_null`, `_present`, `_matches`, `_does_not_match`. Attributes must
+  # be real columns in `searchable_attributes` (defaults to all columns); names
+  # are quoted, values bound, and unknown attributes/predicates ignored.
   class Search(T)
     SUFFIXES = [
       "does_not_match",
@@ -98,8 +78,8 @@ module Saci
       @query.first.nil?
     end
 
-    # Explicit sort. A plain name uses `dir`; a string containing spaces or
-    # commas is parsed as Ransack's `q[s]` ("views desc, id asc").
+    # Explicit sort. A plain name uses `dir`; a string with spaces or commas is
+    # parsed as `q[s]` ("views desc, id asc").
     def sort(value : String | Symbol, dir : Symbol = :asc) : self
       text = value.to_s
       if text.includes?(' ') || text.includes?(',')
@@ -235,7 +215,6 @@ module Saci
       flat = {} of String => String
       case params
       when Nil
-        # no filters
       when Saci::Params
         if query = params.dig("q")
           flatten_json(query, "q", flat)
@@ -333,13 +312,11 @@ module Saci
     end
   end
 
-  # Alias type for callers that prefer the `Filter` spelling.
   class Filter(T) < Search(T)
   end
 end
 
-# Model-facing macros/helpers. `searchable_attributes` and its Ransack-ish
-# alias both generate the same class method used by `Saci::Search`.
+# Model-facing search DSL.
 class Saci::Record::Base
   macro searchable_attributes(*names)
     def self.__saci_searchable_attributes : Array(String)
