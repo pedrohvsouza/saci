@@ -77,12 +77,13 @@ Defaults:
   the singular association name, `tag`); `source_type:` filters
   polymorphic join rows by type.
 - `has_many :notes, as: :notable` targets `Note` columns `notable_id` and
-  `notable_type`; the type value is the owner's class name.
+  `notable_type`; the type value is the owner's class name. `has_one
+  :note, as: :notable` is the single-record form.
 - `belongs_to :notable, polymorphic: true` reads `notable_type` and
   `notable_id` and resolves any registered model (every model registers
-  itself). `joins` and `eager_load` cannot join a polymorphic `belongs_to`
-  and raise `ArgumentError`; `includes` supports it by grouping ids by
-  type.
+  itself). `joins` cannot join a polymorphic `belongs_to` and raises
+  `ArgumentError`; `includes` loads it by grouping ids by type, and
+  `eager_load` falls back to that same preload.
 - `has_and_belongs_to_many :tags` uses a join table with no model class;
   see [HABTM](#has_and_belongs_to_many).
 
@@ -126,7 +127,7 @@ Writers:
 | `through:` | nil | `has_many`, `has_one` | Join association to traverse |
 | `source:` | singular association name | through | Association on the join model |
 | `source_type:` | nil | through | Filter polymorphic join rows by type |
-| `as:` | nil | `has_many` | Polymorphic foreign key/type prefix |
+| `as:` | nil | `has_many`, `has_one` | Polymorphic foreign key/type prefix |
 | `polymorphic:` | nil | `belongs_to` | Use `<name>_type` and `<name>_id` |
 | `dependent:` | nil | `has_many`, `has_one` | `:destroy`, `:delete_all`, `:nullify`, `:restrict_with_exception` |
 | `counter_cache:` | nil | `belongs_to` | `true` or a column name |
@@ -247,7 +248,8 @@ Avoid N+1 queries by preloading:
 Post.includes(:author, :comments).to_a
 Post.includes(comments: :author).where(published: true).to_a
 Post.preload(:author)                         # alias of includes
-Post.eager_load(:author, :comments).to_a      # one query, INNER JOIN
+Post.eager_load(:author, :comments).to_a      # one query, LEFT OUTER JOIN
+Post.eager_load(comments: :author).to_a       # nested
 ```
 
 - `includes` and `preload` load associated records in batched extra
@@ -256,14 +258,19 @@ Post.eager_load(:author, :comments).to_a      # one query, INNER JOIN
   association names raise `ArgumentError`; through chains and polymorphic
   targets are batched. Preloaded records are attached to each owner's
   association cache so readers return them without SQL.
-- `eager_load` adds an `INNER JOIN` and reads the associated columns from
-  the same result set in one query. It works with `belongs_to`, `has_one`
-  and `has_many`; `has_many` rows are merged back to one owner record,
-  duplicate owners are removed, and rows without a matching association
-  are omitted because the join is inner. It falls back to `joins` plus a
-  separate preload for through and polymorphic associations, targets with
-  a default scope or STI, a table already joined in the query, custom
-  `select`/`group`/`distinct`, and a `has_many` with `limit`/`offset`.
+- `eager_load` adds a `LEFT OUTER JOIN` and reads the associated columns
+  from the same result set in one query. It works with `belongs_to`,
+  `has_one` and `has_many`; `has_many` rows are merged back to one owner
+  record and duplicate owners are removed. Owners without a match are
+  kept: a missing `belongs_to`/`has_one` reads as nil and a missing
+  `has_many` as an empty collection, without a query. A condition on the
+  joined table (`where(comments: {approved: true})`) still filters owners
+  and loads only matching targets. `limit`/`offset` and `count` apply to
+  owner records, not joined rows. The nested hash form
+  (`eager_load(comments: :author)`) joins the first level and preloads the
+  nested one. Through chains, polymorphic `belongs_to`, targets with a
+  default scope or STI, a table already joined in the query, and custom
+  `select`/`group`/`distinct` fall back to a separate preload.
 - `without(:assoc)` drops an association from `includes`/`eager_load`; it
   does not remove `joins`.
 - `includes` on an association getter (`post.comments.includes(:author)`)
@@ -277,8 +284,11 @@ child is loaded through a plain `has_many` or `has_one` (lazily or through
 the owner is filled from the owner record, so `post.comments.each(&.post)`
 runs no extra query. A polymorphic `belongs_to` is filled when the type
 and id match. If the foreign key or type changes, the cached inverse is
-ignored and the next read queries SQL. A `has_many :through` does not
-fill a target inverse.
+ignored and the next read queries SQL. Through associations reuse the
+loaded join records, so `author.comments.each { |c| c.post.author }` runs
+no extra queries. Preloading a `belongs_to` never fills the target's
+`has_many`: the loaded batch is not the whole collection, so
+`comment.post.comments` still queries.
 
 ## Autosave
 

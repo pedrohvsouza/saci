@@ -26,13 +26,11 @@ Saci::Record.connect(db_url)
 `"primary"` database and records its adapter. `Record.establish_connection(name,
 url, search_path: nil)` registers any named database and returns the
 `DB::Database`; passing `"primary"` replaces the primary. `Record.connection
-= DB.open(url)` assigns a primary handle directly (this is the path used
-for `DB.open("sqlite3::memory:")`, because `Record.connect` expects a
-`sqlite3://` URL scheme). Assigning a closed database raises
+= DB.open(url)` assigns a primary handle directly. Assigning a closed database raises
 `ArgumentError`. For PostgreSQL and MySQL, use `Record.connect` or
 `Record.establish_connection`: `connection=` currently classifies a
 previously unseen primary handle as SQLite and runs SQLite pragmas on it.
-`Record.adapter_for_url` detects `sqlite3://`,
+`Record.adapter_for_url` detects `sqlite3:` (including `sqlite3::memory:`),
 `postgres://`/`postgresql://` and `mysql://` and raises `ArgumentError` for
 any other scheme before opening anything.
 
@@ -96,12 +94,15 @@ files.
 | PostgreSQL | `postgres://user:password@host:5432/app` or `postgresql://...` | `?search_path=staging,public` (also `search_path:` option); driver options include `sslmode` (`disable`, `allow`, `prefer`, `require`, `verify-ca`, `verify-full`), `application_name`, `replication`, and libpq-style `host`/`port` parameters; requires `require "pg"` in the app |
 | MySQL | `mysql://user:password@host:3306/app` | `ssl-mode` (`Disabled`, `Preferred`, `Required`, `VerifyCA`, `VerifyIdentity`), `ssl-key`, `ssl-cert`, `ssl-ca`, `encoding`, `database` query parameter; requires `require "mysql"` and a server accepting `mysql_native_password` |
 
-An in-memory SQLite database for tests or throwaway programs is opened
-with `Saci::Record.connection = DB.open("sqlite3::memory:")`:
+An in-memory SQLite database for tests or throwaway programs:
 
 ```crystal
-Saci::Record.connection = DB.open("sqlite3::memory:")
+Saci::Record.connect("sqlite3::memory:")
 ```
+
+Every SQLite connection to `:memory:` is a separate, empty database, so
+`Record.connect` gives in-memory URLs a single-connection pool
+(`max_pool_size=1`) unless the URL sets one.
 
 SQLite tuning: `Record.connect`/`establish_connection` and
 `Record.connection=` install a setup hook on every current and future

@@ -227,6 +227,8 @@ Post.joins("INNER JOIN users u ON u.id = posts.user_id")
 Post.includes(:user).includes(comments: :user)
 Post.preload(:user)                        # alias of includes
 Post.eager_load(:user)
+Post.eager_load(comments: :user)
+Post.eager_load(:comments).where(comments: {approved: true})
 Post.includes(:comments).without(:comments)
 ```
 
@@ -243,14 +245,18 @@ Post.includes(:comments).without(:comments)
   Through chains issue one query per level; polymorphic `belongs_to`
   preloads group ids by type. See [Associations](associations.md) for the
   full loading behavior and [N+1 detection](n-plus-one.md).
-- `eager_load(:assoc)` adds an `INNER JOIN` and reads the associated
+- `eager_load(:assoc)` adds a `LEFT OUTER JOIN` and reads the associated
   columns from the same result set in one query. `has_many` rows are
-  merged back into their owner record. Rows without a matching association
-  are left out because the join is inner. It falls back to `joins` plus a
-  separate preload for through and polymorphic associations, targets with
-  a default scope or single-table inheritance, a target table already in
-  the query, custom `select`/`group`/`distinct`, and a `has_many` combined
-  with `limit`/`offset`.
+  merged back into their owner record. Owners without a match are kept
+  (nil or an empty collection); add `where("comments.id IS NOT NULL")`, or
+  use `joins(:comments).includes(:comments)`, to keep only owners that
+  have one. A hash condition on the joined table filters owners and the
+  loaded targets. `limit`/`offset` and `count` count owners, not joined
+  rows. The nested form `eager_load(comments: :user)` joins the first
+  level and preloads the next. Through chains, polymorphic `belongs_to`,
+  targets with a default scope or single-table inheritance, a target
+  table already in the query, and custom `select`/`group`/`distinct` fall
+  back to a separate preload.
 - `without(:assoc)` removes an association from `includes` and
   `eager_load`; it does not remove SQL joins. `references` is a no-op
   marker retained for Rails compatibility.
