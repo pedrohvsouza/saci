@@ -3,7 +3,7 @@ require "set"
 
 module Saci
   module Testing
-    # YAML fixture loader (Rails `fixtures :users` equivalent).
+    # YAML fixture loader.
     #
     # A fixture file is named after its table and contains one mapping per
     # fixture label:
@@ -559,7 +559,7 @@ module Saci
         )
       end
 
-      # Alias matching Rails' spelling.
+      # Alias for `load_fixtures`.
       macro fixtures(*tables, path = nil, delete_existing = true)
         {% names = [] of StringLiteral %}
         {% for table in tables %}{% names << table.id.stringify %}{% end %}

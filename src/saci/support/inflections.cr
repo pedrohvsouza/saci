@@ -1,7 +1,5 @@
-# Rails-style inflections, layered onto `Saci::Record::Inflector` without
-# editing the ORM-owned file. The original `pluralize`/`underscore`/
-# `tableize` remain the base rules; this file adds the rest of the Rails
-# vocabulary plus a small irregular table.
+# Additional inflections layered onto `Saci::Record::Inflector`: extra word
+# rules plus a small irregular table.
 #
 # `constantize` is intentionally not provided: Crystal has no runtime
 # constant lookup/eval. Use a case/when registry or a macro in application

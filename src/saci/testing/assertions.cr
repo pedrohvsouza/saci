@@ -1,6 +1,6 @@
 module Saci
   module Testing
-    # Rails-style assertion helpers for mailer deliveries, job enqueues and
+    # Assertion helpers for mailer deliveries, job enqueues and
     # performances, cable broadcasts/streams, value changes and query
     # counts. Included into `Object` by `saci/testing.cr`, so they are
     # available inside `it` blocks without a receiver.

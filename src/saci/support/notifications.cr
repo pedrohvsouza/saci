@@ -15,7 +15,7 @@ class Fiber
 end
 
 module Saci
-  # ActiveSupport::Notifications-style instrumentation.
+  # Named-event instrumentation.
   #
   # ```
   # sub = Saci::Notifications.subscribe("sql.saci") do |event|
@@ -210,8 +210,8 @@ module Saci
     end
   end
 
-  # Rails 8.1 `Rails.event` facade: ad-hoc structured events with context and
-  # fiber-local tags. Shares the `Saci::Notifications` subscriber registry, so
+  # Ad-hoc structured events with context and fiber-local tags. Shares the
+  # `Saci::Notifications` subscriber registry, so
   # one subscription can observe both instrumented spans and `.notify` calls.
   class EventReporter
     def notify(name : String, payload : Notifications::Payload = Notifications::Payload.new) : Nil

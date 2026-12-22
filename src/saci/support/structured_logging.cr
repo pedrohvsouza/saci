@@ -125,7 +125,7 @@ module Saci
   # Timestamp format of text log lines: `2026/11/14 03:15:02.494236`.
   LOG_TIME_FORMAT = "%Y/%m/%d %H:%M:%S.%6N"
 
-  # Derives Rails-style model/operation labels (for example
+  # Derives model/operation labels (for example
   # `UserAccess Load` or `Sector Create`) from SQL statements for text query
   # logs. Runs only when a query log entry is actually formatted, so paths
   # that do not format SQL logs pay no cost.
@@ -495,8 +495,8 @@ module Saci
 
   # Text formatter for terminal logs:
   # `2026/11/14 03:15:02.494236 INFO  saci: Completed 200 in 1.2ms | ...`.
-  # Query entries (source `saci.sql`) render Rails-style, with the
-  # statement colored by kind.
+  # Query entries (source `saci.sql`) include model/operation labels and are
+  # colored by statement kind.
   class TextLogFormatter
     include ::Log::Formatter
 
@@ -570,7 +570,7 @@ module Saci
       end
     end
 
-    # Rails' palette: reads blue, inserts green, updates yellow, deletes
+    # Palette: reads blue, inserts green, updates yellow, deletes
     # and rollbacks red, transactions cyan, everything else purple.
     private def sql_color(sql : String) : String
       bytes = sql.to_slice
@@ -671,7 +671,7 @@ module Saci
     @@spec_log = nil
   end
 
-  # Logger that fans out to several sinks (Rails `BroadcastLogger`). This is a
+  # Logger that fans out to several sinks. This is a
   # standalone facade (not a `::Log` subclass) so `Saci.logger` keeps working
   # through a small union type.
   class BroadcastLogger
