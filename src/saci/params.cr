@@ -313,7 +313,11 @@ module Saci
           capacity += count_encoded_pairs(raw)
         end
       end
-      data = Hash(String, JSON::Any).new(initial_capacity: capacity)
+      data = if capacity >= 8
+               Hash(String, JSON::Any).new(initial_capacity: capacity)
+             else
+               {} of String => JSON::Any
+             end
       files : Hash(String, UploadedFile)? = nil
 
       # Query string (bracket-aware: `story[title]=x`, `tags[]=y`).
