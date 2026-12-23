@@ -1,6 +1,6 @@
 # Roadmap
 
-Saci is at **0.14.0**. The 0.x line keeps the freedom to change APIs. The
+Saci is at **0.14.1**. The 0.x line keeps the freedom to change APIs. The
 interfaces documented in the [guides](README.md) are stable in practice,
 and breaking changes are listed in the [changelog](../CHANGELOG.md).
 

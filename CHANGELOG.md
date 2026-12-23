@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.14.1 — 2026-12-22
 
 - **`saci upgrade`** reads the SQL behind each raw query and reports only
   exact decimals that the code treats as text, instead of every string
