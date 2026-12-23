@@ -89,7 +89,7 @@ describe "Saci::Job::Db.start_worker" do
 
     worker_wait_until { WorkerProbeJob.ran.size == 5 }.should be_true
     WorkerProbeJob.ran.sort.should eq([0_i64, 1_i64, 2_i64, 3_i64, 4_i64])
-    Saci::Job::Db.pending_count(db).should eq(0)
+    worker_wait_until { Saci::Job::Db.pending_count(db) == 0 }.should be_true
     Saci::Job::Db.processes(db).map(&.[:worker_id]).should contain(Saci::Job::Db.worker_id)
 
     Saci::Job::Db.stop_worker.should be_true
