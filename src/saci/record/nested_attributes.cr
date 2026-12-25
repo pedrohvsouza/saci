@@ -96,6 +96,9 @@ module Saci
     # Nested-nested attributes are intentionally unsupported (Crystal has no
     # runtime method dispatch); the error names the offending shape.
     def self.nested_value(value : Object) : Value
+      {% unless flag?(:saci_without_bigdecimal) %}
+        return value if value.is_a?(BigDecimal)
+      {% end %}
       case value
       when Nil           then nil
       when String        then value
@@ -106,7 +109,6 @@ module Saci
       when Bool          then value
       when Time          then value
       when Bytes         then value
-      when BigDecimal    then value
       when Array(String) then value
       when Int16, UUID, Array(Int32), Array(Int64), Array(Float64), Hash(String, String)
         value

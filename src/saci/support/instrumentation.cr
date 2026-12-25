@@ -340,12 +340,18 @@ module Saci
     end
 
     private def self.format_sql_bind(io : IO, value : Value) : Nil
+      {% unless flag?(:saci_without_bigdecimal) %}
+        if value.is_a?(BigDecimal)
+          io << value
+          return
+        end
+      {% end %}
       case value
       when Nil
         io << "NULL"
       when Bool
         io << (value ? "TRUE" : "FALSE")
-      when Int16, Int32, Int64, Float32, Float64, BigDecimal
+      when Int16, Int32, Int64, Float32, Float64
         io << value
       when String
         write_sql_string_bind(io, value)

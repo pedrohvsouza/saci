@@ -141,13 +141,16 @@ module Saci
             {% end %}
           end
         {% end %}
+        {% unless flag?(:saci_without_bigdecimal) %}
+          if raw.is_a?(BigDecimal)
+            {% if T == Float64 || T == Float64? %}
+              return raw.to_f64.as(T)
+            {% else %}
+              return raw.to_f32.as(T)
+            {% end %}
+          end
+        {% end %}
         case raw
-        when BigDecimal
-          {% if T == Float64 || T == Float64? %}
-            return raw.to_f64.as(T)
-          {% else %}
-            return raw.to_f32.as(T)
-          {% end %}
         when Number
           {% if T == Float64 || T == Float64? %}
             return raw.to_f64.as(T)
@@ -260,11 +263,12 @@ end
 
 class DB::ResultSet
   private def __saci_read_float(index : Int32, value) : Float64
+    {% unless flag?(:saci_without_bigdecimal) %}
+      return value.to_f64 if value.is_a?(BigDecimal)
+    {% end %}
     case value
     when Float64
       value
-    when BigDecimal
-      value.to_f64
     when Number
       value.to_f64
     else

@@ -277,19 +277,24 @@ module Saci
     end
 
     private def self.write_copy_csv_field(io : IO, v, *, srid : Int32? = nil, column_srid : Int32? = nil) : Nil
+      {% unless flag?(:saci_without_bigdecimal) %}
+        if v.is_a?(BigDecimal)
+          io << v.to_s
+          return
+        end
+      {% end %}
       case v
       when Nil
       when Bool then io << (v ? 't' : 'f')
       when Int  then io << v
       when Float
         io << (v.nan? ? "NaN" : v.infinite? ? (v > 0 ? "Infinity" : "-Infinity") : v.to_s)
-      when BigDecimal then io << v.to_s
-      when Time       then io << v.to_utc.to_s("%Y-%m-%d %H:%M:%S.%6N+00")
-      when Bytes      then io << "\\x" << v.hexstring
-      when Symbol     then copy_csv_quote(io, v.to_s)
-      when String     then copy_csv_quote(io, v)
-      when Array      then copy_csv_quote(io, pg_array_literal(v))
-      when JSON::Any  then copy_csv_quote(io, v.to_json)
+      when Time      then io << v.to_utc.to_s("%Y-%m-%d %H:%M:%S.%6N+00")
+      when Bytes     then io << "\\x" << v.hexstring
+      when Symbol    then copy_csv_quote(io, v.to_s)
+      when String    then copy_csv_quote(io, v)
+      when Array     then copy_csv_quote(io, pg_array_literal(v))
+      when JSON::Any then copy_csv_quote(io, v.to_json)
       else
         {% if @top_level.has_constant?("Saci") && @top_level.constant("Saci").has_constant?("Geo") %}
           if v.is_a?(Saci::Geo::Geometry)

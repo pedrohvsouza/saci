@@ -1642,19 +1642,21 @@ module Saci
     private def render_server_error(context : HTTP::Server::Context, request : HTTP::Request, path : String, ex : Exception) : Nil
       return if context.response.@wrote_headers
       context.response.status_code = 500
-      if Saci.show_detailed_exceptions? && Middleware.local_request?(request) && Middleware.wants_html?(request)
-        response = context.response
-        response.content_type = "text/html; charset=utf-8"
-        response.headers.delete("Content-Encoding")
-        response.headers.delete("Content-Length")
-        response.headers.delete("ETag")
-        response.headers.delete("Last-Modified")
-        response.headers.delete("Content-Security-Policy")
-        response.print(Exceptions.dev_page(context, ex, 500))
-      else
-        context.response.content_type = "application/json"
-        context.response.print({error: "Internal Server Error"}.to_json)
-      end
+      {% unless flag?(:saci_no_dev_page) %}
+        if Saci.show_detailed_exceptions? && Middleware.local_request?(request) && Middleware.wants_html?(request)
+          response = context.response
+          response.content_type = "text/html; charset=utf-8"
+          response.headers.delete("Content-Encoding")
+          response.headers.delete("Content-Length")
+          response.headers.delete("ETag")
+          response.headers.delete("Last-Modified")
+          response.headers.delete("Content-Security-Policy")
+          response.print(Exceptions.dev_page(context, ex, 500))
+          return
+        end
+      {% end %}
+      context.response.content_type = "application/json"
+      context.response.print({error: "Internal Server Error"}.to_json)
     end
 
     private def https_request?(request : HTTP::Request) : Bool

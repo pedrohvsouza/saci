@@ -62,16 +62,23 @@ GC_MARKERS=2
 
 Two marker threads keep RSS and thread count low without reducing throughput for typical web workloads. Raise `GC_MARKERS` for allocation-heavy services on dedicated hosts, or set `GC_MARKERS=1` to minimize thread count and RSS.
 
-### Minimizing resident memory (`-Dwithout_openssl`)
+### Minimizing resident memory (`-Dwithout_openssl`, `-Dwithout_zlib`, `-Dsaci_without_bigdecimal`)
 
-Saci's core cryptography (signed/encrypted cookies, sessions, CSRF tokens, asset digests, record encryption, WebSocket handshakes, JWT HS256, `saci/job`, `saci/otp`, and `saci/storage` URL signing) is implemented in pure Crystal. Applications deployed behind a TLS-terminating reverse proxy (such as Kamal proxy, Thruster, Caddy, or Nginx) that do not make outbound HTTPS requests can build with `-Dwithout_openssl --no-debug`:
+Saci's core cryptography (signed/encrypted cookies, sessions, CSRF tokens, asset digests, record encryption, WebSocket handshakes, JWT HS256, `saci/job`, `saci/otp`, and `saci/storage` URL signing) is implemented in pure Crystal. Applications deployed behind a TLS-terminating reverse proxy (such as Kamal proxy, Thruster, Caddy, or Nginx) can trim unused native libraries and runtime code with compile-time flags:
+
+- `-Dwithout_openssl`: omits `libssl` and `libcrypto` (~2 MB RSS) when the app makes no outbound HTTPS requests.
+- `-Dwithout_zlib`: omits `libz` and in-process gzip compression when the reverse proxy handles response compression (precompressed `.gz` files on disk are still served as raw bytes).
+- `-Dsaci_without_bigdecimal`: omits `BigDecimal` / `libgmp` (~200 KB RSS and smaller `Saci::Record::Value` union) when the app has no `Decimal` columns.
+- `-Dsaci_no_dev_page`: omits the local HTML exception page and backtrace/source-excerpt helpers from production binaries.
 
 ```sh
-crystal build src/my_app.cr --release --no-debug -Dwithout_openssl -o bin/my_app
+crystal build src/my_app.cr --release --no-debug \
+  -Dwithout_openssl -Dwithout_zlib -Dsaci_without_bigdecimal -Dsaci_no_dev_page \
+  -o bin/my_app
 GC_MARKERS=1 ./bin/my_app
 ```
 
-Omitting OpenSSL avoids linking `libssl` and `libcrypto` (~2 MB of resident memory) and reduces compile time. Combining `--release --no-debug -Dwithout_openssl` with `GC_MARKERS=1` (and optionally `SACI_MEMORY_LIMIT` or `GC_FREE_SPACE_DIVISOR=6`) keeps typical apps under 10 MB RSS.
+Combining these flags with `GC_MARKERS=1` (and optionally `SACI_MEMORY_LIMIT` or `GC_FREE_SPACE_DIVISOR=6`) keeps typical apps around **8–9 MB RSS** even after thousands of requests.
 
 ### Adaptive GC pacing (`Saci::GCTuner`)
 

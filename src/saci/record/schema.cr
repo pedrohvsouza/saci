@@ -704,21 +704,27 @@ module Saci
         io << "  Saci::Record::Schema::ViewInfo.new(" << v.name.inspect << ", " << v.sql.inspect << "),\n"
       end
 
-      private def self.parse_decimal(s : String) : Saci::Record::Decimal?
-        Saci::Record::Decimal.new(s)
+      private def self.parse_decimal(s : String) : Value
+        {% if flag?(:saci_without_bigdecimal) %}
+          nil
+        {% else %}
+          Saci::Record::Decimal.new(s)
+        {% end %}
       rescue
         nil
       end
 
       private def self.value_literal(v : Value) : String
+        {% unless flag?(:saci_without_bigdecimal) %}
+          return "BigDecimal.new(#{v.to_s.inspect})" if v.is_a?(Saci::Record::Decimal)
+        {% end %}
         case v
-        when Nil                   then "nil"
-        when Bool                  then v ? "true" : "false"
-        when Int32, Int64          then "#{v}_i64"
-        when Float32, Float64      then v.to_s
-        when Saci::Record::Decimal then "BigDecimal.new(#{v.to_s.inspect})"
-        when String                then v.inspect
-        else                            "nil"
+        when Nil              then "nil"
+        when Bool             then v ? "true" : "false"
+        when Int32, Int64     then "#{v}_i64"
+        when Float32, Float64 then v.to_s
+        when String           then v.inspect
+        else                       "nil"
         end
       end
 

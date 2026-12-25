@@ -189,7 +189,9 @@ describe "opt-in feature requires" do
         require "saci/all"
         Saci::Geo::Point.new(1.0, 2.0)
         Saci::Cache::DbStore
+        Saci::Cache::RedisStore
         Saci::Throttle::DbStore
+        Saci::Throttle::RedisStore
         Saci::NPlusOne
         CR
     }
@@ -198,7 +200,7 @@ describe "opt-in feature requires" do
     end
   end
 
-  it "compiles core, job, and otp cleanly under -Dwithout_openssl" do
+  it "compiles core, job, and otp cleanly under minimal-footprint flags" do
     root = File.expand_path("..", __DIR__)
     dir = File.join(SPEC_TMP, "requires-no-openssl-#{Random.rand(1_000_000)}")
     begin
@@ -218,9 +220,12 @@ describe "opt-in feature requires" do
         Saci::OTP.code_length
         CR
       output = IO::Memory.new
-      status = Process.run("crystal", ["build", "--no-codegen", "-Dwithout_openssl", source_path],
-        chdir: dir, output: output, error: output)
-      raise "crystal build -Dwithout_openssl failed:\n#{output}" unless status.success?
+      status = Process.run("crystal", [
+        "build", "--no-codegen",
+        "-Dwithout_openssl", "-Dwithout_zlib", "-Dsaci_without_bigdecimal", "-Dsaci_no_dev_page",
+        source_path,
+      ], chdir: dir, output: output, error: output)
+      raise "crystal build minimal flags failed:\n#{output}" unless status.success?
     ensure
       FileUtils.rm_rf(dir)
     end

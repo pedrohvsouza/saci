@@ -4,7 +4,9 @@ require "./record/database_uri"
 require "sqlite3"
 require "./record/sqlite_fix"
 require "json"
-require "big"
+{% unless flag?(:saci_without_bigdecimal) %}
+  require "big"
+{% end %}
 require "./record/inflector"
 require "./record/errors"
 require "./record/types"
@@ -91,14 +93,18 @@ module Saci
   # are double-quoted or backticked per adapter. Decimals bind as canonical text
   # on SQLite and native numeric types elsewhere; SQLite stores Time as RFC3339.
   module Record
-    # Exact-decimal type for `column price : Decimal`, backed by stdlib
-    # `BigDecimal` (never `Float64`).
-    alias Decimal = BigDecimal
+    {% unless flag?(:saci_without_bigdecimal) %}
+      # Exact-decimal type for `column price : Decimal`, backed by stdlib
+      # `BigDecimal` (never `Float64`).
+      alias Decimal = BigDecimal
 
-    # Every value a column, condition or assignment may carry. Arrays and
-    # hashes use native types on PostgreSQL and JSON text elsewhere; custom
-    # column types use their registered converter's database form.
-    alias Value = String | Int16 | Int32 | Int64 | Float32 | Float64 | Bool | Time | Bytes | UUID | Array(String) | Array(Int32) | Array(Int64) | Array(Float64) | Hash(String, String) | BigDecimal | Nil
+      # Every value a column, condition or assignment may carry. Arrays and
+      # hashes use native types on PostgreSQL and JSON text elsewhere; custom
+      # column types use their registered converter's database form.
+      alias Value = String | Int16 | Int32 | Int64 | Float32 | Float64 | Bool | Time | Bytes | UUID | Array(String) | Array(Int32) | Array(Int64) | Array(Float64) | Hash(String, String) | BigDecimal | Nil
+    {% else %}
+      alias Value = String | Int16 | Int32 | Int64 | Float32 | Float64 | Bool | Time | Bytes | UUID | Array(String) | Array(Int32) | Array(Int64) | Array(Float64) | Hash(String, String) | Nil
+    {% end %}
 
     # Database adapters, detected from the connection URL scheme
     # (`sqlite3://` → `:sqlite`, `postgres(ql)://` → `:postgres`,
@@ -832,37 +838,39 @@ module Saci
       end
     end
 
-    # Coerces input into `BigDecimal` for `Decimal` columns; accepts strings,
-    # numeric types (through decimal text) and nil.
-    def self.to_decimal(v : Object) : BigDecimal?
-      case v
-      when Nil        then nil
-      when BigDecimal then v
-      when Number
-        begin
-          BigDecimal.new(v.to_s)
-        rescue InvalidBigDecimalException
-          nil
+    {% unless flag?(:saci_without_bigdecimal) %}
+      # Coerces input into `BigDecimal` for `Decimal` columns; accepts strings,
+      # numeric types (through decimal text) and nil.
+      def self.to_decimal(v : Object) : BigDecimal?
+        case v
+        when Nil        then nil
+        when BigDecimal then v
+        when Number
+          begin
+            BigDecimal.new(v.to_s)
+          rescue InvalidBigDecimalException
+            nil
+          end
+        when String
+          begin
+            BigDecimal.new(v.strip)
+          rescue InvalidBigDecimalException
+            nil
+          end
+        when Bool then v ? BigDecimal.new(1) : BigDecimal.new(0)
+        else           nil
         end
-      when String
-        begin
-          BigDecimal.new(v.strip)
-        rescue InvalidBigDecimalException
-          nil
-        end
-      when Bool then v ? BigDecimal.new(1) : BigDecimal.new(0)
-      else           nil
       end
-    end
 
-    # Parses a decimal stored as text (SQLite `TEXT_DECIMAL`) or a driver's
-    # numeric representation.
-    def self.parse_decimal?(s : String) : BigDecimal?
-      return nil if s.strip.empty?
-      BigDecimal.new(s.strip)
-    rescue InvalidBigDecimalException
-      nil
-    end
+      # Parses a decimal stored as text (SQLite `TEXT_DECIMAL`) or a driver's
+      # numeric representation.
+      def self.parse_decimal?(s : String) : BigDecimal?
+        return nil if s.strip.empty?
+        BigDecimal.new(s.strip)
+      rescue InvalidBigDecimalException
+        nil
+      end
+    {% end %}
 
     def self.to_bool(v : Value) : Bool?
       case v
@@ -883,11 +891,13 @@ module Saci
     # MySQL parse into NUMERIC/DECIMAL). `UUID` is native on PostgreSQL, text
     # elsewhere. Registered types go through their `to_db`.
     def self.to_db(v : Object, adapter : Adapter = :sqlite) : Value
+      {% unless flag?(:saci_without_bigdecimal) %}
+        return v.to_s if v.is_a?(BigDecimal)
+      {% end %}
       case v
       when Nil                                           then nil
       when Bool                                          then adapter == :sqlite ? (v ? 1_i64 : 0_i64) : v
       when Time                                          then adapter == :sqlite ? v.to_rfc3339 : v
-      when BigDecimal                                    then v.to_s
       when String, Int32, Int64, Float32, Float64, Bytes then v
       when Int16                                         then adapter == :postgres ? v : v.to_i32
       when UUID                                          then adapter == :postgres ? v : v.to_s
@@ -957,10 +967,12 @@ module Saci
     # `Array(String)` defaults (for `:string_array` columns) are stored as
     # a quoted JSON string.
     def self.column_default_sql(default : Value, adapter : Adapter = :sqlite) : String?
+      {% unless flag?(:saci_without_bigdecimal) %}
+        return "'#{default.to_s.gsub("'", "''")}'" if default.is_a?(BigDecimal)
+      {% end %}
       case default
       when Nil           then nil
       when Bool          then adapter == :postgres ? (default ? "TRUE" : "FALSE") : (default ? "1" : "0")
-      when BigDecimal    then "'#{default.to_s.gsub("'", "''")}'"
       when Number        then default.to_s
       when String        then "'#{default.gsub("'", "''")}'"
       when Time          then "'#{default.to_rfc3339}'"
@@ -1197,7 +1209,11 @@ module Saci
       else
         {% if @top_level.has_constant?("PG") %}
           if v.is_a?(PG::Numeric)
-            return parse_decimal?(v.to_s) || v.to_s
+            {% unless flag?(:saci_without_bigdecimal) %}
+              return parse_decimal?(v.to_s) || v.to_s
+            {% else %}
+              return v.to_s
+            {% end %}
           end
         {% end %}
         v.to_s
@@ -1221,14 +1237,18 @@ module Saci
         # crystal-pg decodes NUMERIC as exact `PG::Numeric`; crystal-mysql
         # decodes DECIMAL as Float64, so convert through text.
       when "Decimal"
-        case v = rs.read
-        when Nil        then nil
-        when BigDecimal then v
-        when String     then parse_decimal?(v)
-        when Bytes      then parse_decimal?(String.new(v))
-        when Number     then to_decimal(v)
-        else                 parse_decimal?(v.to_s)
-        end
+        {% if flag?(:saci_without_bigdecimal) %}
+          rs.read.try(&.to_s)
+        {% else %}
+          case v = rs.read
+          when Nil        then nil
+          when BigDecimal then v
+          when String     then parse_decimal?(v)
+          when Bytes      then parse_decimal?(String.new(v))
+          when Number     then to_decimal(v)
+          else                 parse_decimal?(v.to_s)
+          end
+        {% end %}
       when "String"
         if adapter == :postgres
           case v = rs.read

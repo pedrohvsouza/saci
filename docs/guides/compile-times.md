@@ -36,7 +36,9 @@ require "saci/storage" # file uploads and attachments
 | `saci/ci` | Local CI runner DSL (`Saci::CI`). |
 | `saci/geo` | Spatial column types and PostGIS query builders (`Saci::Geo`). |
 | `saci/cache_db` | Database-backed cache store. |
+| `saci/cache_redis` | Redis-backed cache store (`Saci::Cache::RedisStore`). |
 | `saci/throttle_db` | Database-backed rate-limit store. |
+| `saci/throttle_redis` | Redis-backed rate-limit store (`Saci::Throttle::RedisStore`). |
 | `saci/cable_record` | Model broadcasting extensions for Cable. |
 | `saci/cable_solid` | Database-backed Cable pub/sub adapter. |
 | `saci/cable_wake` | Database wake-up helpers for Cable. |

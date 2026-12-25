@@ -1,5 +1,11 @@
 module Saci
   module Record
+    # Compile-time column metadata attached to each `column` ivar so
+    # `__saci_column_names`, `__saci_get_attr`, and `__saci_set_attr` compile
+    # as a single flat method per model instead of N `previous_def` chains.
+    annotation ColumnMeta
+    end
+
     # Compile-time metadata registered by every association macro. Used by
     # `accepts_nested_attributes_for`, `has_one :through` joins, autosave and
     # HABTM without runtime reflection (Crystal has no `send`/`constantize`).
@@ -212,16 +218,114 @@ module Saci
           super
         end
 
+        @@__saci_column_names_cache : Array(Tuple(String, String))? = nil
+
         def self.__saci_column_names : Array(Tuple(String, String))
-          super
+          @@__saci_column_names_cache ||= begin
+            \{% begin %}
+              \{% parent_names = {{@type.superclass}}.instance_vars.map(&.name) %}
+              \{% own = {{@type}}.instance_vars.select { |iv| iv.annotation(Saci::Record::ColumnMeta) && !parent_names.includes?(iv.name) } %}
+              \{% if own.empty? %}
+                super
+              \{% else %}
+                %own_cols = [
+                  \{% for iv in own %}
+                    \{% ann = iv.annotation(Saci::Record::ColumnMeta) %}
+                    \{% if ann[:custom] %}
+                      { \{{ ann[:name] }}, \{{ ann[:ptype].id }}.name },
+                    \{% else %}
+                      { \{{ ann[:name] }}, \{{ ann[:stype] }} },
+                    \{% end %}
+                  \{% end %}
+                ] of Tuple(String, String)
+                %parent_cols = super
+                %parent_cols.empty? ? %own_cols : (%parent_cols + %own_cols)
+              \{% end %}
+            \{% end %}
+          end
         end
 
         def __saci_set_attr(key : String, value : Saci::Record::Value) : Bool
-          super
+          \{% begin %}
+            \{% parent_names = {{@type.superclass}}.instance_vars.map(&.name) %}
+            \{% own = {{@type}}.instance_vars.select { |iv| iv.annotation(Saci::Record::ColumnMeta) && !parent_names.includes?(iv.name) } %}
+            \{% if own.empty? %}
+              super
+            \{% else %}
+              case key
+              \{% for iv in own %}
+                \{% ann = iv.annotation(Saci::Record::ColumnMeta) %}
+                \{% stype = ann[:stype] %}
+                \{% ptype = ann[:ptype] %}
+                \{% custom = ann[:custom] %}
+                when \{{ ann[:name] }}
+                  %old_attr = @\{{ iv.name.id }}
+                  \{% if stype == "String" %}
+                    @\{{ iv.name.id }} = value.nil? ? nil : value.to_s
+                  \{% elsif stype == "Decimal" %}
+                    @\{{ iv.name.id }} = Saci::Record.to_decimal(value)
+                  \{% elsif stype == "Int64" %}
+                    @\{{ iv.name.id }} = Saci::Record.to_i64(value)
+                  \{% elsif stype == "Int32" %}
+                    @\{{ iv.name.id }} = Saci::Record.to_i32(value)
+                  \{% elsif stype == "Int16" %}
+                    @\{{ iv.name.id }} = Saci::Record.to_i16(value)
+                  \{% elsif stype == "Float64" %}
+                    @\{{ iv.name.id }} = Saci::Record.to_f64(value)
+                  \{% elsif stype == "Float32" %}
+                    @\{{ iv.name.id }} = Saci::Record.to_f32(value)
+                  \{% elsif stype == "Bool" %}
+                    @\{{ iv.name.id }} = Saci::Record.to_bool(value)
+                  \{% elsif stype == "Time" %}
+                    @\{{ iv.name.id }} = value.is_a?(Time) ? value : nil
+                  \{% elsif stype == "Bytes" %}
+                    @\{{ iv.name.id }} = value.is_a?(Bytes) ? value : nil
+                  \{% elsif stype == "UUID" %}
+                    @\{{ iv.name.id }} = Saci::Record.to_uuid(value)
+                  \{% elsif stype == "Array(String)" %}
+                    @\{{ iv.name.id }} = Saci::Record.to_string_array(value)
+                  \{% elsif stype == "Array(Int32)" %}
+                    @\{{ iv.name.id }} = Saci::Record.to_int32_array(value)
+                  \{% elsif stype == "Array(Int64)" %}
+                    @\{{ iv.name.id }} = Saci::Record.to_int64_array(value)
+                  \{% elsif stype == "Array(Float64)" %}
+                    @\{{ iv.name.id }} = Saci::Record.to_float64_array(value)
+                  \{% elsif stype == "Hash(String, String)" %}
+                    @\{{ iv.name.id }} = Saci::Record.to_string_hash(value)
+                  \{% elsif custom %}
+                    if @__saci_loading
+                      @\{{ iv.name.id }} = value
+                    else
+                      @\{{ iv.name.id }} = Saci::Record.encode_custom(\{{ ptype.id }}, Saci::Record.cast_custom(\{{ ptype.id }}, value), self.class.__saci_adapter)
+                    end
+                  \{% end %}
+                  __saci_track_write(\{{ ann[:name] }}, %old_attr, @\{{ iv.name.id }})
+                  true
+              \{% end %}
+              else
+                super
+              end
+            \{% end %}
+          \{% end %}
         end
 
         def __saci_get_attr(key : String) : Saci::Record::Value
-          super
+          \{% begin %}
+            \{% parent_names = {{@type.superclass}}.instance_vars.map(&.name) %}
+            \{% own = {{@type}}.instance_vars.select { |iv| iv.annotation(Saci::Record::ColumnMeta) && !parent_names.includes?(iv.name) } %}
+            \{% if own.empty? %}
+              super
+            \{% else %}
+              case key
+              \{% for iv in own %}
+                \{% ann = iv.annotation(Saci::Record::ColumnMeta) %}
+                when \{{ ann[:name] }} then @\{{ iv.name.id }}
+              \{% end %}
+              else
+                super
+              end
+            \{% end %}
+          \{% end %}
         end
 
         def __saci_ensure_column_types : Nil
@@ -521,6 +625,9 @@ module Saci
           {% raise "Saci::Record.column #{decl.var}: declare a non-nilable type (nilability is automatic). Got: #{ctype}" %}
         {% end %}
         {% if ctype == "Decimal" || ctype == "BigDecimal" || ctype.ends_with?("::Decimal") %}
+          {% if flag?(:saci_without_bigdecimal) %}
+            {% raise "Saci::Record.column #{decl.var}: Decimal/BigDecimal columns are disabled by -Dsaci_without_bigdecimal" %}
+          {% end %}
           {% ptype = "BigDecimal" %}
           {% stype = "Decimal" %}
         {% elsif ctype == "Date" %}
@@ -550,6 +657,7 @@ module Saci
             end
           {% end %}
         {% end %}
+        @[Saci::Record::ColumnMeta(name: {{decl.var.stringify}}, stype: {{stype}}, ptype: {{ptype}}, custom: {{custom}})]
         {% if custom %}
           @{{decl.var.id}} : Saci::Record::Value = nil
         {% else %}
@@ -647,68 +755,6 @@ module Saci
 
         def will_save_change_to_{{decl.var.id}}? : Bool
           __saci_will_save_change_to?({{decl.var.stringify}})
-        end
-
-        def self.__saci_column_names : Array(Tuple(String, String))
-          @@__saci_column_names_cache ||=
-            {% if custom %}
-              previous_def + [{ {{decl.var.stringify}}, {{ptype.id}}.name }]
-            {% else %}
-              previous_def + [{ {{decl.var.stringify}}, {{stype}} }]
-            {% end %}
-        end
-
-        def __saci_set_attr(key : String, value : Saci::Record::Value) : Bool
-          if key == {{decl.var.stringify}}
-            %old_attr = @{{decl.var.id}}
-            {% if stype == "String" %}
-              @{{decl.var.id}} = value.nil? ? nil : value.to_s
-            {% elsif stype == "Decimal" %}
-              @{{decl.var.id}} = Saci::Record.to_decimal(value)
-            {% elsif stype == "Int64" %}
-              @{{decl.var.id}} = Saci::Record.to_i64(value)
-            {% elsif stype == "Int32" %}
-              @{{decl.var.id}} = Saci::Record.to_i32(value)
-            {% elsif stype == "Int16" %}
-              @{{decl.var.id}} = Saci::Record.to_i16(value)
-            {% elsif stype == "Float64" %}
-              @{{decl.var.id}} = Saci::Record.to_f64(value)
-            {% elsif stype == "Float32" %}
-              @{{decl.var.id}} = Saci::Record.to_f32(value)
-            {% elsif stype == "Bool" %}
-              @{{decl.var.id}} = Saci::Record.to_bool(value)
-            {% elsif stype == "Time" %}
-              @{{decl.var.id}} = value.is_a?(Time) ? value : nil
-            {% elsif stype == "Bytes" %}
-              @{{decl.var.id}} = value.is_a?(Bytes) ? value : nil
-            {% elsif stype == "UUID" %}
-              @{{decl.var.id}} = Saci::Record.to_uuid(value)
-            {% elsif stype == "Array(String)" %}
-              @{{decl.var.id}} = Saci::Record.to_string_array(value)
-            {% elsif stype == "Array(Int32)" %}
-              @{{decl.var.id}} = Saci::Record.to_int32_array(value)
-            {% elsif stype == "Array(Int64)" %}
-              @{{decl.var.id}} = Saci::Record.to_int64_array(value)
-            {% elsif stype == "Array(Float64)" %}
-              @{{decl.var.id}} = Saci::Record.to_float64_array(value)
-            {% elsif stype == "Hash(String, String)" %}
-              @{{decl.var.id}} = Saci::Record.to_string_hash(value)
-            {% elsif custom %}
-              if @__saci_loading
-                @{{decl.var.id}} = value
-              else
-                @{{decl.var.id}} = Saci::Record.encode_custom({{ptype.id}}, Saci::Record.cast_custom({{ptype.id}}, value), self.class.__saci_adapter)
-              end
-            {% end %}
-            __saci_track_write({{decl.var.stringify}}, %old_attr, @{{decl.var.id}})
-            return true
-          end
-          previous_def
-        end
-
-        def __saci_get_attr(key : String) : Saci::Record::Value
-          return @{{decl.var.id}} if key == {{decl.var.stringify}}
-          previous_def
         end
 
         {% if custom %}
@@ -1517,16 +1563,25 @@ module Saci
           raise UnknownAttributeError.new("unknown attribute '#{key}' for #{self.class}")
         end
         old = __saci_get_attr(key)
-        new_value : Value = case old
-        when Nil        then delta
-        when BigDecimal then old + BigDecimal.new(delta)
-        when Int16      then (old.to_i64 + delta).to_i16
-        when Int32      then (old.to_i64 + delta).to_i32
-        when Int64      then old + delta
-        when Float32    then (old.to_f64 + delta).to_f32
-        when Float64    then old + delta.to_f64
-        else
-          raise ArgumentError.new("increment!/decrement! requires a numeric attribute '#{key}' (got #{old.class})")
+        new_value : Value = nil
+        handled = false
+        {% unless flag?(:saci_without_bigdecimal) %}
+          if old.is_a?(BigDecimal)
+            new_value = old + BigDecimal.new(delta)
+            handled = true
+          end
+        {% end %}
+        unless handled
+          new_value = case old
+                      when Nil     then delta
+                      when Int16   then (old.to_i64 + delta).to_i16
+                      when Int32   then (old.to_i64 + delta).to_i32
+                      when Int64   then old + delta
+                      when Float32 then (old.to_f64 + delta).to_f32
+                      when Float64 then old + delta.to_f64
+                      else
+                        raise ArgumentError.new("increment!/decrement! requires a numeric attribute '#{key}' (got #{old.class})")
+                      end
         end
         __saci_set_attr(key, new_value)
         __saci_persist_record

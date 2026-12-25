@@ -907,6 +907,49 @@ module Saci
         Record.exec_compat(conn, base_delete_sql(Record.adapter_of(conn)), @params).rows_affected
       end
 
+      protected def base_pick_row(cols : Array(String | Symbol)) : Array(Value)?
+        return nil if @none_flag
+        klass = __saci_base_klass
+        ad = base_adapter
+        sel = cols.map { |c| base_qualified(c.to_s, ad) }.join(", ")
+        limit_part = @offset ? " LIMIT 1 OFFSET #{@offset}" : " LIMIT 1"
+        sql = "#{base_annotation_sql}SELECT #{sel} FROM #{base_from_sql(ad)}#{base_joins_sql(ad)}#{base_where_sql(ad)}#{base_having_sql}#{base_order_sql}#{limit_part}#{base_lock_sql(ad)}"
+        row : Array(Value)? = nil
+        Record.query_compat(klass.connection, sql, base_query_args) do |rs|
+          rs.each do
+            row = base_read_generic_row(rs)
+            break
+          end
+        end
+        row
+      end
+
+      protected def base_touch_all(cols : Array(String), time : Time? = nil) : Int64
+        return 0_i64 if @none_flag
+        klass = __saci_base_klass
+        ad = base_adapter
+        cols.each do |c|
+          unless klass.__saci_column_names.any? { |(n, _)| n == c }
+            raise UnknownAttributeError.new("unknown attribute '#{c}' for #{klass.name}")
+          end
+        end
+        stamp = time || Time.utc
+        sets = [] of String
+        vals = [] of Value
+        if klass.__saci_timestamps?
+          sets << "#{Record.quote("updated_at", ad)} = ?"
+          vals << Record.to_db(stamp, ad)
+        end
+        cols.each do |c|
+          next if c == "updated_at" && klass.__saci_timestamps?
+          sets << "#{Record.quote(c, ad)} = ?"
+          vals << Record.to_db(stamp, ad)
+        end
+        return 0_i64 if sets.empty?
+        res = Record.exec_compat(klass.connection, base_update_sql(ad, sets.join(", ")), vals + @params)
+        res.rows_affected
+      end
+
       protected def base_pluck(col_name : String) : Array(Value)
         return [] of Value if @none_flag
         klass = __saci_base_klass
@@ -2792,19 +2835,7 @@ module Saci
       end
 
       private def pick_row(cols : Array(String | Symbol)) : Array(Value)?
-        return nil if @none_flag
-        ad = adapter
-        sel = cols.map { |c| qualified(c) }.join(", ")
-        limit_part = @offset ? " LIMIT 1 OFFSET #{@offset}" : " LIMIT 1"
-        sql = "#{annotation_sql}SELECT #{sel} FROM #{from_sql(ad)}#{joins_sql}#{where_sql}#{having_sql}#{order_sql}#{limit_part}#{lock_sql(ad)}"
-        row : Array(Value)? = nil
-        Record.query_compat(@klass.connection, sql, query_args) do |rs|
-          rs.each do
-            row = read_generic_row(rs)
-            break
-          end
-        end
-        row
+        as_base.base_pick_row(cols)
       end
 
       # `sole` — exactly one record or raise (`RecordNotFound` for zero,
@@ -2968,30 +2999,9 @@ module Saci
       # and callbacks. `time:` overrides the timestamp (default `Time.utc`).
       # Returns the number of rows touched.
       def touch_all(*names, time : Time? = nil) : Int64
-        return 0_i64 if @none_flag
-        ad = adapter
         cols = [] of String
         names.each { |x| cols << x.to_s }
-        cols.each do |c|
-          unless @klass.__saci_column_names.any? { |(n, _)| n == c }
-            raise UnknownAttributeError.new("unknown attribute '#{c}' for #{@klass.name}")
-          end
-        end
-        stamp = time || Time.utc
-        sets = [] of String
-        vals = [] of Value
-        if @klass.__saci_timestamps?
-          sets << "#{Record.quote("updated_at", ad)} = ?"
-          vals << Record.to_db(stamp, ad)
-        end
-        cols.each do |c|
-          next if c == "updated_at" && @klass.__saci_timestamps?
-          sets << "#{Record.quote(c, ad)} = ?"
-          vals << Record.to_db(stamp, ad)
-        end
-        return 0_i64 if sets.empty?
-        res = Record.exec_compat(@klass.connection, "#{update_sql(ad, sets.join(", "))}", vals + @params)
-        res.rows_affected
+        as_base.base_touch_all(cols, time)
       end
 
       def pluck(col : String | Symbol) : Array(Value)

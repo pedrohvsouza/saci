@@ -851,9 +851,15 @@ module Saci
             end
           end
         end
-      when UUID, BigDecimal
+      when UUID
         json.string(v.to_s)
       else
+        {% unless flag?(:saci_without_bigdecimal) %}
+          if v.is_a?(BigDecimal)
+            json.string(v.to_s)
+            return
+          end
+        {% end %}
         if custom = Saci::Record.json_value_for(v)
           custom.to_json(json)
         else
