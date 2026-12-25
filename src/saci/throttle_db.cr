@@ -280,5 +280,16 @@ module Saci
         end
       end
     end
+
+    # `Saci::Throttle.store = :db` (the primary database, see `DbStore`)
+    # or `= :memory`.
+    def self.store=(kind : Symbol) : Nil
+      case kind
+      when :memory then self.store = MemoryStore.new
+      when :db     then self.store = DbStore.new
+      else
+        raise ArgumentError.new("Unknown throttle store #{kind.inspect} (expected :memory or :db, or assign a Saci::Throttle::Store)")
+      end
+    end
   end
 end

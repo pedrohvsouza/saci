@@ -137,7 +137,7 @@ module Saci
           char = template[i]
           if char == ':' && i + 1 < template.size && (template[i + 1].ascii_letter? || template[i + 1] == '_')
             j = i + 1
-            while j < template.size && (template[j].alphanumeric? || template[j] == '_')
+            while j < template.size && (template[j].ascii_alphanumeric? || template[j] == '_')
               j += 1
             end
             name = template[i + 1...j]
@@ -149,7 +149,7 @@ module Saci
             i = j
           elsif char == '*' && i + 1 < template.size
             j = i + 1
-            while j < template.size && (template[j].alphanumeric? || template[j] == '_')
+            while j < template.size && (template[j].ascii_alphanumeric? || template[j] == '_')
               j += 1
             end
             name = j > i + 1 ? template[i + 1...j] : "splat"
@@ -511,7 +511,7 @@ module Saci
         while i < template.size
           if template[i] == ':' && i + 1 < template.size
             j = i + 1
-            while j < template.size && (template[j].alphanumeric? || template[j] == '_')
+            while j < template.size && (template[j].ascii_alphanumeric? || template[j] == '_')
               j += 1
             end
             name = template[(i + 1)...j]
@@ -545,12 +545,30 @@ module Saci
     end
 
     def self.underscore(word : String) : String
-      word.gsub("::", "/")
-        .gsub(/([A-Z\d]+)([A-Z][a-z])/, "\\1_\\2")
-        .gsub(/([a-z\d])([A-Z])/, "\\1_\\2")
-        .gsub('-', '_')
-        .gsub('/', '_')
-        .downcase
+      s = word.includes?("::") ? word.gsub("::", "/") : word
+      bytes = s.to_slice
+      size = bytes.size
+      return s if size == 0
+      String.build(size + 8) do |io|
+        i = 0
+        while i < size
+          b = bytes[i]
+          if 65_u8 <= b <= 90_u8
+            if i > 0
+              prev = bytes[i - 1]
+              prev_lower_or_digit = (97_u8 <= prev <= 122_u8) || (48_u8 <= prev <= 57_u8)
+              prev_upper_or_digit_next_lower = ((65_u8 <= prev <= 90_u8) || (48_u8 <= prev <= 57_u8)) && i + 1 < size && (97_u8 <= bytes[i + 1] <= 122_u8)
+              io.write_byte(95_u8) if prev_lower_or_digit || prev_upper_or_digit_next_lower
+            end
+            io.write_byte(b + 32_u8)
+          elsif b == 45_u8 || b == 47_u8 # '-' or '/'
+            io.write_byte(95_u8)
+          else
+            io.write_byte(b)
+          end
+          i += 1
+        end
+      end
     end
 
     IRREGULAR_PLURALS = {

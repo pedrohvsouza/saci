@@ -258,6 +258,40 @@ module Saci
         sha256_into(key.to_slice, data.to_slice, raw.to_slice)
         CryptoPrimitives.bytes_to_hex(raw.to_slice)
       end
+
+      def self.sha1_into(key : Bytes, data : Bytes, out_digest : Bytes) : Nil
+        k_pad = StaticArray(UInt8, 64).new(0_u8)
+        if key.size > 64
+          kh = SHA1.digest(key)
+          kh.copy_to(k_pad.to_slice)
+        else
+          key.copy_to(k_pad.to_slice)
+        end
+
+        ipad = uninitialized StaticArray(UInt8, 64)
+        opad = uninitialized StaticArray(UInt8, 64)
+        64.times do |i|
+          b = k_pad[i]
+          ipad[i] = b ^ 0x36_u8
+          opad[i] = b ^ 0x5c_u8
+        end
+
+        inner_buf = Bytes.new(64 + data.size)
+        ipad.to_slice.copy_to(inner_buf)
+        data.copy_to(inner_buf + 64)
+        inner_digest = SHA1.digest(inner_buf)
+
+        outer_buf = uninitialized StaticArray(UInt8, 84)
+        opad.to_slice.copy_to(outer_buf.to_slice)
+        inner_digest.copy_to(outer_buf.to_slice + 64)
+        SHA1.digest(outer_buf.to_slice).copy_to(out_digest)
+      end
+
+      def self.sha1(key : Bytes | String, data : Bytes | String) : Bytes
+        out_buf = Bytes.new(20)
+        sha1_into(key.to_slice, data.to_slice, out_buf)
+        out_buf
+      end
     end
 
     # FIPS-197 AES-256 + NIST SP 800-38D GCM (96-bit IV, 128-bit tag).
@@ -680,6 +714,12 @@ module Saci
         out_buf = Bytes.new(20)
         digest_into(data.to_slice, out_buf)
         out_buf
+      end
+
+      def self.hexdigest(data : Bytes | String) : String
+        raw = uninitialized StaticArray(UInt8, 20)
+        digest_into(data.to_slice, raw.to_slice)
+        CryptoPrimitives.bytes_to_hex(raw.to_slice)
       end
     end
 

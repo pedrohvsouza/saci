@@ -111,25 +111,43 @@ module Saci
       end
 
       def self.humanize(term : String, capitalize : Bool = true) : String
-        result = term.gsub(/_id\z/, "").gsub('_', ' ').strip
+        result = term.rchop("_id").gsub('_', ' ').strip
         capitalize ? result.capitalize : result
       end
 
       def self.titleize(term : String) : String
-        humanize(term, capitalize: false).split(/\s+/).map(&.capitalize).join(' ')
+        humanize(term, capitalize: false).split.map(&.capitalize).join(' ')
       end
 
       def self.parameterize(term : String, separator : String = "-") : String
-        sep = Regex.escape(separator)
-        ascii = term.downcase
-          .gsub(/[^a-z0-9]+/, separator)
-          .gsub(/#{sep}{2,}/, separator)
-          .gsub(/\A#{sep}+|#{sep}+\z/, "")
+        ascii = String.build(term.bytesize) do |io|
+          pending_sep = false
+          wrote_any = false
+          term.each_char do |ch|
+            low = ch.downcase
+            if ('a'..'z').includes?(low) || ('0'..'9').includes?(low)
+              io << separator if pending_sep && wrote_any
+              io << low
+              wrote_any = true
+              pending_sep = false
+            else
+              pending_sep = true
+            end
+          end
+        end
         ascii.empty? ? separator : ascii
       end
 
       def self.classify(table_name : String) : String
-        camelize(singularize(table_name.sub(/\A.*[.\/]/, "")))
+        dot = table_name.rindex('.')
+        slash = table_name.rindex('/')
+        cut = if dot && slash
+                dot > slash ? dot : slash
+              else
+                dot || slash
+              end
+        base = cut ? table_name[(cut + 1)..] : table_name
+        camelize(singularize(base))
       end
 
       # "Admin::User" -> "admin_users" (namespaces become underscores).
@@ -162,7 +180,7 @@ module Saci
       end
 
       private def self.preserve_case(original : String, plural : String) : String
-        original[0].uppercase? ? plural.capitalize : plural
+        original[0].ascii_uppercase? ? plural.capitalize : plural
       end
     end
   end

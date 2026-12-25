@@ -74,6 +74,20 @@ describe Saci::CryptoPrimitives do
         "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
       )
     end
+
+    it "matches RFC 2202 HMAC-SHA1 test vectors" do
+      key1 = ("0b" * 20).hexbytes
+      Saci::CryptoPrimitives::HMAC.sha1(key1, "Hi There").hexstring.should eq(
+        "b617318655057264e28bc0b6fb378c8ef146be00"
+      )
+      Saci::CryptoPrimitives::HMAC.sha1("Jefe", "what do ya want for nothing?").hexstring.should eq(
+        "effcdf6ae5eb2fa2d27416d5f184df9c259a7c79"
+      )
+      key6 = ("aa" * 80).hexbytes
+      Saci::CryptoPrimitives::HMAC.sha1(key6, "Test Using Larger Than Block-Size Key - Hash Key First").hexstring.should eq(
+        "aa4ae5e15272d00e95705637ce8a3b55ed402112"
+      )
+    end
   end
 
   describe "AES256GCM" do

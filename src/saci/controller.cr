@@ -806,7 +806,25 @@ module Saci
       return true if location.starts_with?("/")
       return true if location.starts_with?("?") || location.starts_with?("#")
       # A bare relative path must not look like `scheme:`.
-      !location.matches?(/\A[a-zA-Z][a-zA-Z0-9+\-.]*:/)
+      !__saci_starts_with_scheme?(location)
+    end
+
+    private def __saci_starts_with_scheme?(location : String) : Bool
+      bytes = location.to_slice
+      return false if bytes.empty?
+      first = bytes[0]
+      return false unless (first >= 'a'.ord && first <= 'z'.ord) || (first >= 'A'.ord && first <= 'Z'.ord)
+      i = 1
+      while i < bytes.size
+        b = bytes[i]
+        return true if b == ':'.ord
+        unless (b >= 'a'.ord && b <= 'z'.ord) || (b >= 'A'.ord && b <= 'Z'.ord) ||
+               (b >= '0'.ord && b <= '9'.ord) || b == '+'.ord || b == '-'.ord || b == '.'.ord
+          return false
+        end
+        i += 1
+      end
+      false
     end
 
     private def __saci_redirect_allowed?(location : String) : Bool

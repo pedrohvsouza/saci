@@ -44,7 +44,7 @@ module Saci
         index += 1
         stripped = line.strip
         next if stripped.empty? || stripped.starts_with?('#')
-        if stripped.starts_with?("export") && (stripped.size == 6 || stripped[6].whitespace?)
+        if stripped.starts_with?("export") && (stripped.size == 6 || stripped[6].ascii_whitespace?)
           stripped = stripped[6..].lstrip
           next if stripped.empty? || stripped.starts_with?('#')
         end
@@ -170,7 +170,7 @@ module Saci
         pos = 0
         while pos < text.size
           char = text[pos]
-          break if char == '#' && (pos == 0 || text[pos - 1].whitespace?)
+          break if char == '#' && (pos == 0 || text[pos - 1].ascii_whitespace?)
           io << char
           pos += 1
         end

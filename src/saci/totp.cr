@@ -1,9 +1,9 @@
 require "base64"
 require "random/secure"
-require "openssl/hmac"
 require "crypto/subtle"
 require "uri"
 
+require "./crypto_primitives"
 require "./secrets"
 
 module Saci
@@ -85,7 +85,7 @@ module Saci
       8.times do |i|
         counter_bytes[7 - i] = ((counter >> (8 * i)) & 0xff).to_u8
       end
-      digest = OpenSSL::HMAC.digest(:sha1, key, counter_bytes)
+      digest = CryptoPrimitives::HMAC.sha1(key, counter_bytes)
       offset = (digest[19] & 0x0f).to_i
       binary = ((digest[offset].to_u64 & 0x7f) << 24) |
                (digest[offset + 1].to_u64 << 16) |
@@ -164,7 +164,7 @@ module Saci
     # insensitive) before hashing.
     def self.backup_code_digest(code : String) : String
       normalized = normalize_backup_code(code)
-      OpenSSL::HMAC.hexdigest(:sha256, Saci::Secrets.secret_key_base, "#{BACKUP_CODE_VERSION}/#{normalized}")
+      CryptoPrimitives::HMAC.sha256_hex(Saci::Secrets.secret_key_base, "#{BACKUP_CODE_VERSION}/#{normalized}")
     end
 
     # Constant-time check of a submitted backup code against a stored

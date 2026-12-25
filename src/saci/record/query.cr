@@ -183,9 +183,13 @@ module Saci
         end
       end
 
-      @entries = Atomic(Hash(String, String)).new({} of String => String)
-      @shapes = Atomic(Hash(ShapeKey, String)).new({} of ShapeKey => String)
-      @writes = Atomic(Hash(WriteKey, String)).new({} of WriteKey => String)
+      EMPTY_ENTRIES = {} of String => String
+      EMPTY_SHAPES  = {} of ShapeKey => String
+      EMPTY_WRITES  = {} of WriteKey => String
+
+      @entries = Atomic(Hash(String, String)).new(EMPTY_ENTRIES)
+      @shapes = Atomic(Hash(ShapeKey, String)).new(EMPTY_SHAPES)
+      @writes = Atomic(Hash(WriteKey, String)).new(EMPTY_WRITES)
       @mutex = Mutex.new
 
       def fetch(key : String) : String?
@@ -236,9 +240,9 @@ module Saci
 
       def clear : Nil
         @mutex.synchronize do
-          @entries.set({} of String => String, :release)
-          @shapes.set({} of ShapeKey => String, :release)
-          @writes.set({} of WriteKey => String, :release)
+          @entries.set(EMPTY_ENTRIES, :release)
+          @shapes.set(EMPTY_SHAPES, :release)
+          @writes.set(EMPTY_WRITES, :release)
         end
       end
 

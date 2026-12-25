@@ -20,12 +20,41 @@ module Saci
     @@csp_warned_mutex = Mutex.new
     CSP_WARNED_LIMIT = 1000
 
-    STYLE_ELEMENT_RE     = /<style\b([^>]*)>/i
-    SCRIPT_ELEMENT_RE    = /<script\b([^>]*)>/i
-    LINK_ELEMENT_RE      = /<link\b([^>]*)>/i
-    IMG_ELEMENT_RE       = /<img\b([^>]*)>/i
-    STYLE_ATTRIBUTE_RE   = /<[a-z][a-z0-9-]*\b[^>]*?\sstyle\s*=/i
-    HANDLER_ATTRIBUTE_RE = /<[a-z][a-z0-9-]*\b[^>]*?\son[a-z]+\s*=/i
+    @@style_element_re : Regex? = nil
+    @@script_element_re : Regex? = nil
+    @@link_element_re : Regex? = nil
+    @@img_element_re : Regex? = nil
+    @@style_attribute_re : Regex? = nil
+    @@handler_attribute_re : Regex? = nil
+    @@script_close_re : Regex? = nil
+
+    private def self.style_element_re : Regex
+      @@style_element_re ||= Regex.new("<style\\b([^>]*)>", Regex::Options::IGNORE_CASE)
+    end
+
+    private def self.script_element_re : Regex
+      @@script_element_re ||= Regex.new("<script\\b([^>]*)>", Regex::Options::IGNORE_CASE)
+    end
+
+    private def self.link_element_re : Regex
+      @@link_element_re ||= Regex.new("<link\\b([^>]*)>", Regex::Options::IGNORE_CASE)
+    end
+
+    private def self.img_element_re : Regex
+      @@img_element_re ||= Regex.new("<img\\b([^>]*)>", Regex::Options::IGNORE_CASE)
+    end
+
+    private def self.style_attribute_re : Regex
+      @@style_attribute_re ||= Regex.new("<[a-z][a-z0-9-]*\\b[^>]*?\\sstyle\\s*=", Regex::Options::IGNORE_CASE)
+    end
+
+    private def self.handler_attribute_re : Regex
+      @@handler_attribute_re ||= Regex.new("<[a-z][a-z0-9-]*\\b[^>]*?\\son[a-z]+\\s*=", Regex::Options::IGNORE_CASE)
+    end
+
+    private def self.script_close_re : Regex
+      @@script_close_re ||= Regex.new("</script\\s*>", Regex::Options::IGNORE_CASE)
+    end
 
     # nil = automatic (development only).
     def self.csp_warnings? : Bool
@@ -43,6 +72,7 @@ module Saci
     end
 
     # Logs (once per path and problem) what *policy* would block in *html*.
+    @[NoInline]
     def self.warn_csp_violations(request : HTTP::Request, response : HTTP::Server::Response, html : String) : Nil
       return unless csp_warnings?
       policy = response.headers[CSP_HEADER]?
@@ -73,13 +103,13 @@ module Saci
       html = strip_script_bodies(html)
 
       if sources = csp_directive(directives, "style-src-elem", "style-src", "default-src")
-        html.scan(STYLE_ELEMENT_RE) do |match|
+        html.scan(style_element_re) do |match|
           next if csp_inline_allowed?(sources, csp_attribute(match[1], "nonce"))
           problems << "has an inline <style> without a nonce, blocked by #{csp_describe(directives, "style-src-elem", "style-src", "default-src")}. " \
                       "Move it to a stylesheet, or add 'nonce' to style-src and nonce=\"<%= csp_nonce %>\" to the tag."
           break
         end
-        html.scan(LINK_ELEMENT_RE) do |match|
+        html.scan(link_element_re) do |match|
           attrs = match[1]
           next unless (csp_attribute(attrs, "rel") || "").downcase.split.includes?("stylesheet")
           next unless href = csp_attribute(attrs, "href")
@@ -99,7 +129,7 @@ module Saci
       end
 
       if sources = csp_directive(directives, "style-src-attr", "style-src", "default-src")
-        if html.matches?(STYLE_ATTRIBUTE_RE) && !csp_inline_allowed?(sources, nil)
+        if html.matches?(style_attribute_re) && !csp_inline_allowed?(sources, nil)
           problems << "has style=\"...\" attributes, which #{csp_describe(directives, "style-src-attr", "style-src", "default-src")} blocks (nonces do not cover attributes). " \
                       "Move the rules into a stylesheet (CSS classes or custom properties set there)."
         end
@@ -107,7 +137,7 @@ module Saci
 
       if sources = csp_directive(directives, "script-src-elem", "script-src", "default-src")
         reported_inline = false
-        html.scan(SCRIPT_ELEMENT_RE) do |match|
+        html.scan(script_element_re) do |match|
           attrs = match[1]
           if src = csp_attribute(attrs, "src")
             next unless url = csp_external_url(src, host)
@@ -128,14 +158,14 @@ module Saci
       end
 
       if sources = csp_directive(directives, "script-src-attr", "script-src", "default-src")
-        if html.matches?(HANDLER_ATTRIBUTE_RE) && !csp_inline_allowed?(sources, nil)
+        if html.matches?(handler_attribute_re) && !csp_inline_allowed?(sources, nil)
           problems << "has inline event handlers (onclick=...), which #{csp_describe(directives, "script-src-attr", "script-src", "default-src")} blocks. " \
                       "Attach the handlers from a script file instead."
         end
       end
 
       if sources = csp_directive(directives, "img-src", "default-src")
-        html.scan(IMG_ELEMENT_RE) do |match|
+        html.scan(img_element_re) do |match|
           next unless src = csp_attribute(match[1], "src")
           next unless url = csp_external_url(src, host)
           next if csp_url_allowed?(sources, url)
@@ -147,18 +177,18 @@ module Saci
       problems.uniq
     end
 
-    SCRIPT_CLOSE_RE = /<\/script\s*>/i
-
     # *html* with the content of every `<script>` element removed (tags
     # kept), so the scans above only see real markup.
     def self.strip_script_bodies(html : String) : String
-      return html unless html.matches?(SCRIPT_ELEMENT_RE)
+      re = script_element_re
+      return html unless html.matches?(re)
+      close_re = script_close_re
       String.build do |io|
         pos = 0
-        while (m = SCRIPT_ELEMENT_RE.match(html, pos))
+        while (m = re.match(html, pos))
           open_end = m.end(0)
           io << html[pos...open_end]
-          close = SCRIPT_CLOSE_RE.match(html, open_end)
+          close = close_re.match(html, open_end)
           unless close
             pos = html.size
             break
@@ -174,7 +204,7 @@ module Saci
     def self.parse_csp(policy : String) : Hash(String, Array(String))
       directives = {} of String => Array(String)
       policy.split(';').each do |part|
-        tokens = part.strip.split(/\s+/).reject(&.empty?)
+        tokens = part.split
         next if tokens.empty?
         name = tokens.shift.downcase
         directives[name] = tokens unless directives.has_key?(name)

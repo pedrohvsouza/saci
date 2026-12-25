@@ -2,8 +2,8 @@ require "../saci"
 require "./rich_text"
 require "base64"
 require "json"
-require "openssl/hmac"
 require "uri"
+require "./crypto_primitives"
 
 require "./storage/service"
 require "./storage/sha256"
@@ -292,7 +292,7 @@ module Saci
     def self.signed_url(key : String, base : String = "/files", expires_in : Time::Span = 5.minutes, service_name : String? = nil) : String
       expires = Time.utc.to_unix + expires_in.total_seconds.to_i64
       payload = service_name ? "#{key}:#{expires}:#{service_name}" : "#{key}:#{expires}"
-      sig = OpenSSL::HMAC.hexdigest(:sha256, verification_keys.first, payload)
+      sig = CryptoPrimitives::HMAC.sha256_hex(verification_keys.first, payload)
       url = "#{base}/#{key}?expires=#{expires}&sig=#{sig}"
       url += "&service=#{URI.encode_www_form(service_name)}" if service_name
       url
@@ -302,7 +302,7 @@ module Saci
       return false if Time.utc.to_unix > expires
       payload = service_name ? "#{key}:#{expires}:#{service_name}" : "#{key}:#{expires}"
       verification_keys.any? do |secret|
-        expected = OpenSSL::HMAC.hexdigest(:sha256, secret, payload)
+        expected = CryptoPrimitives::HMAC.sha256_hex(secret, payload)
         ::Crypto::Subtle.constant_time_compare(expected, sig)
       end
     end
@@ -324,7 +324,7 @@ module Saci
     def self.sign_message(purpose : String, data : String, expires_in : Time::Span? = 30.days) : String
       expires = expires_in ? Time.utc.to_unix + expires_in.total_seconds.to_i64 : 0_i64
       encoded = Base64.urlsafe_encode("#{purpose}\n#{data}", false)
-      sig = OpenSSL::HMAC.hexdigest(:sha256, signing_keys.first, "#{encoded}.#{expires}")
+      sig = CryptoPrimitives::HMAC.sha256_hex(signing_keys.first, "#{encoded}.#{expires}")
       "#{encoded}.#{expires}.#{sig}"
     end
 
@@ -339,7 +339,7 @@ module Saci
       return nil if expires != 0 && Time.utc.to_unix > expires
 
       verified = verification_keys.any? do |key|
-        expected = OpenSSL::HMAC.hexdigest(:sha256, key, "#{encoded}.#{expires}")
+        expected = CryptoPrimitives::HMAC.sha256_hex(key, "#{encoded}.#{expires}")
         ::Crypto::Subtle.constant_time_compare(expected, sig)
       end
       return nil unless verified

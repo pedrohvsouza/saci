@@ -500,19 +500,19 @@ module Saci
     #
     # `name_base:`/`singular_base:`/`path_name:` are internal hooks; app code
     # normally passes `as:`.
-    def resources(name : String, controller : Controller.class, only : Array(Symbol)? = nil, except : Array(Symbol)? = nil,
+    def resources(name : String, controller : T.class, only : Array(Symbol)? = nil, except : Array(Symbol)? = nil,
                   as name_as : String | Symbol? = nil, constraints : Hash(String, Regex)? = nil,
                   defaults : Hash(String, String)? = nil, shallow : Bool = false, path : String? = nil,
-                  name_base : String? = nil, singular_base : String? = nil, path_name : String? = nil) : Nil
+                  name_base : String? = nil, singular_base : String? = nil, path_name : String? = nil) : Nil forall T
       base_resources(name, controller, only, except, constraints, defaults, name_as, shallow, path,
         name_base, singular_base, path_name)
     end
 
-    def resources(name : String, controller : Controller.class, only : Array(Symbol)? = nil, except : Array(Symbol)? = nil,
+    def resources(name : String, controller : T.class, only : Array(Symbol)? = nil, except : Array(Symbol)? = nil,
                   as name_as : String | Symbol? = nil, constraints : Hash(String, Regex)? = nil,
                   defaults : Hash(String, String)? = nil, shallow : Bool = false, path : String? = nil,
                   name_base : String? = nil, singular_base : String? = nil, path_name : String? = nil,
-                  &block : ResourceScope ->) : Nil
+                  &block : ResourceScope ->) : Nil forall T
       # Member/collection routes register first so e.g. GET /base/search
       # wins over GET /base/:id.
       base = normalized_base(path || name)
@@ -527,17 +527,17 @@ module Saci
 
     # Singular resource: `/profile` (show/create/update/destroy),
     # `/profile/new`, `/profile/edit`.
-    def resource(name : String, controller : Controller.class, only : Array(Symbol)? = nil, except : Array(Symbol)? = nil,
+    def resource(name : String, controller : T.class, only : Array(Symbol)? = nil, except : Array(Symbol)? = nil,
                  as name_as : String | Symbol? = nil, constraints : Hash(String, Regex)? = nil,
                  defaults : Hash(String, String)? = nil, path : String? = nil,
-                 name_base : String? = nil, path_name : String? = nil) : Nil
+                 name_base : String? = nil, path_name : String? = nil) : Nil forall T
       base_resource(name, controller, only, except, constraints, defaults, name_as, path, name_base, path_name)
     end
 
-    def resource(name : String, controller : Controller.class, only : Array(Symbol)? = nil, except : Array(Symbol)? = nil,
+    def resource(name : String, controller : T.class, only : Array(Symbol)? = nil, except : Array(Symbol)? = nil,
                  as name_as : String | Symbol? = nil, constraints : Hash(String, Regex)? = nil,
                  defaults : Hash(String, String)? = nil, path : String? = nil,
-                 name_base : String? = nil, path_name : String? = nil, &block : ResourceScope ->) : Nil
+                 name_base : String? = nil, path_name : String? = nil, &block : ResourceScope ->) : Nil forall T
       base = normalized_base(path || name)
       key_name = path_name || name
       singular_key = name_base || prefixed_name(name_as ? name_as.to_s : Router.singularize(Router.route_key(key_name)))
@@ -546,10 +546,10 @@ module Saci
       base_resource(name, controller, only, except, constraints, defaults, name_as, path, name_base, path_name)
     end
 
-    private def base_resources(name : String, controller : Controller.class, only : Array(Symbol)?, except : Array(Symbol)?,
+    private def base_resources(name : String, controller : T.class, only : Array(Symbol)?, except : Array(Symbol)?,
                                constraints : Hash(String, Regex)?, defaults : Hash(String, String)?,
                                name_as : String | Symbol?, shallow : Bool, path : String?,
-                               name_base : String?, singular_base : String?, path_name : String?) : String
+                               name_base : String?, singular_base : String?, path_name : String?) : String forall T
       actions = [:index, :new, :show, :create, :update, :destroy, :edit]
       actions = actions & only if only
       actions = actions - except if except
@@ -591,9 +591,9 @@ module Saci
       base
     end
 
-    private def base_resource(name : String, controller : Controller.class, only : Array(Symbol)?, except : Array(Symbol)?,
+    private def base_resource(name : String, controller : T.class, only : Array(Symbol)?, except : Array(Symbol)?,
                               constraints : Hash(String, Regex)?, defaults : Hash(String, String)?,
-                              name_as : String | Symbol?, path : String?, name_base : String?, path_name : String?) : String
+                              name_as : String | Symbol?, path : String?, name_base : String?, path_name : String?) : String forall T
       actions = [:new, :show, :create, :update, :destroy, :edit]
       actions = actions & only if only
       actions = actions - except if except
@@ -1074,7 +1074,7 @@ module Saci
         if c == ':' && i + 1 < size && (seg[i + 1].ascii_letter? || seg[i + 1] == '_')
           dynamic = true
           j = i + 1
-          while j < size && (seg[j].alphanumeric? || seg[j] == '_')
+          while j < size && (seg[j].ascii_alphanumeric? || seg[j] == '_')
             j += 1
           end
           i = j
@@ -1833,7 +1833,7 @@ module Saci
 
     def self.join_path(prefix : String, pattern : String) : String
       first = pattern[0]?
-      separator = first && (first.alphanumeric? || first.in?(':', '*', '_', '-', '~')) ? "/" : ""
+      separator = first && (first.ascii_alphanumeric? || first.in?(':', '*', '_', '-', '~')) ? "/" : ""
       full = prefix + separator + pattern
       full = "/" + full unless full.starts_with?("/")
       full = collapse_slashes(full)
@@ -1850,12 +1850,15 @@ module Saci
 
     # Expands `(...)` optional groups to every combination, most specific first.
     def self.expand_optional(pattern : String) : Array(String)
-      return [pattern] unless pattern.includes?('(')
-      m = pattern.match(/\(([^()]+)\)/)
-      return [pattern] unless m
-      inner = m[1]
-      with_inner = pattern.sub(m[0], inner)
-      without = pattern.sub(m[0], "")
+      open_idx = pattern.rindex('(')
+      return [pattern] unless open_idx
+      close_idx = pattern.index(')', open_idx + 1)
+      return [pattern] unless close_idx
+      before = pattern[0...open_idx]
+      inner = pattern[(open_idx + 1)...close_idx]
+      after = pattern[(close_idx + 1)..]
+      with_inner = "#{before}#{inner}#{after}"
+      without = "#{before}#{after}"
       (expand_optional(with_inner) + expand_optional(without)).sort_by!(&.size).reverse!
     end
 
@@ -1944,7 +1947,7 @@ module Saci
         c = seg[i]
         if c == ':' && i + 1 < seg.size && (seg[i + 1].ascii_letter? || seg[i + 1] == '_')
           j = i + 1
-          while j < seg.size && (seg[j].alphanumeric? || seg[j] == '_')
+          while j < seg.size && (seg[j].ascii_alphanumeric? || seg[j] == '_')
             j += 1
           end
           name = seg[i + 1...j]
@@ -1957,7 +1960,7 @@ module Saci
           i = j
         elsif c == '*'
           j = i + 1
-          while j < seg.size && (seg[j].alphanumeric? || seg[j] == '_')
+          while j < seg.size && (seg[j].ascii_alphanumeric? || seg[j] == '_')
             j += 1
           end
           name = j > i + 1 ? seg[i + 1...j] : "splat"

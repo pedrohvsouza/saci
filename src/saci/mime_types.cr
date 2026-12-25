@@ -15,15 +15,29 @@ module Saci
       ".pmtiles" => "application/vnd.pmtiles",
     }
 
-    @@types : Hash(String, String) = DEFAULTS.dup
+    @@types : Hash(String, String)? = nil
+
+    private def self.custom_types : Hash(String, String)
+      @@types ||= DEFAULTS.dup
+    end
 
     def self.register(extension : String, type : String) : Nil
       raise ArgumentError.new("Extension does not start with a dot: #{extension.inspect}") unless extension.starts_with?('.')
-      @@types[extension.downcase] = type
+      custom_types[extension.downcase] = type
     end
 
     def self.from_extension?(extension : String) : String?
-      @@types[extension.downcase]? || MIME.from_extension?(extension)
+      lower = extension.downcase
+      if types = @@types
+        return types[lower] if types.has_key?(lower)
+      else
+        case lower
+        when ".geojson" then return "application/geo+json"
+        when ".mvt"     then return "application/vnd.mapbox-vector-tile"
+        when ".pmtiles" then return "application/vnd.pmtiles"
+        end
+      end
+      MIME.from_extension?(extension)
     end
 
     def self.from_filename(filename : String | Path, default : String = "application/octet-stream") : String

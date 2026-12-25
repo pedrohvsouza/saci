@@ -125,7 +125,7 @@ module Saci
     ensure
       begin
         io.close
-      rescue ex : IO::Error
+      rescue IO::Error
       end
     end
   end

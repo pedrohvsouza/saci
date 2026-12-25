@@ -3,10 +3,28 @@ module Saci
     module Inflector
       # "SpecAdminUser" -> "spec_admin_user"
       def self.underscore(name : String) : String
-        s = name.gsub("::", "/")
-        s = s.gsub(/([A-Z]+)([A-Z][a-z])/, "\\1_\\2")
-        s = s.gsub(/([a-z0-9])([A-Z])/, "\\1_\\2")
-        s.downcase
+        s = name.includes?("::") ? name.gsub("::", "/") : name
+        bytes = s.to_slice
+        size = bytes.size
+        return s if size == 0
+        String.build(size + 8) do |io|
+          i = 0
+          while i < size
+            b = bytes[i]
+            if 65_u8 <= b <= 90_u8 # 'A'..'Z'
+              if i > 0
+                prev = bytes[i - 1]
+                prev_lower_or_digit = (97_u8 <= prev <= 122_u8) || (48_u8 <= prev <= 57_u8)
+                prev_upper_next_lower = (65_u8 <= prev <= 90_u8) && i + 1 < size && (97_u8 <= bytes[i + 1] <= 122_u8)
+                io.write_byte(95_u8) if prev_lower_or_digit || prev_upper_next_lower
+              end
+              io.write_byte(b + 32_u8)
+            else
+              io.write_byte(b)
+            end
+            i += 1
+          end
+        end
       end
 
       def self.pluralize(word : String) : String

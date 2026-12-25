@@ -147,7 +147,6 @@ module Saci
     JOIN_OPEN  = '\u0001'
     JOIN_MID   = '\u0002'
     JOIN_CLOSE = '\u0003'
-    JOIN_MARK  = /\x01([^\x01\x02\x03]*)\x02([^\x01\x02\x03]*)\x03/
 
     # Placeholder for a tenant condition inside a `JOIN ... ON` clause,
     # resolved when the query runs (see `resolve_joins`).
@@ -157,12 +156,25 @@ module Saci
 
     def self.resolve_joins(sql : String, adapter : Symbol) : String
       return sql unless sql.includes?(JOIN_OPEN)
-      sql.gsub(JOIN_MARK) do |_, match|
-        if literal = sql_literal(match[2].presence, adapter)
-          "#{match[1]}#{literal}"
-        else
-          ""
+      String.build(sql.bytesize) do |io|
+        pos = 0
+        while (open_idx = sql.index(JOIN_OPEN, pos))
+          io << sql[pos...open_idx]
+          mid_idx = sql.index(JOIN_MID, open_idx + 1)
+          close_idx = mid_idx ? sql.index(JOIN_CLOSE, mid_idx + 1) : nil
+          unless mid_idx && close_idx
+            io << sql[open_idx..]
+            pos = sql.size
+            break
+          end
+          prefix = sql[(open_idx + 1)...mid_idx]
+          col_type = sql[(mid_idx + 1)...close_idx]
+          if literal = sql_literal(col_type.presence, adapter)
+            io << prefix << literal
+          end
+          pos = close_idx + 1
         end
+        io << sql[pos..] if pos < sql.size
       end
     end
 

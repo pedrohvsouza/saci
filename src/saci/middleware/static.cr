@@ -125,13 +125,15 @@ module Saci
         true
       end
 
+      EMPTY_MEMORY_GZIP = {} of String => MemoryGzip
+
       @entries : Set(String)? = nil
       @entries_at : Time::Instant? = nil
       @entries_root : String? = nil
       @entries_mutex = Mutex.new
       @expanded_root : Path? = nil
       @expanded_root_source : String? = nil
-      @memory_gzip_cache = Atomic(Hash(String, MemoryGzip)).new({} of String => MemoryGzip)
+      @memory_gzip_cache = Atomic(Hash(String, MemoryGzip)).new(EMPTY_MEMORY_GZIP)
       @memory_gzip_mutex = Mutex.new
 
       private class MemoryGzip

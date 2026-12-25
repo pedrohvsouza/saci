@@ -335,9 +335,31 @@ module Saci
     end
 
     private def self.parse_frame(frame : String) : {String, Int32}?
-      if match = frame.match(/\A(.+?\.cr):(\d+)(?::\d+)?(?:\s|\z)/)
-        {match[1], match[2].to_i}
+      idx = frame.index(".cr:")
+      return nil unless idx && idx > 0
+      path = frame[0...(idx + 3)]
+      pos = idx + 4
+      num = 0
+      digits = 0
+      while pos < frame.bytesize
+        b = frame.byte_at(pos)
+        break unless 48_u8 <= b <= 57_u8
+        num = num * 10 + (b - 48_u8)
+        digits += 1
+        pos += 1
       end
+      return nil if digits == 0
+      if pos < frame.bytesize && frame.byte_at(pos) == 58_u8 # ':'
+        pos += 1
+        col_digits = 0
+        while pos < frame.bytesize && (48_u8 <= frame.byte_at(pos) <= 57_u8)
+          col_digits += 1
+          pos += 1
+        end
+        return nil if col_digits == 0
+      end
+      return nil unless pos == frame.bytesize || frame.byte_at(pos).unsafe_chr.ascii_whitespace?
+      {path, num}
     end
 
     private def self.read_source(path : String) : String?

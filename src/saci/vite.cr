@@ -37,18 +37,23 @@ module Saci
       raw = server.strip
       lower = raw.downcase
       raw = "http://#{raw}" unless lower.starts_with?("http://") || lower.starts_with?("https://")
-      if match = raw.match(/^(https?):\/\/(\[[^\]]+\]|[^\/:?#]+)(?::(\d+))?/i)
-        scheme = match[1].downcase
-        host = match[2]
-        port = match[3]?
-        origin = "#{scheme}://#{host}"
-        if port && !((scheme == "http" && port == "80") || (scheme == "https" && port == "443"))
-          origin = "#{origin}:#{port}"
+      begin
+        uri = URI.parse(raw)
+        scheme = uri.scheme.try(&.downcase)
+        host = uri.host
+        if (scheme == "http" || scheme == "https") && host && !host.empty?
+          host_fmt = host.includes?(':') && !host.starts_with?('[') ? "[#{host}]" : host
+          origin = "#{scheme}://#{host_fmt}"
+          if port = uri.port
+            unless (scheme == "http" && port == 80) || (scheme == "https" && port == 443)
+              origin = "#{origin}:#{port}"
+            end
+          end
+          return origin
         end
-        origin
-      else
-        raw.rstrip.rchop('/')
+      rescue URI::Error
       end
+      raw.rstrip.rchop('/')
     end
 
     # WebSocket origin matching *origin* (`ws://` for HTTP, `wss://` for

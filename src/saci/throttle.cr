@@ -206,7 +206,7 @@ module Saci
     end
 
     private def self.policy_token(name : String) : String
-      %("#{name.gsub(/["\\]/) { |c| "\\#{c}" }}")
+      %("#{name.gsub('\\', "\\\\").gsub('"', "\\\"")}")
     end
 
     # Copy-on-write snapshots: mutations replace the array under `@@mutex`,
@@ -233,12 +233,13 @@ module Saci
       @@store_mutex.synchronize { @@store = store }
     end
 
-    # `Saci::Throttle.store = :db` (the primary database, see `DbStore`)
+    # `Saci::Throttle.store = :db` (requires `require "saci/throttle_db"`)
     # or `= :memory`.
     def self.store=(kind : Symbol) : Nil
       case kind
       when :memory then self.store = MemoryStore.new
-      when :db     then self.store = DbStore.new
+      when :db
+        raise ArgumentError.new(%(Saci::Throttle.store = :db requires `require "saci/throttle_db"`))
       else
         raise ArgumentError.new("Unknown throttle store #{kind.inspect} (expected :memory or :db, or assign a Saci::Throttle::Store)")
       end

@@ -1,7 +1,6 @@
-require "digest/sha1"
-require "digest/sha256"
 require "json"
 require "./cable"
+require "./crypto_primitives"
 
 module Saci
   module Job
@@ -336,7 +335,7 @@ module Saci
                                    run_at : Time, priority : Int32, unique_mode : Symbol?,
                                    unique_key : String?, batch_id : String?) : Int64
         mode = unique_mode.try(&.to_s) || ""
-        key_hash = unique_key && !mode.empty? ? Digest::SHA256.hexdigest(unique_key) : ""
+        key_hash = unique_key && !mode.empty? ? CryptoPrimitives::SHA256.hexdigest(unique_key) : ""
         held = (mode == "until_executed" || mode == "until_executing") && !key_hash.empty?
         clamped = priority.clamp(-PRIORITY_LIMIT, PRIORITY_LIMIT)
         reply = eval(ENQUEUE_SCRIPT, [
@@ -571,7 +570,7 @@ module Saci
 
       # Runs a script through EVALSHA, falling back to EVAL on NOSCRIPT.
       private def self.eval(script : String, args : Array(String)) : Cable::RedisWire::RedisValue
-        sha = @@mutex.synchronize { script_shas_map[script] ||= Digest::SHA1.hexdigest(script) }
+        sha = @@mutex.synchronize { script_shas_map[script] ||= CryptoPrimitives::SHA1.hexdigest(script) }
         with_conn do |conn|
           begin
             conn.call(["EVALSHA", sha, "0"] + args)

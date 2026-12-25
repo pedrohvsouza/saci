@@ -134,7 +134,7 @@ module Saci
     private def self.allow_vite_origin(policy : String, origin : String, ws_origin : String) : String
       directives = [] of Tuple(String, Array(String))
       policy.split(';').each do |part|
-        tokens = part.strip.split(/\s+/).reject(&.empty?)
+        tokens = part.split
         next if tokens.empty?
         name = tokens.shift
         directives << {name, tokens}

@@ -44,13 +44,21 @@ module Saci
     # controller's `class` line and only add noise (the router wrapper
     # frame below them too, so cleaning stops at the first dispatch frame).
     private def self.dispatch_frame?(frame : String) : Bool
-      frame.matches?(/\bin '__saci_dispatch_[^']*'\z/)
+      return false unless frame.ends_with?('\'')
+      idx = frame.rindex(" in '__saci_dispatch_")
+      return false unless idx
+      inner = frame[(idx + 5)...(frame.size - 1)]
+      !inner.includes?('\'')
     end
 
     # Other internal macro-generated frames (`in '__saci_...'`) are
     # dropped without stopping the walk.
     private def self.internal_frame?(frame : String) : Bool
-      frame.matches?(/\bin '__saci_[^']*'\z/)
+      return false unless frame.ends_with?('\'')
+      idx = frame.rindex(" in '__saci_")
+      return false unless idx
+      inner = frame[(idx + 5)...(frame.size - 1)]
+      !inner.includes?('\'')
     end
 
     private def self.matches?(frame : String, patterns : Array(String | Regex)) : Bool

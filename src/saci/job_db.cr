@@ -1,5 +1,5 @@
-require "digest/sha256"
 require "set"
+require "./crypto_primitives"
 
 module Saci
   module Job
@@ -397,7 +397,7 @@ module Saci
         ad = Record.adapter_of(db)
         now = Time.utc
         mode = unique_mode.try(&.to_s)
-        key_hash = unique_key.try { |key| Digest::SHA256.hexdigest(key) }
+        key_hash = unique_key.try { |key| CryptoPrimitives::SHA256.hexdigest(key) }
         held = (mode == "until_executed" || mode == "until_executing") ? key_hash : nil
         prelude = insert_prelude(ad)
         values = [class_name, payload_json, queue, ts(run_at, ad), 0_i64,

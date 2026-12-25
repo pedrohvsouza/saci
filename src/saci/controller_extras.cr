@@ -600,16 +600,12 @@ module Saci
     # `UsersController` -> `user`, `Admin::PostsController` -> `post`.
     def self.infer_wrap_name(klass : String) : String
       base = klass.split("::").last
-      base = base.sub(/Controller$/, "")
+      base = base.rchop("Controller")
       singularize(underscore(base))
     end
 
     def self.underscore(value : String) : String
-      value
-        .gsub(/([A-Z]+)([A-Z][a-z])/) { |_full, match| "#{match[1]}_#{match[2]}" }
-        .gsub(/([a-z\d])([A-Z])/) { |_full, match| "#{match[1]}_#{match[2]}" }
-        .gsub('-', '_')
-        .downcase
+      Saci::Record::Inflector.underscore(value).gsub('-', '_')
     end
 
     def self.singularize(word : String) : String

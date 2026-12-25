@@ -1,6 +1,6 @@
 require "../saci"
 require "crypto/subtle"
-require "openssl/hmac"
+require "./crypto_primitives"
 require "./secrets"
 require "./throttle"
 require "./record"
@@ -115,7 +115,9 @@ module Saci
 
     def self.normalize_phone : Proc(String, String)
       @@normalize_phone ||= ->(value : String) {
-        digits = value.gsub(/\D/, "")
+        digits = String.build(value.bytesize) do |io|
+          value.each_byte { |b| io.write_byte(b) if b >= 48_u8 && b <= 57_u8 }
+        end
         value.strip.starts_with?('+') ? "+#{digits}" : digits
       }
     end
@@ -329,7 +331,7 @@ module Saci
     end
 
     private def self.hmac(data : String) : String
-      OpenSSL::HMAC.hexdigest(:sha256, Secrets.encrypted_key("saci-otp"), data)
+      CryptoPrimitives::HMAC.sha256_hex(Secrets.encrypted_key("saci-otp"), data)
     end
 
     private def self.recipient_key(phone : String, purpose : String) : String

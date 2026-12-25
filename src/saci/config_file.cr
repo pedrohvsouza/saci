@@ -25,9 +25,8 @@ module Saci
     class Error < Exception
     end
 
-    # Matches both `ENV["X"]` and `ENV.fetch("X", "default")` (the default is
+    # Supports `ENV["X"]` and `ENV.fetch("X", "default")` (the default is
     # optional). Quotes may be single or double.
-    ENV_TAG = /<%=\s*ENV(?:\[\s*["']([^"']+)["']\s*\]|\.fetch\(\s*["']([^"']+)["']\s*(?:,\s*["']([^"']*)["']\s*)?\))\s*%>/
 
     # One environment section. Lookups accept strings and symbols; values stay
     # as `YAML::Any` so nested hashes/arrays keep their natural API.
@@ -142,21 +141,105 @@ module Saci
     # interpolates as an empty string (matching ERB); `ENV.fetch("X")`
     # without a default raises because that is the explicit strict form.
     def self.interpolate(source : String, path : String? = nil) : String
-      source.gsub(ENV_TAG) do |_full, match|
-        bracket_key = match[1]?
-        fetch_key = match[2]?
-        key = bracket_key || fetch_key
-        next "" if key.nil?
-
-        if bracket_key
-          ENV[bracket_key]? || ""
-        elsif value = ENV[fetch_key.not_nil!]?
-          value
-        elsif default = match[3]?
-          default
-        else
-          raise Error.new("ENV[#{key.inspect}] is not set (used in #{path || "config"})")
+      return source unless source.includes?("<%=")
+      bytes = source.to_slice
+      size = bytes.size
+      String.build(size) do |io|
+        pos = 0
+        while pos < size
+          open = source.byte_index("<%=", pos)
+          unless open
+            io.write(bytes[pos, size - pos])
+            break
+          end
+          io.write(bytes[pos, open - pos]) if open > pos
+          if parsed = parse_env_tag(bytes, open + 3, size)
+            tag_end, is_fetch, key, default_val = parsed
+            if !is_fetch
+              io << (ENV[key]? || "")
+            elsif value = ENV[key]?
+              io << value
+            elsif default_val
+              io << default_val
+            else
+              raise Error.new("ENV[#{key.inspect}] is not set (used in #{path || "config"})")
+            end
+            pos = tag_end
+          else
+            io << "<%="
+            pos = open + 3
+          end
         end
+      end
+    end
+
+    private def self.skip_ws(bytes : Bytes, i : Int32, size : Int32) : Int32
+      while i < size
+        b = bytes[i]
+        break unless b == 32_u8 || b == 9_u8 || b == 10_u8 || b == 13_u8 || b == 12_u8 || b == 11_u8
+        i += 1
+      end
+      i
+    end
+
+    private def self.read_quoted(bytes : Bytes, i : Int32, size : Int32, allow_empty : Bool) : {String, Int32}?
+      return nil unless i < size && (bytes[i] == 34_u8 || bytes[i] == 39_u8)
+      start = i + 1
+      j = start
+      while j < size && bytes[j] != 34_u8 && bytes[j] != 39_u8
+        j += 1
+      end
+      return nil unless j < size
+      return nil if !allow_empty && j == start
+      {String.new(bytes[start, j - start]), j + 1}
+    end
+
+    private def self.match_literal(bytes : Bytes, i : Int32, size : Int32, lit : String) : Int32?
+      lbytes = lit.to_slice
+      return nil if i + lbytes.size > size
+      lbytes.each_with_index do |b, k|
+        return nil unless bytes[i + k] == b
+      end
+      i + lbytes.size
+    end
+
+    private def self.parse_env_tag(bytes : Bytes, i : Int32, size : Int32) : {Int32, Bool, String, String?}?
+      i = skip_ws(bytes, i, size)
+      i = match_literal(bytes, i, size, "ENV")
+      return nil unless i
+
+      if i < size && bytes[i] == 91_u8 # '['
+        i = skip_ws(bytes, i + 1, size)
+        quoted = read_quoted(bytes, i, size, allow_empty: false)
+        return nil unless quoted
+        key, i = quoted
+        i = skip_ws(bytes, i, size)
+        return nil unless i < size && bytes[i] == 93_u8 # ']'
+        i = skip_ws(bytes, i + 1, size)
+        tag_end = match_literal(bytes, i, size, "%>")
+        return nil unless tag_end
+        {tag_end, false, key, nil}
+      elsif (after_fetch = match_literal(bytes, i, size, ".fetch("))
+        i = skip_ws(bytes, after_fetch, size)
+        quoted = read_quoted(bytes, i, size, allow_empty: false)
+        return nil unless quoted
+        key, i = quoted
+        i = skip_ws(bytes, i, size)
+        default_val : String? = nil
+        if i < size && bytes[i] == 44_u8 # ','
+          i = skip_ws(bytes, i + 1, size)
+          qdef = read_quoted(bytes, i, size, allow_empty: true)
+          return nil unless qdef
+          default_val, i = qdef
+          i = skip_ws(bytes, i, size)
+        end
+        return nil unless i < size && bytes[i] == 41_u8 # ')'
+        i = skip_ws(bytes, i + 1, size)
+        tag_end = match_literal(bytes, i, size, "%>")
+        return nil unless tag_end
+        {tag_end, true, key, default_val}
+      else
+        nil
       end
     end
 

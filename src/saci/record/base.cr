@@ -1145,6 +1145,46 @@ module Saci
         raise ArgumentError.new("includes() cannot preload '#{assoc_name}' on #{self.name} (unknown association)")
       end
 
+      # :nodoc:
+      def self.__saci_collect_unique_attrs(records : Array(Saci::Record::Base), attr : String) : Array(Value)
+        seen = {} of Value => Bool
+        out = [] of Value
+        records.each do |rec|
+          val = rec.__saci_get_attr(attr)
+          next if val.nil?
+          unless seen.has_key?(val)
+            seen[val] = true
+            out << val
+          end
+        end
+        out
+      end
+
+      # :nodoc:
+      def self.__saci_in_clause(col : String, count : Int32, adapter : Adapter) : String
+        String.build(col.bytesize + count * 3 + 10) do |io|
+          Saci::Record.quote_into(io, col, adapter)
+          io << " IN ("
+          count.times do |i|
+            io << ", " if i > 0
+            io << '?'
+          end
+          io << ')'
+        end
+      end
+
+      # :nodoc:
+      def self.__saci_assign_single_assoc(records : Array(Saci::Record::Base), key_attr : String, assoc_name : String, map : Hash(Value, Base)) : Nil
+        records.each do |rec|
+          key = rec.__saci_get_attr(key_attr)
+          if key.nil?
+            rec.__saci_set_assoc(assoc_name, nil)
+          elsif found = map[key]?
+            rec.__saci_set_assoc(assoc_name, found)
+          end
+        end
+      end
+
       # Symbol-form `joins(:assoc)` fragment, extended via `previous_def`.
       def self.__saci_join_sql(assoc_name : String) : String?
         nil
@@ -3819,28 +3859,16 @@ module Saci
         {% end %}
 
         def self.__saci_preload_{{name.id}}(records : Array(Saci::Record::Base)) : Nil
-          %ids = [] of Saci::Record::Value
-          records.each do |%rec|
-            %pfk = %rec.__saci_get_attr({{fk_str}})
-            %ids << %pfk unless %pfk.nil?
-          end
-          %pmap = {} of Saci::Record::Value => {{k}}
-          unless %ids.empty?
-            %puniq = %ids.uniq
-            %pph = Array(String).new(%puniq.size, "?").join(", ")
+          %puniq = Saci::Record::Base.__saci_collect_unique_attrs(records, {{fk_str}})
+          %pmap = {} of Saci::Record::Value => Saci::Record::Base
+          unless %puniq.empty?
             %phad = Saci::Record.adapter_of({{k}}.connection)
-            {{k}}.where(Saci::Record.quote({{k}}.primary_key_name, %phad) + " IN (" + %pph + ")", %puniq).to_a.each do |%t|
-              %pmap[%t.__saci_get_attr({{k}}.primary_key_name)] = %t
+            %pk = {{k}}.primary_key_name
+            {{k}}.where(Saci::Record::Base.__saci_in_clause(%pk, %puniq.size, %phad), %puniq).to_a.each do |%t|
+              %pmap[%t.__saci_get_attr(%pk)] = %t
             end
           end
-          records.each do |%rec|
-            %pfk = %rec.__saci_get_attr({{fk_str}})
-            if %pfk.nil?
-              %rec.__saci_set_assoc({{name.id.stringify}}, nil)
-            elsif %found = %pmap[%pfk]?
-              %rec.__saci_set_assoc({{name.id.stringify}}, %found)
-            end
-          end
+          Saci::Record::Base.__saci_assign_single_assoc(records, {{fk_str}}, {{name.id.stringify}}, %pmap)
         end
 
         def self.__saci_preload_assoc(records : Array(Saci::Record::Base), assoc_name : String) : Nil
@@ -5022,36 +5050,23 @@ module Saci
         end
 
         def self.__saci_preload_{{name.id}}(records : Array(Saci::Record::Base)) : Nil
-          %owner_pks = [] of Saci::Record::Value
-          records.each do |%rec|
-            %opk = %rec.__saci_get_attr(__saci_primary_key)
-            %owner_pks << %opk unless %opk.nil?
-          end
-          %found = {} of Saci::Record::Value => {{k}}
-          unless %owner_pks.empty?
-            %puniq = %owner_pks.uniq
-            %pph = Array(String).new(%puniq.size, "?").join(", ")
+          %puniq = Saci::Record::Base.__saci_collect_unique_attrs(records, __saci_primary_key)
+          %found = {} of Saci::Record::Value => Saci::Record::Base
+          unless %puniq.empty?
             %phad = Saci::Record.adapter_of({{k}}.connection)
             {% if foreign_key %}
               %hfk = {{foreign_key.id.stringify}}
             {% else %}
               %hfk = "#{Saci::Record::Inflector.underscore(self.name.split("::").last)}_id"
             {% end %}
-            {{k}}.where(Saci::Record.quote(%hfk, %phad) + " IN (" + %pph + ")", %puniq).to_a.each do |%t|
+            {{k}}.where(Saci::Record::Base.__saci_in_clause(%hfk, %puniq.size, %phad), %puniq).to_a.each do |%t|
               %tfk = %t.__saci_get_attr(%hfk)
               unless %tfk.nil?
                 %found[%tfk] = %t unless %found.has_key?(%tfk)
               end
             end
           end
-          records.each do |%rec|
-            %opk = %rec.__saci_get_attr(__saci_primary_key)
-            if %opk.nil?
-              %rec.__saci_set_assoc({{n}}, nil)
-            elsif %one = %found[%opk]?
-              %rec.__saci_set_assoc({{n}}, %one)
-            end
-          end
+          Saci::Record::Base.__saci_assign_single_assoc(records, __saci_primary_key, {{n}}, %found)
         end
 
         def self.__saci_preload_assoc(records : Array(Saci::Record::Base), assoc_name : String) : Nil
