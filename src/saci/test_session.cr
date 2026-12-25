@@ -179,20 +179,21 @@ module Saci
         @cookies.add_request_headers(req_headers)
       end
       req_headers["Host"] ||= "#{@host}:#{@port}"
-      req_headers["Accept-Encoding"] ||= "gzip, deflate" unless req_headers.has_key?("Range")
+      implicit_compression = {% if flag?(:without_zlib) %} false {% else %} !req_headers.has_key?("Accept-Encoding") {% end %}
+      req_headers["Accept-Encoding"] = "gzip, deflate" if implicit_compression
       request = HTTP::Request.new(method, path, req_headers, body)
-      response = send_request(request, method == "HEAD")
+      response = send_request(request, method == "HEAD", implicit_compression)
       store_cookies(response) if @track_cookies
       response
     end
 
-    private def send_request(request : HTTP::Request, ignore_body : Bool) : HTTP::Client::Response
+    private def send_request(request : HTTP::Request, ignore_body : Bool, decompress : Bool) : HTTP::Client::Response
       reused = !@socket.nil?
       sock = @socket || open_socket
       begin
         request.to_io(sock)
         sock.flush
-        response = HTTP::Client::Response.from_io(sock, ignore_body: ignore_body, decompress: true)
+        response = HTTP::Client::Response.from_io(sock, ignore_body: ignore_body, decompress: decompress)
         unless response.keep_alive?
           close_socket
         end
@@ -203,7 +204,7 @@ module Saci
         sock = open_socket
         request.to_io(sock)
         sock.flush
-        response = HTTP::Client::Response.from_io(sock, ignore_body: ignore_body, decompress: true)
+        response = HTTP::Client::Response.from_io(sock, ignore_body: ignore_body, decompress: decompress)
         close_socket unless response.keep_alive?
         response
       end

@@ -171,46 +171,8 @@ module Saci
     end
   end
 
-  module Fetch
-    def self.get(url : String, *args, **opts)
-      {% raise "Saci::Fetch requires the fetch feature: add `require \"saci/fetch\"` to your app" %}
-    end
-
-    def self.post(url : String, *args, **opts)
-      {% raise "Saci::Fetch requires the fetch feature: add `require \"saci/fetch\"` to your app" %}
-    end
-  end
-
-  module GraphQL
-    class Schema
-      def initialize(*args, **opts)
-        {% raise "Saci::GraphQL requires the graphql feature: add `require \"saci/graphql\"` to your app" %}
-      end
-    end
-  end
-
-  module Office
-    module XLSX
-      def self.generate(*args, **opts)
-        {% raise "Saci::Office requires the office feature: add `require \"saci/office\"` to your app" %}
-      end
-    end
-  end
-
-  module OpenAPI
-    def self.generate(*args, **opts)
-      {% raise "Saci::OpenAPI requires the openapi feature: add `require \"saci/openapi\"` to your app" %}
-    end
-  end
-
-  module Audit
-    def self.record(*args, **opts)
-      {% raise "Saci::Audit requires the audit feature: add `require \"saci/audit\"` to your app" %}
-    end
-  end
-
-  module SystemTest
-    def self.available?
+  class SystemTest
+    def self.available? : Bool
       {% raise "Saci::SystemTest requires the system_test feature: add `require \"saci/system_test\"` to your app" %}
     end
   end
