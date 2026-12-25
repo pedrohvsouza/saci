@@ -150,6 +150,41 @@ describe "opt-in feature requires" do
         end
         Saci::OTP::TestHelpers
         CR
+      "otp_providers" => <<-CR,
+        require "saci"
+        require "saci/otp/providers"
+        Saci::OTP::WebhookDelivery
+        Saci::OTP::TwilioDelivery
+        CR
+      "mailer_providers" => <<-CR,
+        require "saci"
+        require "saci/mailer/providers"
+        Saci::Mailer::SendgridDelivery
+        CR
+      "optional_subsystems" => <<-CR,
+        require "saci"
+        require "saci/graphql"
+        require "saci/office"
+        require "saci/fetch"
+        require "saci/openapi"
+        require "saci/rich_text"
+        require "saci/audit"
+        require "saci/search"
+        require "saci/sitemap"
+        require "saci/seo"
+        require "saci/system_test"
+        require "saci/ci"
+        Saci::GraphQL::Schema.new
+        Saci::Office::XLSX
+        Saci::Fetch
+        Saci::OpenAPI
+        Saci::RichText
+        Saci::Audit
+        Saci::Sitemap
+        Saci::SEO
+        Saci::SystemTest.available?
+        Saci::CI
+        CR
       "all" => <<-CR,
         require "saci/all"
         Saci::Geo::Point.new(1.0, 2.0)
@@ -160,6 +195,34 @@ describe "opt-in feature requires" do
     }
     cases.each do |name, source|
       requires_compile_program!("feature_#{name}", source)
+    end
+  end
+
+  it "compiles core, job, and otp cleanly under -Dwithout_openssl" do
+    root = File.expand_path("..", __DIR__)
+    dir = File.join(SPEC_TMP, "requires-no-openssl-#{Random.rand(1_000_000)}")
+    begin
+      Dir.mkdir_p(File.join(dir, "lib"))
+      File.symlink(root, File.join(dir, "lib", "saci"))
+      %w(db sqlite3).each do |dep|
+        File.symlink(File.join(root, "lib", dep), File.join(dir, "lib", dep))
+      end
+      source_path = File.join(dir, "no_openssl.cr")
+      File.write(source_path, <<-CR)
+        require "saci"
+        require "saci/job"
+        require "saci/otp"
+
+        Saci::Secrets.sign("ok")
+        Saci::TOTP.random_secret(16)
+        Saci::OTP.code_length
+        CR
+      output = IO::Memory.new
+      status = Process.run("crystal", ["build", "--no-codegen", "-Dwithout_openssl", source_path],
+        chdir: dir, output: output, error: output)
+      raise "crystal build -Dwithout_openssl failed:\n#{output}" unless status.success?
+    ensure
+      FileUtils.rm_rf(dir)
     end
   end
 

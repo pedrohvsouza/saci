@@ -21,6 +21,19 @@ require "saci/storage" # file uploads and attachments
 | `saci/mailbox` | Inbound email routing (`Saci::Mailbox`). |
 | `saci/recurring` | Periodic and cron job scheduling (`Saci::Recurring`). |
 | `saci/otp` | One-time passcodes (`Saci::OTP`), `Saci::TOTP`, and `has_two_factor`. |
+| `saci/otp/providers` | Built-in HTTP SMS/WhatsApp adapters (`WebhookDelivery`, `TwilioDelivery`). |
+| `saci/mailer/providers` | HTTP email providers (`SendgridDelivery`, `MailgunDelivery`, `PostmarkDelivery`, `SesDelivery`). |
+| `saci/graphql` | GraphQL schema, parser, executor, and GraphiQL mount (`Saci::GraphQL`). |
+| `saci/office` | CSV, XLSX, and PDF generation (`Saci::Office`). |
+| `saci/fetch` | Outbound HTTP client helpers (`Saci::Fetch`). |
+| `saci/openapi` | OpenAPI 3 specification generator (`Saci::OpenAPI`). |
+| `saci/rich_text` | Rich-text sanitization and attachment rendering (`Saci::RichText`, also loaded by `saci/storage`). |
+| `saci/audit` | Model change auditing (`Saci::Audit`). |
+| `saci/search` | Query/filter/sort search DSL (`Saci::Search`). |
+| `saci/sitemap` | XML sitemap generation (`Saci::Sitemap`). |
+| `saci/seo` | SEO meta/OpenGraph/JSON-LD helpers (`Saci::SEO`). |
+| `saci/system_test` | Headless Chrome browser testing (`Saci::SystemTest`). |
+| `saci/ci` | Local CI runner DSL (`Saci::CI`). |
 | `saci/geo` | Spatial column types and PostGIS query builders (`Saci::Geo`). |
 | `saci/cache_db` | Database-backed cache store. |
 | `saci/throttle_db` | Database-backed rate-limit store. |
@@ -93,7 +106,7 @@ In Crystal, requiring a file parses its definitions, but methods and generic ins
 - **Avoid generic instantiations over wide unions.** Generic types instantiated across large union types (such as database value unions) multiply generated functions across models. Use non-generic wrappers and converters for custom types so models that never use those types do not instantiate them.
 - **Limit `macro finished` work.** A `macro finished` hook runs at compile time, but any runtime code it emits still executes at boot and makes every type it references reachable.
 
-Saci follows these patterns internally: per-model SQL caches, polymorphic/STI registrations, GraphQL type registries, column-type converters (`Saci::Vector`, `Saci::Geo`), and subsystem settings initialize on first use rather than at boot.
+Saci follows these patterns internally: ECR views compile directly inside Crystal's macro interpreter (avoiding subprocess forks during semantic analysis), core cryptography (SHA-256, SHA-1, HMAC, AES-256-GCM) is pure Crystal so applications behind a TLS-terminating proxy can compile with `-Dwithout_openssl`, and per-model SQL caches, route regexes, polymorphic/STI registrations, GraphQL type registries, column-type converters (`Saci::Vector`, `Saci::Geo`), and subsystem settings initialize on first use rather than at boot.
 
 ## Measuring compile times
 

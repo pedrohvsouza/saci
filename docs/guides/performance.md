@@ -60,7 +60,18 @@ By default, Boehm spawns one parallel mark thread per CPU core. On multi-core ho
 GC_MARKERS=2
 ```
 
-Two marker threads keep RSS and thread count low without reducing throughput for typical web workloads. Raise `GC_MARKERS` for allocation-heavy services on dedicated hosts, or set `GC_MARKERS=1` to minimize thread count.
+Two marker threads keep RSS and thread count low without reducing throughput for typical web workloads. Raise `GC_MARKERS` for allocation-heavy services on dedicated hosts, or set `GC_MARKERS=1` to minimize thread count and RSS.
+
+### Minimizing resident memory (`-Dwithout_openssl`)
+
+Saci's core cryptography (signed/encrypted cookies, sessions, CSRF tokens, asset digests, record encryption, WebSocket handshakes, JWT HS256, `saci/job`, `saci/otp`, and `saci/storage` URL signing) is implemented in pure Crystal. Applications deployed behind a TLS-terminating reverse proxy (such as Kamal proxy, Thruster, Caddy, or Nginx) that do not make outbound HTTPS requests can build with `-Dwithout_openssl --no-debug`:
+
+```sh
+crystal build src/my_app.cr --release --no-debug -Dwithout_openssl -o bin/my_app
+GC_MARKERS=1 ./bin/my_app
+```
+
+Omitting OpenSSL avoids linking `libssl` and `libcrypto` (~2 MB of resident memory) and reduces compile time. Combining `--release --no-debug -Dwithout_openssl` with `GC_MARKERS=1` (and optionally `SACI_MEMORY_LIMIT` or `GC_FREE_SPACE_DIVISOR=6`) keeps typical apps under 10 MB RSS.
 
 ### Adaptive GC pacing (`Saci::GCTuner`)
 
