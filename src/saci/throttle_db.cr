@@ -1,5 +1,5 @@
 require "db"
-require "digest/sha256"
+require "./crypto_primitives"
 require "set"
 require "./record"
 
@@ -263,7 +263,7 @@ module Saci
 
       private def bucket_key(bucket : String) : String
         return bucket if bucket.bytesize <= MAX_BUCKET_BYTES
-        "sha256:#{Digest::SHA256.hexdigest(bucket)}"
+        "sha256:#{CryptoPrimitives::SHA256.hexdigest(bucket)}"
       end
 
       private def run_exec(db, ad : Symbol, sql : String, args : Array(Record::Value) = [] of Record::Value) : DB::ExecResult

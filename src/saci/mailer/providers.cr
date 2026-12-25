@@ -1,9 +1,11 @@
 require "base64"
-require "digest/sha256"
 require "http/client"
 require "json"
-require "openssl"
 require "uri"
+require "../crypto_primitives"
+{% unless flag?(:without_openssl) %}
+  require "openssl"
+{% end %}
 
 module Saci
   module Mailer
@@ -27,6 +29,12 @@ module Saci
     # Shared HTTP plumbing: explicit timeouts, provider errors with response
     # bodies, and no leaked connections.
     abstract class HttpDeliveryMethod < DeliveryMethod
+      {% if flag?(:without_openssl) %}
+        alias TRANSPORT_ERROR = IO::Error
+      {% else %}
+        alias TRANSPORT_ERROR = IO::Error | OpenSSL::SSL::Error
+      {% end %}
+
       private def post_json(url : String, headers : HTTP::Headers, body : String,
                             connect_timeout : Time::Span, read_timeout : Time::Span,
                             provider : String) : HTTP::Client::Response
@@ -43,9 +51,7 @@ module Saci
           response
         rescue ex : DeliveryError
           raise ex
-        rescue ex : IO::Error
-          raise DeliveryError.new(provider, ex.message || ex.class.name)
-        rescue ex : OpenSSL::SSL::Error
+        rescue ex : TRANSPORT_ERROR
           raise DeliveryError.new(provider, ex.message || ex.class.name)
         ensure
           client.close rescue nil
@@ -457,13 +463,13 @@ module Saci
           "#{name}:#{value}\n"
         end.join
         signed_headers = signed_names.join(";")
-        payload_hash = Digest::SHA256.hexdigest(body)
+        payload_hash = CryptoPrimitives::SHA256.hexdigest(body)
 
         canonical_request = "#{method}\n#{uri_path}\n#{query}\n" \
                             "#{canonical_headers}\n#{signed_headers}\n#{payload_hash}"
         scope = "#{date_stamp}/#{region}/#{service}/aws4_request"
         string_to_sign = "AWS4-HMAC-SHA256\n#{amz_date}\n#{scope}\n" \
-                         "#{Digest::SHA256.hexdigest(canonical_request)}"
+                         "#{CryptoPrimitives::SHA256.hexdigest(canonical_request)}"
 
         k_date = hmac("AWS4#{secret_access_key}", date_stamp)
         k_region = hmac(k_date, region)
@@ -476,7 +482,7 @@ module Saci
       end
 
       private def self.hmac(key : String | Bytes, data : String) : Bytes
-        OpenSSL::HMAC.digest(OpenSSL::Algorithm::SHA256, key, data)
+        CryptoPrimitives::HMAC.sha256(key, data)
       end
 
       private def self.canonical_query(query : String?) : String

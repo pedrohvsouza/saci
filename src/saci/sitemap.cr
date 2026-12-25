@@ -1,4 +1,3 @@
-require "xml"
 require "compress/gzip"
 require "./router"
 

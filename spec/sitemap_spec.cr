@@ -1,5 +1,6 @@
 require "spec"
 require "compress/gzip"
+require "xml"
 require "../src/saci"
 
 class SitemapPagesController < Saci::Controller

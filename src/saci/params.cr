@@ -644,9 +644,13 @@ module Saci
     end
 
     private def self.raw_content_boundary(content_type : String) : String?
-      if m = content_type.match(/boundary=([^;]+)/)
-        m[1].strip.strip('"')
-      end
+      idx = content_type.index("boundary=")
+      return nil unless idx
+      start = idx + 9
+      semi = content_type.index(';', start)
+      raw = semi ? content_type[start...semi] : content_type[start..]
+      return nil if raw.empty?
+      raw.strip.strip('"')
     end
 
     private def self.form_like?(content_type : String, raw : String) : Bool

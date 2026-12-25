@@ -1,7 +1,7 @@
 require "base64"
-require "json"
-require "openssl/hmac"
 require "crypto/subtle"
+require "json"
+require "./crypto_primitives"
 
 module Saci
   # Cookie configuration shared by every `CookieJar`.
@@ -278,7 +278,7 @@ module Saci
     # Derives the same 32-byte purpose key as `Secrets.encrypted_key`, but
     # for a rotation secret.
     def self.derive_key(secret : String, purpose : String = DEFAULT_PURPOSE) : Bytes
-      OpenSSL::HMAC.digest(:sha256, secret, "saci-encrypted-v1/#{purpose}")
+      CryptoPrimitives::HMAC.sha256(secret, "saci-encrypted-v1/#{purpose}")
     end
 
     def self.encrypt(payload : String, purpose : String = DEFAULT_PURPOSE) : String
@@ -319,9 +319,15 @@ module Saci
       end
     end
 
-    @@decrypted_shards = Array(DecryptedShardSlot).new(DECRYPTED_SHARDS) { DecryptedShardSlot.new }
+    @@decrypted_shards : Array(DecryptedShardSlot)? = nil
     @@decrypted_write_mutex = Mutex.new
     @@decrypted_size = 0
+
+    private def self.decrypted_shards : Array(DecryptedShardSlot)
+      @@decrypted_shards || @@decrypted_write_mutex.synchronize do
+        @@decrypted_shards ||= Array(DecryptedShardSlot).new(DECRYPTED_SHARDS) { DecryptedShardSlot.new }
+      end
+    end
 
     private def self.decrypted_shard_index(cache_key : {String, String}) : Int32
       raw = cache_key[1]
@@ -331,7 +337,8 @@ module Saci
     def self.decrypt_with_rotation(raw : String, purpose : String = DEFAULT_PURPOSE) : Tuple(String, Bool)?
       key = Secrets.encrypted_key(purpose)
       cache_key = {purpose, raw}
-      shard = @@decrypted_shards[decrypted_shard_index(cache_key)].get(:acquire)
+      shards = decrypted_shards
+      shard = shards[decrypted_shard_index(cache_key)].get(:acquire)
       if hit = shard.entries[cache_key]?
         return {hit[1], false} if hit[0] == key
       end
@@ -340,12 +347,12 @@ module Saci
         @@decrypted_write_mutex.synchronize do
           if @@decrypted_size >= DECRYPTED_CACHE_SIZE
             DECRYPTED_SHARDS.times do |i|
-              @@decrypted_shards[i].set(DecryptedShard.new)
+              shards[i].set(DecryptedShard.new)
             end
             @@decrypted_size = 0
           end
           index = decrypted_shard_index(cache_key)
-          shard_slot = @@decrypted_shards[index]
+          shard_slot = shards[index]
           current = shard_slot.get(:relaxed)
           entries = current.entries.dup
           @@decrypted_size += 1 unless entries.has_key?(cache_key)

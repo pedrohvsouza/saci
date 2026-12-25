@@ -1,4 +1,20 @@
+require "base64"
 require "http/server"
+require "http/web_socket/protocol"
+require "./crypto_primitives"
+
+# Avoid pulling `OpenSSL::Digest` (`EVP_Digest*`) into binaries solely for the
+# RFC 6455 WebSocket `Sec-WebSocket-Accept` handshake.
+class HTTP::WebSocket::Protocol
+  def self.key_challenge(key : String) : String
+    digest = uninitialized StaticArray(UInt8, 20)
+    ctx = Saci::CryptoPrimitives::SHA1::Context.new
+    ctx.update(key.to_slice)
+    ctx.update("258EAFA5-E914-47DA-95CA-C5AB0DC85B11".to_slice)
+    ctx.final_into(digest.to_slice)
+    Base64.strict_encode(digest.to_slice)
+  end
+end
 
 # The stdlib allocates a fixed 4096-byte read buffer per WebSocket. Saci makes
 # it configurable (`Saci.config.websocket_buffer_size`): with thousands of

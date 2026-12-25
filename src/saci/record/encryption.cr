@@ -1,4 +1,4 @@
-require "openssl/hmac"
+require "../crypto_primitives"
 
 module Saci
   module Record
@@ -44,7 +44,7 @@ module Saci
       def self.encrypt(plaintext : String, deterministic : Bool = false) : String
         if deterministic
           key = deterministic_aes_key
-          iv = OpenSSL::HMAC.digest(:sha256, key, plaintext)[0, MessageEncryptor::IV_LEN]
+          iv = CryptoPrimitives::HMAC.sha256(key, plaintext)[0, MessageEncryptor::IV_LEN]
           MessageEncryptor.encrypt_and_sign(key, plaintext.to_slice, iv)
         else
           MessageEncryptor.encrypt_and_sign(primary_aes_key, plaintext.to_slice)
@@ -111,7 +111,7 @@ module Saci
         if key = @@keys.get(:acquire)[cache_key]?
           return key
         end
-        key = OpenSSL::HMAC.digest(:sha256, m, "saci-record-encryption-v1/#{purpose}")
+        key = CryptoPrimitives::HMAC.sha256(m, "saci-record-encryption-v1/#{purpose}")
         @@key_mutex.synchronize do
           current = @@keys.get(:relaxed)
           if current.size >= 64

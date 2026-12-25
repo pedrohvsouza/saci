@@ -1,5 +1,7 @@
 require "socket"
-require "openssl"
+{% unless flag?(:without_openssl) %}
+  require "openssl"
+{% end %}
 require "base64"
 
 module Saci
@@ -51,15 +53,23 @@ module Saci
           expect(io, 220)
           extensions = ehlo(io)
           if @settings.tls != :never && extensions.includes?("starttls")
-            command(io, "STARTTLS", 220)
-            context = OpenSSL::SSL::Context::Client.new
-            tls = OpenSSL::SSL::Socket::Client.new(socket, context, true, @settings.host)
-            io = tls
-            extensions = ehlo(io)
+            {% if flag?(:without_openssl) %}
+              raise SmtpError.new(0, "STARTTLS is not available in a -Dwithout_openssl build")
+            {% else %}
+              command(io, "STARTTLS", 220)
+              context = OpenSSL::SSL::Context::Client.new
+              tls = OpenSSL::SSL::Socket::Client.new(socket, context, true, @settings.host)
+              io = tls
+              extensions = ehlo(io)
+            {% end %}
           elsif @settings.tls == :always
             raise SmtpError.new(0, "server does not advertise STARTTLS (tls=:always)")
           end
-          encrypted = io.is_a?(OpenSSL::SSL::Socket)
+          encrypted = {% if flag?(:without_openssl) %}
+                        false
+                      {% else %}
+                        io.is_a?(OpenSSL::SSL::Socket)
+                      {% end %}
           if username = @settings.username
             unless encrypted || @settings.tls == :never
               raise SmtpError.new(0, "refusing plaintext AUTH (use tls=:auto/:always or tls=:never explicitly)")

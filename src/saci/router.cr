@@ -30,15 +30,22 @@ module Saci
     struct Route
       getter http_method : String
       getter pattern : String
-      getter regex : Regex
       getter param_names : Array(String)
       getter handler : Handler
       getter defaults : Hash(String, String)
       getter name : String?
       getter controller : (Controller.class | Nil)
       getter action : Symbol?
+      getter constraints : Hash(String, Regex)?
 
-      def initialize(@http_method, @pattern, @regex, @param_names, @handler, @defaults = {} of String => String, @name = nil, @controller = nil, @action = nil)
+      def initialize(@http_method, @pattern, @regex : Regex?, @param_names, @handler,
+                     @defaults = {} of String => String, @name = nil,
+                     @controller = nil, @action = nil,
+                     @constraints : Hash(String, Regex)? = nil)
+      end
+
+      def regex : Regex
+        @regex || Router.compile(@pattern, @constraints)[0]
       end
 
       # Aliases used by introspection consumers (`saci routes --expanded`).
@@ -380,11 +387,11 @@ module Saci
       ds = merge_defaults(defaults)
       full_pattern = normalize_pattern(pattern)
       self.class.expand_optional(full_pattern).each do |full|
-        full = full.gsub(/\/+/, "/")
-        regex, names = self.class.compile(full, merged)
+        full = self.class.collapse_slashes(full)
+        names = self.class.extract_param_names(full)
         route_handler = localize_route(full, handler)
-        @routes << Route.new(http_method.upcase, full, regex, names, Handler.new { |ctx, p| route_handler.call(ctx, p); nil }, ds,
-          name, controller, action)
+        @routes << Route.new(http_method.upcase, full, nil, names, Handler.new { |ctx, p| route_handler.call(ctx, p); nil }, ds,
+          name, controller, action, merged)
       end
       register_named(name, full_pattern, http_method, controller, action, ds) if name
     end
@@ -749,7 +756,7 @@ module Saci
       name_prefix = name_as ? name_as.to_s : (last_segment(path).presence || "")
       router.routes.each do |route|
         new_pattern = Router.join_path(prefix, route.pattern)
-        regex, names = self.class.compile(new_pattern)
+        names = self.class.extract_param_names(new_pattern)
         mounted_router = router
         handler = Handler.new do |ctx, params|
           # Mounted controllers see their own helper names, not the parent's.
@@ -757,9 +764,9 @@ module Saci
           route.handler.call(ctx, params)
           nil
         end
-        @routes << Route.new(route.http_method, new_pattern, regex, names, handler, route.defaults,
+        @routes << Route.new(route.http_method, new_pattern, nil, names, handler, route.defaults,
           route.name ? prefix_name(name_prefix, route.name.not_nil!) : nil,
-          route.controller, route.action)
+          route.controller, route.action, route.constraints)
       end
       router.named_routes.each do |name, named|
         helper = prefix_name(name_prefix, name)
@@ -926,8 +933,9 @@ module Saci
       getter route : Route
       getter index : Int32
       getter mode : TrieMode
+      getter regex : Regex?
 
-      def initialize(@route, @index, @mode)
+      def initialize(@route, @index, @mode, @regex = nil)
       end
     end
 
@@ -977,12 +985,8 @@ module Saci
       any = TrieNode.new
       literal_store = [] of String
       @routes.each_with_index do |route, index|
-        pattern = route.pattern
-        unconstrained = true
-        if pattern.includes?(':') || pattern.includes?('*')
-          default_regex, _ = Router.compile(pattern)
-          unconstrained = default_regex.source == route.regex.source
-        end
+        constraints = route.constraints
+        unconstrained = constraints.nil? || constraints.empty?
         insert_route(any, route, index, literal_store, unconstrained)
         insert_route(methods[route.http_method] ||= TrieNode.new, route, index, literal_store, unconstrained)
       end
@@ -1004,7 +1008,7 @@ module Saci
         segment = segments[i]
         kind = classify_segment(segment)
         if kind == :glob || (kind == :dynamic && !unconstrained)
-          node.fallbacks << TrieEntry.new(route, index, TrieMode::Regex)
+          node.fallbacks << TrieEntry.new(route, index, TrieMode::Regex, route.regex)
           return
         elsif kind == :dynamic
           has_dynamic = true
@@ -1035,7 +1039,8 @@ module Saci
              else
                TrieMode::Regex
              end
-      node.terminals << TrieEntry.new(route, index, mode)
+      compiled_re = mode.regex? ? route.regex : nil
+      node.terminals << TrieEntry.new(route, index, mode, compiled_re)
     end
 
     private def pure_param?(segment : String) : Bool
@@ -1239,7 +1244,7 @@ module Saci
       node.terminals.each do |entry|
         break if entry.index >= best_limit
         if entry.mode.regex?
-          if match = entry.route.regex.match(path)
+          if match = (entry.regex || entry.route.regex).match(path)
             best = TrieMatch.new(entry.index, entry.route, TrieMode::Regex, match)
             best_limit = entry.index
             break
@@ -1257,7 +1262,7 @@ module Saci
       best : TrieMatch? = nil
       node.fallbacks.each do |entry|
         break if entry.index >= limit
-        if match = entry.route.regex.match(path)
+        if match = (entry.regex || entry.route.regex).match(path)
           best = TrieMatch.new(entry.index, entry.route, TrieMode::Regex, match)
           limit = entry.index
           break
@@ -1803,12 +1808,28 @@ module Saci
     # Joins scope/namespace/mount prefix and route path. Inside a scope,
     # `"/"`/`""` is the scope's own path; relative paths gain a separator, paths
     # starting with `(` or `.` attach directly.
+    def self.collapse_slashes(path : String) : String
+      return path unless path.includes?("//")
+      String.build(path.bytesize) do |io|
+        prev_slash = false
+        path.each_byte do |b|
+          if b == 47_u8
+            next if prev_slash
+            prev_slash = true
+          else
+            prev_slash = false
+          end
+          io.write_byte(b)
+        end
+      end
+    end
+
     def self.join_path(prefix : String, pattern : String) : String
       first = pattern[0]?
       separator = first && (first.alphanumeric? || first.in?(':', '*', '_', '-', '~')) ? "/" : ""
       full = prefix + separator + pattern
       full = "/" + full unless full.starts_with?("/")
-      full = full.gsub(/\/+/, "/")
+      full = collapse_slashes(full)
       if full.size > 1 && full.ends_with?('/') && !prefix.empty? && pattern.strip('/').empty?
         full = full.rchop
       end
@@ -1822,6 +1843,7 @@ module Saci
 
     # Expands `(...)` optional groups to every combination, most specific first.
     def self.expand_optional(pattern : String) : Array(String)
+      return [pattern] unless pattern.includes?('(')
       m = pattern.match(/\(([^()]+)\)/)
       return [pattern] unless m
       inner = m[1]
@@ -1863,6 +1885,37 @@ module Saci
     # `"stories"` -> `"story"` (nested resource parent param naming).
     def self.singularize(word : String) : String
       RouteHelpers.singularize(word.split("/").last)
+    end
+
+    def self.extract_param_names(pattern : String) : Array(String)
+      names = [] of String
+      return names unless pattern.includes?(':') || pattern.includes?('*')
+      bytes = pattern.to_slice
+      size = bytes.size
+      i = 0
+      while i < size
+        b = bytes[i]
+        if b == 58_u8 && i + 1 < size && ((65_u8 <= bytes[i + 1] <= 90_u8) || (97_u8 <= bytes[i + 1] <= 122_u8) || bytes[i + 1] == 95_u8)
+          j = i + 1
+          while j < size && ((65_u8 <= bytes[j] <= 90_u8) || (97_u8 <= bytes[j] <= 122_u8) || (48_u8 <= bytes[j] <= 57_u8) || bytes[j] == 95_u8)
+            j += 1
+          end
+          name = String.new(bytes[i + 1, j - i - 1])
+          names << name unless names.includes?(name)
+          i = j
+        elsif b == 42_u8
+          j = i + 1
+          while j < size && ((65_u8 <= bytes[j] <= 90_u8) || (97_u8 <= bytes[j] <= 122_u8) || (48_u8 <= bytes[j] <= 57_u8) || bytes[j] == 95_u8)
+            j += 1
+          end
+          name = j > i + 1 ? String.new(bytes[i + 1, j - i - 1]) : "splat"
+          names << name unless names.includes?(name)
+          i = j
+        else
+          i += 1
+        end
+      end
+      names
     end
 
     def self.compile(pattern : String, constraints : Hash(String, Regex)? = nil) : {Regex, Array(String)}

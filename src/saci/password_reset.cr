@@ -1,7 +1,7 @@
 require "json"
-require "openssl/hmac"
 require "crypto/subtle"
 
+require "./crypto_primitives"
 require "./secrets"
 
 module Saci
@@ -53,8 +53,7 @@ module Saci
 
       # Opaque, purpose/class-separated fingerprint of the block value.
       def self.fingerprint(class_name : String, purpose : String, value : String) : String
-        OpenSSL::HMAC.hexdigest(
-          :sha256,
+        CryptoPrimitives::HMAC.sha256_hex(
           Secrets.secret_key_base,
           "saci-token-for-v#{VERSION}/#{class_name}/#{purpose}/#{value}"
         )

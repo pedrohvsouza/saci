@@ -59,7 +59,20 @@ module Saci
         # For files whose name carries a SHA-256 digest; nil falls back to
         # `cache_control`.
         property digest_cache_control : String? = "public, max-age=31536000, immutable"
-        property digest_pattern : Regex = DIGEST_FILENAME
+        @digest_pattern : Regex? = nil
+
+        def digest_pattern : Regex
+          @digest_pattern ||= DIGEST_FILENAME
+        end
+
+        def digest_pattern=(value : Regex) : Regex
+          @digest_pattern = value
+        end
+
+        def custom_digest_pattern : Regex?
+          @digest_pattern
+        end
+
         property index_files : Array(String) = ["index.html"]
         # Directories outside `root` that symlink targets may resolve into
         # (for example generated map tiles kept on another disk). Anything
@@ -98,7 +111,18 @@ module Saci
 
       # True for `name-<64 hex>.ext` (a `Saci::Assets` fingerprint).
       def self.digested?(path : String | Path) : Bool
-        File.basename(path.to_s).matches?(DIGEST_FILENAME)
+        base = File.basename(path.to_s)
+        dot = base.rindex('.')
+        stem = dot ? base[0...dot] : base
+        return false if stem.bytesize < 65
+        return false unless stem.byte_at(stem.bytesize - 65) == 45_u8 # '-'
+        i = stem.bytesize - 64
+        while i < stem.bytesize
+          b = stem.byte_at(i)
+          return false unless (48_u8 <= b <= 57_u8) || (97_u8 <= b <= 102_u8)
+          i += 1
+        end
+        true
       end
 
       @entries : Set(String)? = nil
@@ -365,10 +389,10 @@ module Saci
         response.headers["ETag"] = etag
         response.headers["Last-Modified"] = last_modified_header
         file_string = file.to_s
-        digested = if settings.digest_pattern == DIGEST_FILENAME
-                     file_string.matches?(DIGEST_FILENAME)
+        digested = if custom = settings.custom_digest_pattern
+                     File.basename(file_string).matches?(custom)
                    else
-                     File.basename(file_string).matches?(settings.digest_pattern)
+                     Static.digested?(file_string)
                    end
         cache_control = digested ? (settings.digest_cache_control || settings.cache_control) : settings.cache_control
         if cache_control

@@ -121,15 +121,27 @@ module Saci
       request.raw_body
     end
 
-    def verify_hmac_signature(
-      *,
-      header : String?,
-      secret : String,
-      prefix : String = "sha256=",
-      algorithm : OpenSSL::Algorithm | Symbol | String = OpenSSL::Algorithm::SHA256,
-    ) : Bool
-      request.verify_hmac_signature(header: header, secret: secret, prefix: prefix, algorithm: algorithm)
-    end
+    {% if flag?(:without_openssl) %}
+      def verify_hmac_signature(
+        *,
+        header : String?,
+        secret : String,
+        prefix : String = "sha256=",
+        algorithm : Symbol | String = :sha256,
+      ) : Bool
+        request.verify_hmac_signature(header: header, secret: secret, prefix: prefix, algorithm: algorithm)
+      end
+    {% else %}
+      def verify_hmac_signature(
+        *,
+        header : String?,
+        secret : String,
+        prefix : String = "sha256=",
+        algorithm : OpenSSL::Algorithm | Symbol | String = OpenSSL::Algorithm::SHA256,
+      ) : Bool
+        request.verify_hmac_signature(header: header, secret: secret, prefix: prefix, algorithm: algorithm)
+      end
+    {% end %}
 
     def response : HTTP::Server::Response
       context.response

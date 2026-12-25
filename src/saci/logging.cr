@@ -1,5 +1,5 @@
 require "log"
-require "digest/sha256"
+require "./crypto_primitives"
 
 module Saci
   # Central logger (`::Log` wrapper) plus request logging support.
@@ -379,7 +379,7 @@ module Saci
 
   # SHA-256 hex digest used for strong ETags.
   def self.strong_etag_digest(fragment : String) : String
-    Digest::SHA256.hexdigest(fragment)
+    CryptoPrimitives::SHA256.hexdigest(fragment)
   end
 
   # From `APP_ENV`, defaulting to development. Read live (spec-friendly).

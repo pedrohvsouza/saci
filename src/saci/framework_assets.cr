@@ -1,5 +1,5 @@
 require "compress/gzip"
-require "digest/sha256"
+require "./crypto_primitives"
 
 module Saci
   # JavaScript that ships inside the framework (Turbo Drive, the Stimulus
@@ -26,7 +26,6 @@ module Saci
     PREFIX        = "/saci/"
     CONTENT_TYPE  = "text/javascript; charset=utf-8"
     CACHE_CONTROL = "public, max-age=31536000, immutable"
-    PATH_RE       = /\A([a-z_]+)-([0-9a-f]{64})\.js\z/
 
     # One served file. The digest is the SHA-256 of `body`, computed lazily so
     # requiring the framework does not initialize OpenSSL at boot.
@@ -44,7 +43,7 @@ module Saci
       end
 
       def digest : String
-        @digest ||= Digest::SHA256.hexdigest(@body)
+        @digest ||= CryptoPrimitives::SHA256.hexdigest(@body)
       end
 
       def path : String
@@ -88,11 +87,22 @@ module Saci
     # is false for a digest that does not match the file being served.
     def self.match(path : String) : {Asset, Bool}?
       return nil unless path.starts_with?(PREFIX)
-      m = PATH_RE.match(path[PREFIX.size..])
-      return nil unless m
-      asset = self[m[1]]?
+      rest = path[PREFIX.size..]
+      return nil unless rest.ends_with?(".js")
+      stem = rest[0...-3]
+      dash = stem.rindex('-')
+      return nil unless dash && dash > 0 && stem.size - dash - 1 == 64
+      name = stem[0...dash]
+      name.each_byte do |b|
+        return nil unless (b >= 'a'.ord && b <= 'z'.ord) || b == '_'.ord
+      end
+      digest = stem[(dash + 1)..]
+      digest.each_byte do |b|
+        return nil unless (b >= '0'.ord && b <= '9'.ord) || (b >= 'a'.ord && b <= 'f'.ord)
+      end
+      asset = self[name]?
       return nil unless asset
-      {asset, m[2] == asset.digest}
+      {asset, digest == asset.digest}
     end
   end
 end

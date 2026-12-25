@@ -1,18 +1,20 @@
 require "base64"
-require "digest/sha256"
-require "openssl"
+require "../crypto_primitives"
+{% unless flag?(:without_openssl) %}
+  require "openssl"
 
-# Reopen the stdlib crypto bindings for the EVP public-key signing API
-# (Crystal 1.22 does not expose OpenSSL::PKey). Only the symbols needed by
-# DKIM are declared.
-lib LibCrypto
-  fun bio_new_mem_buf = BIO_new_mem_buf(buf : Void*, len : Int32) : Bio*
-  fun pem_read_bio_private_key = PEM_read_bio_PrivateKey(bio : Bio*, pkey : Void*, cb : Void*, u : Void*) : Void*
-  fun evp_pkey_free = EVP_PKEY_free(pkey : Void*) : Void
-  fun evp_digest_sign_init = EVP_DigestSignInit(ctx : EVP_MD_CTX, pctx : Void*, type : EVP_MD, e : Void*, pkey : Void*) : Int32
-  fun evp_digest_sign_update = EVP_DigestSignUpdate(ctx : EVP_MD_CTX, data : UInt8*, count : LibC::SizeT) : Int32
-  fun evp_digest_sign_final = EVP_DigestSignFinal(ctx : EVP_MD_CTX, sigret : UInt8*, siglen : LibC::SizeT*) : Int32
-end
+  # Reopen the stdlib crypto bindings for the EVP public-key signing API
+  # (Crystal 1.22 does not expose OpenSSL::PKey). Only the symbols needed by
+  # DKIM are declared.
+  lib LibCrypto
+    fun bio_new_mem_buf = BIO_new_mem_buf(buf : Void*, len : Int32) : Bio*
+    fun pem_read_bio_private_key = PEM_read_bio_PrivateKey(bio : Bio*, pkey : Void*, cb : Void*, u : Void*) : Void*
+    fun evp_pkey_free = EVP_PKEY_free(pkey : Void*) : Void
+    fun evp_digest_sign_init = EVP_DigestSignInit(ctx : EVP_MD_CTX, pctx : Void*, type : EVP_MD, e : Void*, pkey : Void*) : Int32
+    fun evp_digest_sign_update = EVP_DigestSignUpdate(ctx : EVP_MD_CTX, data : UInt8*, count : LibC::SizeT) : Int32
+    fun evp_digest_sign_final = EVP_DigestSignFinal(ctx : EVP_MD_CTX, sigret : UInt8*, siglen : LibC::SizeT*) : Int32
+  end
+{% end %}
 
 module Saci
   module Mailer
@@ -57,7 +59,7 @@ module Saci
         body = mime[(separator + 4)..]
 
         headers = parse_headers(header_block)
-        body_hash = Base64.strict_encode(Digest::SHA256.digest(canonical_body(body)))
+        body_hash = Base64.strict_encode(CryptoPrimitives::SHA256.digest(canonical_body(body)))
 
         signed_names = settings.headers.map(&.downcase).select { |name| headers.any? { |h| h[0].downcase == name } }
         raise ArgumentError.new("cannot DKIM-sign mail without a From header") unless signed_names.includes?("from")
@@ -124,33 +126,37 @@ module Saci
       end
 
       private def self.rsa_sha256(data : String, private_key_pem : String) : String
-        bio = LibCrypto.bio_new_mem_buf(private_key_pem.to_unsafe, private_key_pem.bytesize)
-        raise ArgumentError.new("could not allocate DKIM key buffer") if bio.null?
-        pkey = LibCrypto.pem_read_bio_private_key(bio, nil, nil, nil)
-        raise ArgumentError.new("could not parse DKIM RSA private key") if pkey.null?
+        {% if flag?(:without_openssl) %}
+          raise ArgumentError.new("DKIM RSA signing requires OpenSSL (built with -Dwithout_openssl)")
+        {% else %}
+          bio = LibCrypto.bio_new_mem_buf(private_key_pem.to_unsafe, private_key_pem.bytesize)
+          raise ArgumentError.new("could not allocate DKIM key buffer") if bio.null?
+          pkey = LibCrypto.pem_read_bio_private_key(bio, nil, nil, nil)
+          raise ArgumentError.new("could not parse DKIM RSA private key") if pkey.null?
 
-        ctx = LibCrypto.evp_md_ctx_new
-        raise ArgumentError.new("could not allocate DKIM signing context") if ctx.null?
-        begin
-          if LibCrypto.evp_digest_sign_init(ctx, nil, LibCrypto.evp_sha256, nil, pkey) != 1
-            raise ArgumentError.new("DKIM RSA signing initialization failed")
+          ctx = LibCrypto.evp_md_ctx_new
+          raise ArgumentError.new("could not allocate DKIM signing context") if ctx.null?
+          begin
+            if LibCrypto.evp_digest_sign_init(ctx, nil, LibCrypto.evp_sha256, nil, pkey) != 1
+              raise ArgumentError.new("DKIM RSA signing initialization failed")
+            end
+            bytes = data.to_slice
+            if LibCrypto.evp_digest_sign_update(ctx, bytes, bytes.size) != 1
+              raise ArgumentError.new("DKIM RSA signing failed")
+            end
+            length = LibC::SizeT.new(0)
+            LibCrypto.evp_digest_sign_final(ctx, nil, pointerof(length))
+            signature = Bytes.new(length.to_i)
+            if LibCrypto.evp_digest_sign_final(ctx, signature, pointerof(length)) != 1
+              raise ArgumentError.new("DKIM RSA signing failed")
+            end
+            Base64.strict_encode(signature[0, length.to_i])
+          ensure
+            LibCrypto.evp_md_ctx_free(ctx)
+            LibCrypto.evp_pkey_free(pkey)
+            LibCrypto.BIO_free(bio)
           end
-          bytes = data.to_slice
-          if LibCrypto.evp_digest_sign_update(ctx, bytes, bytes.size) != 1
-            raise ArgumentError.new("DKIM RSA signing failed")
-          end
-          length = LibC::SizeT.new(0)
-          LibCrypto.evp_digest_sign_final(ctx, nil, pointerof(length))
-          signature = Bytes.new(length.to_i)
-          if LibCrypto.evp_digest_sign_final(ctx, signature, pointerof(length)) != 1
-            raise ArgumentError.new("DKIM RSA signing failed")
-          end
-          Base64.strict_encode(signature[0, length.to_i])
-        ensure
-          LibCrypto.evp_md_ctx_free(ctx)
-          LibCrypto.evp_pkey_free(pkey)
-          LibCrypto.BIO_free(bio)
-        end
+        {% end %}
       end
     end
 

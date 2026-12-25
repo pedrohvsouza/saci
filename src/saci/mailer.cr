@@ -1,8 +1,10 @@
 require "base64"
-require "digest/sha256"
 require "json"
-require "openssl"
 require "uri"
+require "./crypto_primitives"
+{% unless flag?(:without_openssl) %}
+  require "openssl"
+{% end %}
 
 require "./mailer/attachments"
 require "./mailer/context"

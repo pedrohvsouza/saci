@@ -1,5 +1,5 @@
 require "compress/gzip"
-require "digest/sha256"
+require "./crypto_primitives"
 require "file_utils"
 require "json"
 require "set"
@@ -184,7 +184,7 @@ module Saci
       base = File.basename(path)
       ext = File.extname(base)
       stem = ext.empty? ? base : base[0...-ext.size]
-      digest = Digest::SHA256.hexdigest(File.read(path))
+      digest = CryptoPrimitives::SHA256.hexdigest(File.read(path))
       "#{stem}-#{digest}#{ext}"
     end
 
@@ -209,7 +209,7 @@ module Saci
         next if logical.split('/').any?(&.starts_with?("."))
         ext = File.extname(logical)
         stem = ext.empty? ? logical : logical[0...-ext.size]
-        digest = Digest::SHA256.hexdigest(File.read(file))
+        digest = CryptoPrimitives::SHA256.hexdigest(File.read(file))
         hashed = "#{stem}-#{digest}#{ext}"
         dest = File.join(output_dir, hashed)
         Dir.mkdir_p(File.dirname(dest))

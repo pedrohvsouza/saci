@@ -1,6 +1,5 @@
 require "base64"
 require "random/secure"
-require "openssl/hmac"
 require "crypto/subtle"
 
 module Saci

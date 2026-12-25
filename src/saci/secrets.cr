@@ -1,8 +1,6 @@
 require "base64"
-require "openssl/hmac"
-
-require "openssl/hmac"
 require "crypto/subtle"
+require "./crypto_primitives"
 
 module Saci
   class CookieOverflow < Exception
@@ -99,7 +97,7 @@ module Saci
       if key = @@key_mutex.synchronize { @@derived_keys[cache_key]? }
         return key
       end
-      key = OpenSSL::HMAC.digest(:sha256, secret, "saci-encrypted-v1/#{purpose}")
+      key = CryptoPrimitives::HMAC.sha256(secret, "saci-encrypted-v1/#{purpose}")
       @@key_mutex.synchronize do
         @@derived_keys.clear if @@derived_keys.size >= 64
         @@derived_keys[cache_key] = key
@@ -162,12 +160,9 @@ module Saci
     # Computes HMAC-SHA256 into a stack buffer; the slice is valid only during
     # the block. :nodoc:
     def self.hmac_sha256(key, data, & : Bytes ->) : Nil
-      key_slice = key.to_slice
-      data_slice = data.to_slice
       digest = uninitialized UInt8[32]
-      LibCrypto.hmac(LibCrypto.evp_sha256, key_slice, key_slice.size,
-        data_slice, data_slice.size, digest.to_slice, out buffer_len)
-      yield digest.to_slice[0, buffer_len.to_i]
+      CryptoPrimitives::HMAC.sha256_into(key.to_slice, data.to_slice, digest.to_slice)
+      yield digest.to_slice
     end
 
     private def self.hex_nibble(value : UInt8) : UInt8

@@ -1,7 +1,10 @@
 require "http/server"
 require "uri"
 require "crypto/subtle"
-require "openssl/hmac"
+require "./crypto_primitives"
+{% unless flag?(:without_openssl) %}
+  require "openssl/hmac"
+{% end %}
 
 # Rails-style request host helpers (`request.host`, `request.domain`,
 # `request.subdomain`, `request.port`, `request.host_with_port`,
@@ -28,43 +31,76 @@ class HTTP::Request
     raw
   end
 
-  def verify_hmac_signature(
-    *,
-    header : String?,
-    secret : String,
-    prefix : String = "sha256=",
-    algorithm : OpenSSL::Algorithm | Symbol | String = OpenSSL::Algorithm::SHA256,
-  ) : Bool
-    given = header
-    return false if given.nil? || given.empty?
-    signature = if headers.has_key?(given)
-                  headers[given]
-                elsif given.starts_with?(prefix)
-                  given
-                else
-                  return false
-                end
-    digest = OpenSSL::HMAC.hexdigest(normalize_hmac_algorithm(algorithm), secret, raw_body)
-    ::Crypto::Subtle.constant_time_compare(prefix + digest, signature)
-  end
-
-  private def normalize_hmac_algorithm(algorithm : OpenSSL::Algorithm) : OpenSSL::Algorithm
-    algorithm
-  end
-
-  private def normalize_hmac_algorithm(algorithm : Symbol | String) : OpenSSL::Algorithm
-    case algorithm.to_s.downcase.gsub(/[-_]/, "")
-    when "md4"       then OpenSSL::Algorithm::MD4
-    when "md5"       then OpenSSL::Algorithm::MD5
-    when "ripemd160" then OpenSSL::Algorithm::RIPEMD160
-    when "sha1"      then OpenSSL::Algorithm::SHA1
-    when "sha224"    then OpenSSL::Algorithm::SHA224
-    when "sha256"    then OpenSSL::Algorithm::SHA256
-    when "sha384"    then OpenSSL::Algorithm::SHA384
-    when "sha512"    then OpenSSL::Algorithm::SHA512
-    else                  raise ArgumentError.new("unsupported HMAC algorithm: #{algorithm}")
+  {% if flag?(:without_openssl) %}
+    def verify_hmac_signature(
+      *,
+      header : String?,
+      secret : String,
+      prefix : String = "sha256=",
+      algorithm : Symbol | String = :sha256,
+    ) : Bool
+      given = header
+      return false if given.nil? || given.empty?
+      signature = if headers.has_key?(given)
+                    headers[given]
+                  elsif given.starts_with?(prefix)
+                    given
+                  else
+                    return false
+                  end
+      norm = algorithm.to_s.downcase.gsub(/[-_]/, "")
+      digest = case norm
+               when "sha256"
+                 Saci::CryptoPrimitives::HMAC.sha256_hex(secret, raw_body)
+               else
+                 raise ArgumentError.new("HMAC algorithm #{algorithm} requires OpenSSL (built with -Dwithout_openssl)")
+               end
+      ::Crypto::Subtle.constant_time_compare(prefix + digest, signature)
     end
-  end
+  {% else %}
+    def verify_hmac_signature(
+      *,
+      header : String?,
+      secret : String,
+      prefix : String = "sha256=",
+      algorithm : OpenSSL::Algorithm | Symbol | String = OpenSSL::Algorithm::SHA256,
+    ) : Bool
+      given = header
+      return false if given.nil? || given.empty?
+      signature = if headers.has_key?(given)
+                    headers[given]
+                  elsif given.starts_with?(prefix)
+                    given
+                  else
+                    return false
+                  end
+      alg = normalize_hmac_algorithm(algorithm)
+      digest = if alg == OpenSSL::Algorithm::SHA256
+                 Saci::CryptoPrimitives::HMAC.sha256_hex(secret, raw_body)
+               else
+                 OpenSSL::HMAC.hexdigest(alg, secret, raw_body)
+               end
+      ::Crypto::Subtle.constant_time_compare(prefix + digest, signature)
+    end
+
+    private def normalize_hmac_algorithm(algorithm : OpenSSL::Algorithm) : OpenSSL::Algorithm
+      algorithm
+    end
+
+    private def normalize_hmac_algorithm(algorithm : Symbol | String) : OpenSSL::Algorithm
+      case algorithm.to_s.downcase.gsub(/[-_]/, "")
+      when "md4"       then OpenSSL::Algorithm::MD4
+      when "md5"       then OpenSSL::Algorithm::MD5
+      when "ripemd160" then OpenSSL::Algorithm::RIPEMD160
+      when "sha1"      then OpenSSL::Algorithm::SHA1
+      when "sha224"    then OpenSSL::Algorithm::SHA224
+      when "sha256"    then OpenSSL::Algorithm::SHA256
+      when "sha384"    then OpenSSL::Algorithm::SHA384
+      when "sha512"    then OpenSSL::Algorithm::SHA512
+      else                  raise ArgumentError.new("unsupported HMAC algorithm: #{algorithm}")
+      end
+    end
+  {% end %}
 
   # Authority without a port (`Host` header, else the request URI).
   def host : String

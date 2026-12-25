@@ -1,7 +1,10 @@
 require "base64"
 require "json"
-require "openssl/hmac"
 require "crypto/subtle"
+require "./crypto_primitives"
+{% unless flag?(:without_openssl) %}
+  require "openssl/hmac"
+{% end %}
 
 module Saci
   # Minimal, dependency-free JSON Web Token (JWT) support: HS256/HS384/
@@ -56,9 +59,9 @@ module Saci
     end
 
     ALGORITHMS = {
-      hs256: {"HS256", OpenSSL::Algorithm::SHA256},
-      hs384: {"HS384", OpenSSL::Algorithm::SHA384},
-      hs512: {"HS512", OpenSSL::Algorithm::SHA512},
+      hs256: {"HS256", :hs256},
+      hs384: {"HS384", :hs384},
+      hs512: {"HS512", :hs512},
     }
 
     EMPTY_HEADERS = {} of String => String
@@ -318,7 +321,7 @@ module Saci
       raise MalformedToken.new("missing 'alg' header") if alg.nil?
       raise InvalidAlgorithm.new("the 'none' algorithm is not allowed") if equals_ascii_ci?(alg, "none")
 
-      selected : OpenSSL::Algorithm? = nil
+      selected : Symbol? = nil
       algorithms.each do |algorithm|
         name, digest = algorithm_for(algorithm)
         if equals_ascii_ci?(alg, name)
@@ -424,11 +427,11 @@ module Saci
       raise MalformedToken.new("JWT #{which} is not valid JSON")
     end
 
-    private def self.algorithm_for(algorithm : Symbol) : Tuple(String, OpenSSL::Algorithm)
+    private def self.algorithm_for(algorithm : Symbol) : Tuple(String, Symbol)
       case algorithm
-      when :hs256 then {"HS256", OpenSSL::Algorithm::SHA256}
-      when :hs384 then {"HS384", OpenSSL::Algorithm::SHA384}
-      when :hs512 then {"HS512", OpenSSL::Algorithm::SHA512}
+      when :hs256 then {"HS256", :hs256}
+      when :hs384 then {"HS384", :hs384}
+      when :hs512 then {"HS512", :hs512}
       when :none
         raise InvalidAlgorithm.new("the 'none' algorithm is not allowed")
       else
@@ -445,11 +448,20 @@ module Saci
       end
     end
 
-    private def self.hmac_into(digest : OpenSSL::Algorithm, key : String | Bytes, data : Bytes, output : Bytes) : Int32
+    private def self.hmac_into(digest : Symbol, key : String | Bytes, data : Bytes, output : Bytes) : Int32
       key_slice = key.to_slice
       raise Error.new("JWT key must not be empty") if key_slice.empty?
-      LibCrypto.hmac(digest.to_evp, key_slice, key_slice.size, data, data.size, output, out buffer_len)
-      buffer_len.to_i
+      if digest == :hs256
+        CryptoPrimitives::HMAC.sha256_into(key_slice, data, output)
+        return 32
+      end
+      {% if flag?(:without_openssl) %}
+        raise InvalidAlgorithm.new("JWT algorithm #{digest} requires OpenSSL (built with -Dwithout_openssl)")
+      {% else %}
+        alg = digest == :hs384 ? OpenSSL::Algorithm::SHA384 : OpenSSL::Algorithm::SHA512
+        LibCrypto.hmac(alg.to_evp, key_slice, key_slice.size, data, data.size, output, out buffer_len)
+        buffer_len.to_i
+      {% end %}
     end
 
     private def self.write_json_float(io : IO, value : Float) : Nil

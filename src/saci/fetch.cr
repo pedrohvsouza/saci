@@ -1,5 +1,5 @@
 require "http/client"
-require "digest/sha256"
+require "./crypto_primitives"
 require "json"
 require "uri"
 require "file_utils"
@@ -268,7 +268,7 @@ module Saci
       end
 
       private def entry_path(url : String) : String
-        File.join(@dir, Digest::SHA256.hexdigest(url) + ".json")
+        File.join(@dir, CryptoPrimitives::SHA256.hexdigest(url) + ".json")
       end
     end
 
@@ -874,7 +874,7 @@ module Saci
         if part && to
           download(uri, response, to, part, offset, now)
         else
-          digest = Digest::SHA256.new
+          digest = CryptoPrimitives::SHA256::Stream.new
           io = IO::Memory.new
           check_length!(uri, response, 0_i64)
           total = stream(uri, response, io, digest, 0_i64)
@@ -886,7 +886,7 @@ module Saci
                            offset : Int64, now : Time) : Result
         status = response.status_code
         resumed = false
-        digest = Digest::SHA256.new
+        digest = CryptoPrimitives::SHA256::Stream.new
         if status == 206
           unless offset > 0 && content_range_start(response) == offset
             discard_part(part)
@@ -938,7 +938,7 @@ module Saci
         end
       end
 
-      private def stream(uri : URI, response : HTTP::Client::Response, sink : IO, digest : Digest::SHA256, offset : Int64) : Int64
+      private def stream(uri : URI, response : HTTP::Client::Response, sink : IO, digest : CryptoPrimitives::SHA256::Stream, offset : Int64) : Int64
         total = offset
         expected = response.headers["Content-Length"]?.try(&.to_i64?)
         received = 0_i64
@@ -1011,7 +1011,7 @@ module Saci
         "#{part}.validator"
       end
 
-      private def copy_digest(io : IO, digest : Digest::SHA256) : Nil
+      private def copy_digest(io : IO, digest : CryptoPrimitives::SHA256::Stream) : Nil
         buffer = uninitialized UInt8[STREAM_CHUNK]
         while (count = io.read(buffer.to_slice)) > 0
           digest.update(buffer.to_slice[0, count])
@@ -1019,7 +1019,7 @@ module Saci
       end
 
       private def digest_hex(io : IO) : String
-        digest = Digest::SHA256.new
+        digest = CryptoPrimitives::SHA256::Stream.new
         copy_digest(io, digest)
         digest.hexfinal
       end
@@ -1096,7 +1096,7 @@ module Saci
         begin
           if to
             part = "#{to}.part"
-            digest = Digest::SHA256.new
+            digest = CryptoPrimitives::SHA256::Stream.new
             total = 0_i64
             begin
               File.open(path, "rb") do |source|
@@ -1113,7 +1113,7 @@ module Saci
             Result.new(url, 200, HTTP::Headers.new, nil, to, digest.hexfinal, total, now,
               content_length: total)
           else
-            digest = Digest::SHA256.new
+            digest = CryptoPrimitives::SHA256::Stream.new
             io = IO::Memory.new
             total = File.open(path, "rb") do |source|
               copy_stream(source, io, digest, url, 0_i64)
@@ -1140,7 +1140,7 @@ module Saci
         result
       end
 
-      private def copy_stream(source : IO, sink : IO, digest : Digest::SHA256, url : String,
+      private def copy_stream(source : IO, sink : IO, digest : CryptoPrimitives::SHA256::Stream, url : String,
                               offset : Int64) : Int64
         total = offset
         buffer = uninitialized UInt8[STREAM_CHUNK]

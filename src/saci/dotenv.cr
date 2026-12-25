@@ -12,7 +12,20 @@ module Saci
     class ParseError < Exception
     end
 
-    KEY_RE = /\A[A-Za-z_][A-Za-z0-9_.-]*\z/
+    private def self.valid_key?(key : String) : Bool
+      return false if key.empty?
+      bytes = key.to_slice
+      first = bytes[0]
+      return false unless (65_u8 <= first <= 90_u8) || (97_u8 <= first <= 122_u8) || first == 95_u8
+      i = 1
+      while i < bytes.size
+        b = bytes[i]
+        return false unless (65_u8 <= b <= 90_u8) || (97_u8 <= b <= 122_u8) ||
+                            (48_u8 <= b <= 57_u8) || b == 95_u8 || b == 46_u8 || b == 45_u8
+        i += 1
+      end
+      true
+    end
 
     @@applied = {} of String => String
 
@@ -38,7 +51,7 @@ module Saci
         eq = stripped.index('=')
         raise ParseError.new("Invalid .env line #{line_no}: #{line.strip.inspect}") unless eq
         key = stripped[0...eq].strip
-        raise ParseError.new("Invalid .env key on line #{line_no}: #{key.inspect}") unless KEY_RE.matches?(key)
+        raise ParseError.new("Invalid .env key on line #{line_no}: #{key.inspect}") unless valid_key?(key)
         raw = stripped[(eq + 1)..]
         value, index = parse_value(raw, lines, index, line_no)
         result[key] = value
