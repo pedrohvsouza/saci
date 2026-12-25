@@ -1,5 +1,6 @@
 require "spec"
 require "../src/saci"
+require "../src/saci/cache_redis"
 
 describe Saci::Cache do
   before_each do

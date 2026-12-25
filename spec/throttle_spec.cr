@@ -1,5 +1,6 @@
 require "spec"
 require "../src/saci"
+require "../src/saci/throttle_redis"
 
 class ThrottleDemoController < Saci::Controller
   def index
