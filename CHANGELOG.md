@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.15.0 — 2026-12-25
+
+A major compile-time and memory-footprint release: cold builds drop by
+55–73% (under 7s on crystal-alpha, ~8.5–9.2s on Crystal 1.22) and
+production RSS drops below 10 MB (~8.4–9.8 MB after 10,000 requests).
+
+**Breaking changes:**
+- **More opt-in subsystems.** `require "saci"` no longer loads
+  `saci/graphql`, `saci/office`, `saci/fetch`, `saci/openapi`,
+  `saci/rich_text` (also loaded by `saci/storage`), `saci/audit`,
+  `saci/search`, `saci/sitemap`, `saci/seo`, `saci/mailer/providers`,
+  `saci/otp/providers`, `saci/cache_redis`, `saci/throttle_redis`,
+  `saci/system_test`, or `saci/ci`. Add explicit requires for the ones
+  your app uses, or `require "saci/all"`.
+
+**Performance & compile times:**
+- **Pure-Crystal macro ECR compiler.** `render_template`, `render_partial`
+  and stdlib `ECR.def_to_s` now compile `.ecr` templates inside Crystal's
+  macro interpreter instead of forking `run()` subprocesses during
+  semantic analysis.
+- **Pure-Crystal core cryptography.** Signed/encrypted cookies, sessions,
+  CSRF, asset digests, record encryption, WebSocket handshakes, JWT HS256,
+  `saci/job`, `saci/otp`/`saci/totp` and `saci/storage` URL signing use
+  stack-allocated pure-Crystal SHA-256, SHA-1, HMAC and AES-256-GCM.
+- **Smaller ORM & router codegen.** Extracted non-generic `QueryBase`
+  from `Saci::Record::Query(T)`, collapsed per-column `previous_def`
+  chains into flat `ColumnMeta` dispatch, de-monomorphized `belongs_to`/
+  `has_one` preloads, added typed `forall T` controller route dispatch,
+  and replaced `HTTP::LogHandler#elapsed_text` float formatting (-306 KB
+  `.text`).
+- **Zero boot-time regexes and lighter core.** Removed `require "xml"`,
+  `require "http/client"` (from `TestSession`, `saci/mailer` and
+  `saci/otp`), all eager `$Regex` constants in `__crystal_main`, regexes
+  in `CspCheck`/`CORS`/`ConfigFile`/`Inflector`/`Router`, and Unicode
+  table lookups in ASCII route/dotenv scanners.
+- **Minimal-footprint build flags.** Added support for
+  `-Dwithout_openssl`, `-Dwithout_zlib`, `-Dsaci_without_bigdecimal`, and
+  `-Dsaci_no_dev_page` for lean production deployments behind a
+  TLS-terminating reverse proxy.
+
 ## 0.14.1 — 2026-12-22
 
 - **`saci upgrade`** reads the SQL behind each raw query and reports only
