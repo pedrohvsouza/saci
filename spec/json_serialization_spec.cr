@@ -1,5 +1,6 @@
 require "spec"
 require "../src/saci"
+require "../src/saci/audit"
 require "./support/spec_tmp"
 
 class JsonSpecRecord < Saci::Record::Base

@@ -1,4 +1,5 @@
 require "../saci"
+require "./rich_text"
 require "base64"
 require "json"
 require "openssl/hmac"

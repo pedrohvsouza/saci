@@ -7,45 +7,52 @@
 module Saci
   module Record
     module Inflector
-      IRREGULAR = {
-        "person"   => "people",
-        "man"      => "men",
-        "woman"    => "women",
-        "child"    => "children",
-        "sex"      => "sexes",
-        "move"     => "moves",
-        "zombie"   => "zombies",
-        "mouse"    => "mice",
-        "goose"    => "geese",
-        "foot"     => "feet",
-        "tooth"    => "teeth",
-        "ox"       => "oxen",
-        "datum"    => "data",
-        "medium"   => "media",
-        "analysis" => "analyses",
-        "basis"    => "bases",
-        "crisis"   => "crises",
-        "thesis"   => "theses",
-        "index"    => "indices",
-        "matrix"   => "matrices",
-        "vertex"   => "vertices",
-        "leaf"     => "leaves",
-        "wife"     => "wives",
-        "life"     => "lives",
-        "knife"    => "knives",
-        "status"   => "statuses",
-        "alias"    => "aliases",
-        "quiz"     => "quizzes",
-      }
+      @@irregular : Hash(String, String)? = nil
+      @@reverse_irregular : Hash(String, String)? = nil
 
-      REVERSE_IRREGULAR = IRREGULAR.to_h { |singular, plural| {plural, singular} }
+      private def self.irregular_map : Hash(String, String)
+        @@irregular ||= {
+          "person"   => "people",
+          "man"      => "men",
+          "woman"    => "women",
+          "child"    => "children",
+          "sex"      => "sexes",
+          "move"     => "moves",
+          "zombie"   => "zombies",
+          "mouse"    => "mice",
+          "goose"    => "geese",
+          "foot"     => "feet",
+          "tooth"    => "teeth",
+          "ox"       => "oxen",
+          "datum"    => "data",
+          "medium"   => "media",
+          "analysis" => "analyses",
+          "basis"    => "bases",
+          "crisis"   => "crises",
+          "thesis"   => "theses",
+          "index"    => "indices",
+          "matrix"   => "matrices",
+          "vertex"   => "vertices",
+          "leaf"     => "leaves",
+          "wife"     => "wives",
+          "life"     => "lives",
+          "knife"    => "knives",
+          "status"   => "statuses",
+          "alias"    => "aliases",
+          "quiz"     => "quizzes",
+        }
+      end
+
+      private def self.reverse_irregular_map : Hash(String, String)
+        @@reverse_irregular ||= irregular_map.to_h { |singular, plural| {plural, singular} }
+      end
 
       # Redefines the ORM's suffix-only pluralizer with irregulars first.
       # (Crystal resolves reopened methods last-definition-wins.)
       def self.pluralize(word : String) : String
         return word if word.empty?
         lower = word.downcase
-        if irregular = IRREGULAR[lower]?
+        if irregular = irregular_map[lower]?
           preserve_case(word, irregular)
         elsif (lower.ends_with?("lf") || lower.ends_with?("rf")) && lower.size > 2
           word[0...-1] + "ves"
@@ -75,7 +82,7 @@ module Saci
       def self.singularize(word : String) : String
         return word if word.empty?
         lower = word.downcase
-        if irregular = REVERSE_IRREGULAR[lower]?
+        if irregular = reverse_irregular_map[lower]?
           preserve_case(word, irregular)
         elsif lower.ends_with?("ies") && lower.size > 3
           word[0...-3] + "y"

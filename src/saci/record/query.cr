@@ -256,31 +256,32 @@ module Saci
       end
     end
 
-    # Chainable query builder.
+    # Non-generic base for `Query(T)`.
     #
-    # ```
-    # Post.where(published: true).where("views > ?", 10)
-    #   .order(created_at: :desc).limit(5).offset(10).to_a
-    # ```
-    class Query(T)
-      include Enumerable(T)
-
+    # Moving SQL generation, cache lookups, explain, aggregates, and non-`T`
+    # terminal queries here and calling them via `self.as(QueryBase)` compiles
+    # them once across the whole binary instead of once per model, slashing
+    # both cold compile time and `.text` RSS with zero extra bytes per Query.
+    abstract class QueryBase
       EMPTY_STRINGS = [] of String
       EMPTY_VALUES  = [] of Value
       EMPTY_NESTED  = {} of String => Array(String)
 
-      # Optional scope flags are trailing parameters so positional
-      # `Query(T).new` calls keep working. Every chain method goes through
-      # `spawn`.
-      def initialize(@klass : T.class, @conditions : Array(String) = EMPTY_STRINGS, @params : Array(Value) = EMPTY_VALUES, @order : Array(String) = EMPTY_STRINGS, @limit : Int32? = nil, @offset : Int32? = nil, select_cols : Array(String)? = nil, @distinct_flag : Bool = false, joins : Array(String) = EMPTY_STRINGS, group_cols : Array(String) = EMPTY_STRINGS, @includes : Array(String) = EMPTY_STRINGS, nested_includes : Hash(String, Array(String)) = EMPTY_NESTED, @records : Array(T)? = nil, @none_flag : Bool = false, having : Array(String) = EMPTY_STRINGS, from_clause : String? = nil, annotations : Array(String) = EMPTY_STRINGS, @readonly_flag : Bool = false, lock_clause : String? = nil, references : Array(String) = EMPTY_STRINGS, having_params : Array(Value) = EMPTY_VALUES)
-        if from_clause.nil? && lock_clause.nil? && annotations.empty? && references.empty? && having.empty? && having_params.empty? && group_cols.empty? && joins.empty? && nested_includes.empty? && select_cols.nil?
-          @__saci_extras = nil
-        else
-          @__saci_extras = QueryExtras.new(from_clause, lock_clause, annotations, references, EMPTY_STRINGS, nil, having, having_params, group_cols, nested_includes, joins, select_cols)
-        end
-      end
-
+      @conditions : Array(String) = EMPTY_STRINGS
+      @params : Array(Value) = EMPTY_VALUES
+      @order : Array(String) = EMPTY_STRINGS
+      @limit : Int32? = nil
+      @offset : Int32? = nil
+      @distinct_flag : Bool = false
+      @includes : Array(String) = EMPTY_STRINGS
+      @none_flag : Bool = false
+      @readonly_flag : Bool = false
       @__saci_extras : QueryExtras? = nil
+      @__saci_wiring : QueryWiring? = nil
+      @__saci_sti_dispatch : Bool = true
+      @__saci_cache_unsafe : Bool = false
+
+      protected abstract def __saci_base_klass : Saci::Record::Base.class
 
       @[AlwaysInline]
       protected def extras_from_clause : String?
@@ -343,24 +344,728 @@ module Saci
       end
 
       @[AlwaysInline]
+      protected def base_eager_loads : Array(String)
+        e = @__saci_extras
+        e ? e.eager_loads : EMPTY_STRINGS
+      end
+
+      protected def base_adapter : Adapter
+        Record.adapter_of(__saci_base_klass.connection)
+      end
+
+      protected def base_qualified(col : String, ad : Adapter) : String
+        table = __saci_base_klass.table_name
+        q = ad == :mysql ? '`' : '"'
+        if !table.includes?('.') && !table.includes?(q) && !col.includes?('.') && !col.includes?(q)
+          return ad == :mysql ? %(`#{table}`.`#{col}`) : %("#{table}"."#{col}")
+        end
+        cap = Record.quoted_identifier_size(table, ad) + 1 + Record.quoted_identifier_size(col, ad)
+        String.build(cap) do |io|
+          Record.quote_into(io, table, ad)
+          io << '.'
+          Record.quote_into(io, col, ad)
+        end
+      end
+
+      protected def base_query_args : Array(Value)
+        return @params if extras_having_params.empty?
+        result = Array(Value).new(@params.size + extras_having_params.size)
+        result.concat(@params)
+        result.concat(extras_having_params)
+        result
+      end
+
+      protected def base_write_joined(io : IO, values : Array(String), separator : String) : Nil
+        first = true
+        values.each do |value|
+          io << separator unless first
+          first = false
+          io << value
+        end
+      end
+
+      protected def base_write_where_sql(io : IO, ad : Adapter) : Nil
+        tenant = __saci_base_klass.__saci_tenant_condition(ad)
+        return if @conditions.empty? && tenant.nil?
+        io << " WHERE "
+        if tenant
+          io << tenant
+          @conditions.each { |c| io << " AND " << c }
+        else
+          base_write_joined(io, @conditions, " AND ")
+        end
+      end
+
+      protected def base_where_sql(ad : Adapter) : String
+        tenant = __saci_base_klass.__saci_tenant_condition(ad)
+        return "" if @conditions.empty? && tenant.nil?
+        String.build do |io|
+          io << " WHERE "
+          if tenant
+            io << tenant
+            @conditions.each { |c| io << " AND " << c }
+          else
+            base_write_joined(io, @conditions, " AND ")
+          end
+        end
+      end
+
+      protected def base_write_joins_sql(io : IO, ad : Adapter) : Nil
+        return if extras_joins.empty?
+        io << ' '
+        joined = if extras_joins.size == 1
+                   extras_joins.first
+                 else
+                   String.build do |str|
+                     first = true
+                     extras_joins.each do |j|
+                       str << ' ' unless first
+                       first = false
+                       str << j
+                     end
+                   end
+                 end
+        io << Saci::Tenant.resolve_joins(joined, ad)
+      end
+
+      protected def base_joins_sql(ad : Adapter) : String
+        return "" if extras_joins.empty?
+        String.build { |io| base_write_joins_sql(io, ad) }
+      end
+
+      protected def base_group_sql : String
+        return "" if extras_group_cols.empty?
+        String.build do |io|
+          io << " GROUP BY "
+          base_write_joined(io, extras_group_cols, ", ")
+        end
+      end
+
+      protected def base_having_sql : String
+        return "" if extras_having.empty?
+        String.build do |io|
+          io << " HAVING "
+          base_write_joined(io, extras_having, " AND ")
+        end
+      end
+
+      protected def base_order_sql : String
+        return "" if @order.empty?
+        String.build do |io|
+          io << " ORDER BY "
+          base_write_joined(io, @order, ", ")
+        end
+      end
+
+      protected def base_write_limit_sql(io : IO, ad : Adapter, limit_override : Int32? = nil) : Nil
+        if l = limit_override || @limit
+          io << " LIMIT " << l
+          if o = @offset
+            io << " OFFSET " << o
+          end
+        elsif o = @offset
+          if ad == :mysql
+            io << " LIMIT 18446744073709551615 OFFSET " << o
+          else
+            io << " LIMIT -1 OFFSET " << o
+          end
+        end
+      end
+
+      protected def base_limit_sql(ad : Adapter) : String
+        return "" unless @limit || @offset
+        String.build { |io| base_write_limit_sql(io, ad) }
+      end
+
+      protected def base_annotation_sql : String
+        return "" if extras_annotations.empty?
+        String.build do |io|
+          extras_annotations.each do |a|
+            io << "/* " << a.gsub("*/", "* /") << " */ "
+          end
+        end
+      end
+
+      protected def base_from_sql(ad : Adapter) : String
+        extras_from_clause || Record.quote(__saci_base_klass.table_name, ad)
+      end
+
+      protected def base_lock_sql(ad : Adapter) : String
+        clause = extras_lock_clause
+        return "" if clause.nil?
+        if emitted = Record.locking_clause(ad, clause)
+          " #{emitted}"
+        else
+          ""
+        end
+      end
+
+      protected def base_write_select_columns(io : IO, ad : Adapter, columns : Array(String)?, extra_columns : Array(String)?) : Nil
+        if s = extras_select_cols
+          base_write_joined(io, s, ", ")
+        else
+          table = __saci_base_klass.table_name
+          if cols = columns
+            first = true
+            cols.each do |n|
+              io << ", " unless first
+              first = false
+              Record.quote_into(io, table, ad)
+              io << '.'
+              Record.quote_into(io, n, ad)
+            end
+          else
+            first = true
+            __saci_base_klass.__saci_column_names.each do |(n, _)|
+              io << ", " unless first
+              first = false
+              Record.quote_into(io, table, ad)
+              io << '.'
+              Record.quote_into(io, n, ad)
+            end
+          end
+        end
+        if extra = extra_columns
+          extra.each { |e| io << ", " << e }
+        end
+      end
+
+      private def base_decimal_digits(n : Int32) : Int32
+        v = n.abs
+        if v < 10
+          1
+        elsif v < 100
+          2
+        elsif v < 1_000
+          3
+        elsif v < 10_000
+          4
+        elsif v < 100_000
+          5
+        elsif v < 1_000_000
+          6
+        elsif v < 10_000_000
+          7
+        elsif v < 100_000_000
+          8
+        elsif v < 1_000_000_000
+          9
+        else
+          10
+        end
+      end
+
+      protected def base_select_sql_capacity(ad : Adapter, columns : Array(String)?, extra_columns : Array(String)?, limit_override : Int32? = nil) : Int32
+        klass = __saci_base_klass
+        cap = 7
+        cap += 9 if @distinct_flag
+        first = true
+        if s = extras_select_cols
+          s.each do |f|
+            cap += 2 unless first
+            first = false
+            cap += f.bytesize
+          end
+        else
+          table_len = Record.quoted_identifier_size(klass.table_name, ad)
+          if cols = columns
+            cols.each do |n|
+              cap += 2 unless first
+              first = false
+              cap += table_len + 1 + Record.quoted_identifier_size(n, ad)
+            end
+          else
+            klass.__saci_column_names.each do |(n, _)|
+              cap += 2 unless first
+              first = false
+              cap += table_len + 1 + Record.quoted_identifier_size(n, ad)
+            end
+          end
+        end
+        if extra = extra_columns
+          extra.each { |e| cap += 2 + e.bytesize }
+        end
+        cap += 6
+        if from = extras_from_clause
+          cap += from.bytesize
+        else
+          cap += Record.quoted_identifier_size(klass.table_name, ad)
+        end
+        unless extras_joins.empty?
+          cap += 1 + 32
+          extras_joins.each_with_index { |j, i| cap += j.bytesize + (i > 0 ? 1 : 0) }
+        end
+        if !@conditions.empty? || klass.__saci_tenant_column
+          cap += 7
+          cap += 48 if klass.__saci_tenant_column
+          @conditions.each_with_index do |c, i|
+            cap += 5 if i > 0 || klass.__saci_tenant_column
+            cap += c.bytesize
+          end
+        end
+        unless extras_group_cols.empty?
+          cap += 10
+          extras_group_cols.each_with_index { |g, i| cap += g.bytesize + (i > 0 ? 2 : 0) }
+        end
+        unless extras_having.empty?
+          cap += 8
+          extras_having.each_with_index { |h, i| cap += h.bytesize + (i > 0 ? 5 : 0) }
+        end
+        unless @order.empty?
+          cap += 10
+          @order.each_with_index { |o, i| cap += o.bytesize + (i > 0 ? 2 : 0) }
+        end
+        if l = limit_override || @limit
+          cap += 7 + base_decimal_digits(l)
+          if o = @offset
+            cap += 8 + base_decimal_digits(o)
+          end
+        elsif o = @offset
+          cap += (ad == :mysql ? 37 : 15) + base_decimal_digits(o)
+        end
+        extras_annotations.each { |a| cap += a.bytesize + 8 }
+        cap += 32 if extras_lock_clause
+        cap
+      end
+
+      protected def base_sql_cache_shape(ad : Adapter, kind : Char, columns : Array(String)? = nil, extra_columns : Array(String)? = nil, limit_override : Int32? = nil, distinct_projection : Bool = true) : SqlCache::ShapeKey?
+        return nil unless Saci::Record.sql_cache_enabled
+        return nil if @__saci_cache_unsafe
+        return nil unless __saci_base_klass.__saci_tenant_column.nil?
+        unless extras_joins.empty?
+          extras_joins.each do |j|
+            return nil if j.includes?(Saci::Tenant::JOIN_OPEN)
+          end
+        end
+        adapter_code = Record.adapter_cache_code(ad)
+        if kind == 's'
+          flags = 0_u8
+          flags |= 1_u8 if @distinct_flag
+          flags |= 2_u8 unless extras_select_cols.nil?
+          flags |= 4_u8 unless columns.nil?
+          flags |= 8_u8 unless extra_columns.nil?
+          flags |= 16_u8 unless extras_from_clause.nil?
+          flags |= 32_u8 unless extras_lock_clause.nil?
+          SqlCache::ShapeKey.new('s', adapter_code, flags, @limit, @offset, limit_override,
+            @conditions, @order, extras_joins, extras_group_cols, extras_having, extras_annotations,
+            extras_select_cols, columns, extra_columns, extras_from_clause, extras_lock_clause)
+        elsif kind == 't'
+          flags = 0_u8
+          flags |= 1_u8 if @distinct_flag
+          flags |= 2_u8 if distinct_projection
+          SqlCache::ShapeKey.new('t', adapter_code, flags, nil, @offset, limit_override,
+            @conditions, @order, extras_joins, extras_group_cols, extras_having, extras_annotations,
+            extras_select_cols, nil, nil, extras_from_clause, extras_lock_clause)
+        else
+          flags = 0_u8
+          flags |= 1_u8 if @distinct_flag
+          flags |= 2_u8 unless extras_from_clause.nil?
+          flags |= 4_u8 unless base_eager_loads.empty?
+          SqlCache::ShapeKey.new('c', adapter_code, flags, nil, nil, nil,
+            @conditions, EMPTY_STRINGS, extras_joins, EMPTY_STRINGS, extras_having, extras_annotations,
+            extras_select_cols, nil, nil, extras_from_clause, nil)
+        end
+      end
+
+      protected def base_select_sql(ad : Adapter, columns : Array(String)? = nil, extra_columns : Array(String)? = nil, limit_override : Int32? = nil) : String
+        if key = base_sql_cache_shape(ad, 's', columns, extra_columns, limit_override)
+          cache = __saci_base_klass.__saci_sql_cache
+          if cached = cache.fetch_shape(key)
+            return cached
+          end
+          sql = base_build_select_sql(ad, columns, extra_columns, limit_override)
+          cache.store_shape(key, sql)
+          sql
+        else
+          base_build_select_sql(ad, columns, extra_columns, limit_override)
+        end
+      end
+
+      protected def base_build_select_sql(ad : Adapter, columns : Array(String)? = nil, extra_columns : Array(String)? = nil, limit_override : Int32? = nil) : String
+        String.build(base_select_sql_capacity(ad, columns, extra_columns, limit_override)) do |io|
+          ann = base_annotation_sql
+          io << ann unless ann.empty?
+          io << "SELECT "
+          io << "DISTINCT " if @distinct_flag
+          base_write_select_columns(io, ad, columns, extra_columns)
+          io << " FROM "
+          if from = extras_from_clause
+            io << from
+          else
+            Record.quote_into(io, __saci_base_klass.table_name, ad)
+          end
+          base_write_joins_sql(io, ad)
+          base_write_where_sql(io, ad)
+          unless extras_group_cols.empty?
+            io << " GROUP BY "
+            base_write_joined(io, extras_group_cols, ", ")
+          end
+          unless extras_having.empty?
+            io << " HAVING "
+            base_write_joined(io, extras_having, " AND ")
+          end
+          unless @order.empty?
+            io << " ORDER BY "
+            base_write_joined(io, @order, ", ")
+          end
+          base_write_limit_sql(io, ad, limit_override)
+          if clause = extras_lock_clause
+            if emitted = Record.locking_clause(ad, clause)
+              io << ' ' << emitted
+            end
+          end
+        end
+      end
+
+      protected def base_truthy_sql(ad : Adapter, limit_override : Int32, distinct_projection : Bool = true) : String
+        if shape = base_sql_cache_shape(ad, 't', nil, nil, limit_override, distinct_projection)
+          cache = __saci_base_klass.__saci_sql_cache
+          if cached = cache.fetch_shape(shape)
+            return cached
+          end
+          sql = base_build_truthy_sql(ad, limit_override, distinct_projection)
+          cache.store_shape(shape, sql)
+          sql
+        else
+          base_build_truthy_sql(ad, limit_override, distinct_projection)
+        end
+      end
+
+      protected def base_build_truthy_sql(ad : Adapter, limit_override : Int32, distinct_projection : Bool = true) : String
+        klass = __saci_base_klass
+        String.build do |io|
+          ann = base_annotation_sql
+          io << ann unless ann.empty?
+          io << "SELECT "
+          if @distinct_flag && distinct_projection
+            io << "DISTINCT "
+            if sc = extras_select_cols
+              base_write_joined(io, sc, ", ")
+            else
+              first = true
+              klass.__saci_column_names.each do |(n, _)|
+                io << ", " unless first
+                first = false
+                Record.quote_into(io, klass.table_name, ad)
+                io << '.'
+                Record.quote_into(io, n, ad)
+              end
+            end
+          else
+            io << '1'
+          end
+          io << " FROM "
+          if from = extras_from_clause
+            io << from
+          else
+            Record.quote_into(io, klass.table_name, ad)
+          end
+          base_write_joins_sql(io, ad)
+          base_write_where_sql(io, ad)
+          unless extras_group_cols.empty?
+            io << " GROUP BY "
+            base_write_joined(io, extras_group_cols, ", ")
+          end
+          unless extras_having.empty?
+            io << " HAVING "
+            base_write_joined(io, extras_having, " AND ")
+          end
+          unless @order.empty?
+            io << " ORDER BY "
+            base_write_joined(io, @order, ", ")
+          end
+          base_write_limit_sql(io, ad, limit_override)
+          if clause = extras_lock_clause
+            if emitted = Record.locking_clause(ad, clause)
+              io << ' ' << emitted
+            end
+          end
+        end
+      end
+
+      protected def base_fetch_truthy(limit_override : Int32, distinct_projection : Bool = true) : Int32
+        sql = base_truthy_sql(base_adapter, limit_override, distinct_projection)
+        count = 0
+        Record.query_compat(__saci_base_klass.connection, sql, base_query_args) do |rs|
+          while rs.move_next
+            count += 1
+            break if count >= limit_override
+          end
+        end
+        count
+      end
+
+      protected def base_count_sql(ad : Adapter) : String
+        if key = base_sql_cache_shape(ad, 'c')
+          cache = __saci_base_klass.__saci_sql_cache
+          if cached = cache.fetch_shape(key)
+            return cached
+          end
+          sql = base_build_count_sql(ad)
+          cache.store_shape(key, sql)
+          sql
+        else
+          base_build_count_sql(ad)
+        end
+      end
+
+      private def base_count_distinct_exprs(ad : Adapter) : Array(String)?
+        if @distinct_flag
+          if sc = extras_select_cols
+            exprs = sc.map { |e| e.sub(/\s+AS\s+[A-Za-z_][A-Za-z0-9_]*\s*\z/i, "") }
+            return exprs unless exprs.empty?
+          end
+          return base_primary_key_count_exprs(ad)
+        end
+        if !base_eager_loads.empty? && !extras_joins.empty?
+          return base_primary_key_count_exprs(ad)
+        end
+        nil
+      end
+
+      private def base_primary_key_count_exprs(ad : Adapter) : Array(String)?
+        klass = __saci_base_klass
+        pk = klass.__saci_primary_key
+        return nil unless klass.__saci_column_names.any? { |(n, _)| n == pk }
+        [base_qualified(pk, ad)]
+      end
+
+      private def base_write_count_from(io : IO, ad : Adapter) : Nil
+        if from = extras_from_clause
+          io << from
+        else
+          Record.quote_into(io, __saci_base_klass.table_name, ad)
+        end
+        base_write_joins_sql(io, ad)
+        base_write_where_sql(io, ad)
+        unless extras_having.empty?
+          io << " HAVING "
+          base_write_joined(io, extras_having, " AND ")
+        end
+      end
+
+      protected def base_build_count_sql(ad : Adapter) : String
+        String.build do |io|
+          ann = base_annotation_sql
+          io << ann unless ann.empty?
+          if exprs = base_count_distinct_exprs(ad)
+            multi = exprs.size > 1 || exprs.any? { |e| e.includes?(",") }
+            if ad == :sqlite && multi
+              io << "SELECT COUNT(*) FROM (SELECT DISTINCT "
+              base_write_joined(io, exprs, ", ")
+              io << " FROM "
+              base_write_count_from(io, ad)
+              io << ") AS " << Record.quote("__saci_distinct_count", ad)
+            elsif ad == :postgres && multi
+              io << "SELECT COUNT(DISTINCT ("
+              base_write_joined(io, exprs, ", ")
+              io << ")) FROM "
+              base_write_count_from(io, ad)
+            else
+              io << "SELECT COUNT(DISTINCT "
+              base_write_joined(io, exprs, ", ")
+              io << ") FROM "
+              base_write_count_from(io, ad)
+            end
+          else
+            io << "SELECT COUNT(*) FROM "
+            base_write_count_from(io, ad)
+          end
+        end
+      end
+
+      protected def base_update_sql(ad : Adapter, sets : String) : String
+        String.build do |io|
+          io << "UPDATE "
+          Record.quote_into(io, __saci_base_klass.table_name, ad)
+          io << " SET " << sets
+          base_write_where_sql(io, ad)
+        end
+      end
+
+      protected def base_delete_sql(ad : Adapter) : String
+        String.build do |io|
+          io << "DELETE FROM "
+          Record.quote_into(io, __saci_base_klass.table_name, ad)
+          base_write_where_sql(io, ad)
+        end
+      end
+
+      protected def base_count : Int64
+        return 0_i64 if @none_flag
+        conn = __saci_base_klass.connection
+        Record.scalar_compat(conn, base_count_sql(Record.adapter_of(conn)), base_query_args).as(Int64)
+      end
+
+      protected def base_delete_all : Int64
+        return 0_i64 if @none_flag
+        conn = __saci_base_klass.connection
+        Record.exec_compat(conn, base_delete_sql(Record.adapter_of(conn)), @params).rows_affected
+      end
+
+      protected def base_pluck(col_name : String) : Array(Value)
+        return [] of Value if @none_flag
+        klass = __saci_base_klass
+        ad = base_adapter
+        col_type = klass.__saci_column_names.find { |(n, _)| n == col_name }.try(&.[1]) || "String"
+        d = @distinct_flag ? "DISTINCT " : ""
+        values = [] of Value
+        sql = "#{base_annotation_sql}SELECT #{d}#{base_qualified(col_name, ad)} FROM #{base_from_sql(ad)}#{base_joins_sql(ad)}#{base_where_sql(ad)}#{base_group_sql}#{base_having_sql}#{base_order_sql}#{base_limit_sql(ad)}"
+        Record.query_compat(klass.connection, sql, base_query_args) do |rs|
+          rs.each do
+            values << Record.read_typed(rs, col_type, ad)
+          end
+        end
+        if klass.__saci_encrypts? && klass.__saci_encrypted_columns.any? { |(n, _, _)| n == col_name }
+          values = values.map { |v| Encryption.decode(v) }
+        end
+        values
+      end
+
+      protected def base_grouped_rows(expr : String) : Array(Array(Value))
+        klass = __saci_base_klass
+        ad = base_adapter
+        groups = extras_group_cols.join(", ")
+        key_type : String? = nil
+        if extras_group_cols.size == 1
+          frag = extras_group_cols.first
+          klass.__saci_column_names.each do |(n, t)|
+            if Record.quote(n, ad) == frag || "#{Record.quote(klass.table_name, ad)}.#{Record.quote(n, ad)}" == frag
+              key_type = t
+              break
+            end
+          end
+        end
+        sql = "#{base_annotation_sql}SELECT #{groups}, #{expr} FROM #{base_from_sql(ad)}#{base_joins_sql(ad)}#{base_where_sql(ad)} GROUP BY #{groups}#{base_having_sql}"
+        rows = [] of Array(Value)
+        Record.query_compat(klass.connection, sql, base_query_args) do |rs|
+          rs.each do
+            rows << base_read_grouped_row(rs, ad, key_type)
+          end
+        end
+        rows
+      end
+
+      private def base_read_grouped_row(rs : DB::ResultSet, ad : Adapter, key_type : String?) : Array(Value)
+        row = [] of Value
+        i = 0
+        total = rs.column_count
+        coerce = !key_type.nil? && extras_group_cols.size == 1
+        while i < total
+          if i == 0 && coerce
+            row << Record.read_typed(rs, key_type.as(String), ad)
+          else
+            row << Record.read_generic(rs)
+          end
+          i += 1
+        end
+        row
+      end
+
+      protected def base_scalar_aggregate(func : String, col : String) : Value
+        ad = base_adapter
+        result : Value = nil
+        sql = "#{base_annotation_sql}SELECT #{func}(#{base_qualified(col, ad)}) FROM #{base_from_sql(ad)}#{base_joins_sql(ad)}#{base_where_sql(ad)}#{base_having_sql}"
+        Record.query_compat(__saci_base_klass.connection, sql, base_query_args) do |rs|
+          rs.each { result = Record.read_generic(rs) }
+        end
+        result
+      end
+
+      protected def base_explain(analyze : Bool = false) : String
+        return "Saci::Record::Query#none — no SQL executed" if @none_flag
+        ad = base_adapter
+        sql = base_select_sql(ad)
+        prefix = case ad
+                 when :sqlite   then "EXPLAIN QUERY PLAN "
+                 when :postgres then analyze ? "EXPLAIN (ANALYZE, BUFFERS) " : "EXPLAIN "
+                 when :mysql    then analyze ? "EXPLAIN ANALYZE " : "EXPLAIN "
+                 else                "EXPLAIN "
+                 end
+        String.build do |io|
+          io << prefix << sql << '\n'
+          Record.query_compat(__saci_base_klass.connection, prefix + sql, base_query_args) do |rs|
+            base_write_explain_rows(io, rs)
+          end
+        end
+      end
+
+      private def base_write_explain_rows(io : IO, rs : DB::ResultSet) : Nil
+        total = rs.column_count
+        headers = [] of String
+        i = 0
+        while i < total
+          headers << rs.column_name(i)
+          i += 1
+        end
+        io << headers.join(" | ") << '\n'
+        rs.each do
+          vals = [] of String
+          j = 0
+          while j < total
+            v = Record.read_generic(rs)
+            vals << (v.nil? ? "NULL" : v.to_s)
+            j += 1
+          end
+          io << vals.join(" | ") << '\n'
+        end
+      end
+
+      protected def base_read_generic_row(rs : DB::ResultSet) : Array(Value)
+        vals = [] of Value
+        i = 0
+        total = rs.column_count
+        while i < total
+          vals << Record.read_generic(rs)
+          i += 1
+        end
+        vals
+      end
+    end
+
+    # Chainable query builder.
+    #
+    # ```
+    # Post.where(published: true).where("views > ?", 10)
+    #   .order(created_at: :desc).limit(5).offset(10).to_a
+    # ```
+    class Query(T) < QueryBase
+      include Enumerable(T)
+
+      # Optional scope flags are trailing parameters so positional
+      # `Query(T).new` calls keep working. Every chain method goes through
+      # `spawn`.
+      def initialize(@klass : T.class, @conditions : Array(String) = EMPTY_STRINGS, @params : Array(Value) = EMPTY_VALUES, @order : Array(String) = EMPTY_STRINGS, @limit : Int32? = nil, @offset : Int32? = nil, select_cols : Array(String)? = nil, @distinct_flag : Bool = false, joins : Array(String) = EMPTY_STRINGS, group_cols : Array(String) = EMPTY_STRINGS, @includes : Array(String) = EMPTY_STRINGS, nested_includes : Hash(String, Array(String)) = EMPTY_NESTED, @records : Array(T)? = nil, @none_flag : Bool = false, having : Array(String) = EMPTY_STRINGS, from_clause : String? = nil, annotations : Array(String) = EMPTY_STRINGS, @readonly_flag : Bool = false, lock_clause : String? = nil, references : Array(String) = EMPTY_STRINGS, having_params : Array(Value) = EMPTY_VALUES)
+        if from_clause.nil? && lock_clause.nil? && annotations.empty? && references.empty? && having.empty? && having_params.empty? && group_cols.empty? && joins.empty? && nested_includes.empty? && select_cols.nil?
+          @__saci_extras = nil
+        else
+          @__saci_extras = QueryExtras.new(from_clause, lock_clause, annotations, references, EMPTY_STRINGS, nil, having, having_params, group_cols, nested_includes, joins, select_cols)
+        end
+      end
+
+      protected def __saci_base_klass : Saci::Record::Base.class
+        @klass
+      end
+
+      @[AlwaysInline]
+      private def as_base : QueryBase
+        self.as(QueryBase)
+      end
+
+      @[AlwaysInline]
       private def ensure_extras : QueryExtras
         @__saci_extras ||= QueryExtras.new(nil, nil, EMPTY_STRINGS, EMPTY_STRINGS, EMPTY_STRINGS, nil)
       end
 
       # :nodoc:
       def __saci_find_sql(ad : Adapter) : String
-        build_select_sql(ad, limit_override: 1)
+        as_base.base_build_select_sql(ad, limit_override: 1)
       end
 
       # Evaluates a `scope` body with this query as the default receiver.
       def __saci_within_scope(&)
         with self yield
       end
-
-      # Owner piping for association scopes (`author.posts.build(...)`,
-      # `author.posts.create(...)`, autosave registration) and HABTM
-      # collection proxies. Allocated only for such queries.
-      @__saci_wiring : QueryWiring? = nil
 
       private def wiring : QueryWiring
         @__saci_wiring ||= QueryWiring.new
@@ -373,18 +1078,7 @@ module Saci
 
       # Base-table references stay unambiguous under `joins`.
       private def qualified(col : String | Symbol, ad : Adapter = adapter) : String
-        name = col.is_a?(String) ? col : col.to_s
-        table = @klass.table_name
-        q = ad == :mysql ? '`' : '"'
-        if !table.includes?('.') && !table.includes?(q) && !name.includes?('.') && !name.includes?(q)
-          return ad == :mysql ? %(`#{table}`.`#{name}`) : %("#{table}"."#{name}")
-        end
-        cap = Record.quoted_identifier_size(table, ad) + 1 + Record.quoted_identifier_size(name, ad)
-        String.build(cap) do |io|
-          Record.quote_into(io, table, ad)
-          io << '.'
-          Record.quote_into(io, name, ad)
-        end
+        as_base.base_qualified(col.is_a?(String) ? col : col.to_s, ad)
       end
 
       private def append_string(values : Array(String), value : String) : Array(String)
@@ -414,9 +1108,6 @@ module Saci
 
       # False on `__saci_table_query` relations (uniqueness checks), which
       # span every STI class in the table and load all rows as `T`.
-      @__saci_sti_dispatch = true
-      @__saci_cache_unsafe = false
-
       def __saci_without_sti_dispatch : self
         @__saci_sti_dispatch = false
         self
@@ -2198,14 +2889,10 @@ module Saci
       end
 
       def count : Int64
-        if @none_flag
-          return 0_i64
-        end
         if r = @records
           return r.size.to_i64
         end
-        conn = @klass.connection
-        Record.scalar_compat(conn, count_sql(adapter), query_args).as(Int64)
+        as_base.base_count
       end
 
       # `User.active.exists?(email: x)` — `where(**conds).exists?`.
@@ -2269,9 +2956,7 @@ module Saci
       end
 
       def delete_all : Int64
-        return 0_i64 if @none_flag
-        res = Record.exec_compat(@klass.connection, delete_sql(adapter), @params)
-        res.rows_affected
+        as_base.base_delete_all
       end
 
       # `touch_all` / `touch_all(:viewed_at)` — bumps `updated_at` (plus any
@@ -2306,21 +2991,7 @@ module Saci
       end
 
       def pluck(col : String | Symbol) : Array(Value)
-        return [] of Value if @none_flag
-        ad = adapter
-        col_type = @klass.__saci_column_names.find { |(n, _)| n == col.to_s }.try(&.[1]) || "String"
-        d = @distinct_flag ? "DISTINCT " : ""
-        values = [] of Value
-        sql = "#{annotation_sql}SELECT #{d}#{qualified(col)} FROM #{from_sql(ad)}#{joins_sql}#{where_sql}#{group_sql}#{having_sql}#{order_sql}#{limit_sql(ad)}"
-        Record.query_compat(@klass.connection, sql, query_args) do |rs|
-          rs.each do
-            values << Record.read_typed(rs, col_type, ad)
-          end
-        end
-        if @klass.__saci_encrypts? && @klass.__saci_encrypted_columns.any? { |(n, _, _)| n == col.to_s }
-          values = values.map { |v| Encryption.decode(v) }
-        end
-        values
+        as_base.base_pluck(col.to_s)
       end
 
       # Attaches preloaded records to this query; terminal reads use them,
@@ -2488,17 +3159,17 @@ module Saci
       # Rendered SELECT (without executing it). `ad` defaults to the model's
       # adapter.
       def to_sql(ad : Adapter = adapter) : String
-        select_sql(ad)
+        as_base.base_select_sql(ad)
       end
 
       # :nodoc:
       def __saci_count_sql(ad : Adapter = adapter) : String
-        count_sql(ad)
+        as_base.base_count_sql(ad)
       end
 
       # :nodoc:
       def __saci_query_args : Array(Value)
-        query_args
+        as_base.base_query_args
       end
 
       # :nodoc:
@@ -2510,650 +3181,88 @@ module Saci
         extras_group_cols.dup
       end
 
-      # Runs `SELECT <groups>, <expr> ... GROUP BY <groups>`, one row per group
-      # (`[key..., value]`). A single plain-column key is read with its column
-      # type; other keys stay raw values.
       def __saci_grouped_rows(expr : String) : Array(Array(Value))
-        ad = adapter
-        groups = extras_group_cols.join(", ")
-        key_type : String? = nil
-        if extras_group_cols.size == 1
-          frag = extras_group_cols.first
-          @klass.__saci_column_names.each do |(n, t)|
-            if Record.quote(n, ad) == frag || "#{Record.quote(@klass.table_name, ad)}.#{Record.quote(n, ad)}" == frag
-              key_type = t
-              break
-            end
-          end
-        end
-        sql = "#{annotation_sql}SELECT #{groups}, #{expr} FROM #{from_sql(ad)}#{joins_sql}#{where_sql} GROUP BY #{groups}#{having_sql}"
-        rows = [] of Array(Value)
-        Record.query_compat(@klass.connection, sql, query_args) do |rs|
-          rs.each do
-            rows << read_grouped_row(rs, ad, key_type)
-          end
-        end
-        rows
-      end
-
-      private def read_grouped_row(rs : DB::ResultSet, ad : Adapter, key_type : String?) : Array(Value)
-        row = [] of Value
-        i = 0
-        total = rs.column_count
-        coerce = !key_type.nil? && extras_group_cols.size == 1
-        while i < total
-          if i == 0 && coerce
-            row << Record.read_typed(rs, key_type.as(String), ad)
-          else
-            row << Record.read_generic(rs)
-          end
-          i += 1
-        end
-        row
+        as_base.base_grouped_rows(expr)
       end
 
       def __saci_grouped_aggregate(func : String, col : String) : Array(Array(Value))
-        __saci_grouped_rows("#{func}(#{qualified(col)})")
+        as_base.base_grouped_rows("#{func}(#{qualified(col)})")
       end
 
       private def scalar_aggregate(func : String, col : String) : Value
-        ad = adapter
-        result : Value = nil
-        sql = "#{annotation_sql}SELECT #{func}(#{qualified(col)}) FROM #{from_sql(ad)}#{joins_sql}#{where_sql}#{having_sql}"
-        Record.query_compat(@klass.connection, sql, query_args) do |rs|
-          rs.each { result = Record.read_generic(rs) }
-        end
-        result
+        as_base.base_scalar_aggregate(func, col)
       end
 
-      # `explain` / `explain(analyze: true)` — runs the relation's SELECT through
-      # the adapter's plan command and returns SQL plus one plan row per line.
-      # SQLite uses `EXPLAIN QUERY PLAN`; PostgreSQL uses `EXPLAIN` /
-      # `EXPLAIN (ANALYZE, BUFFERS)`; MySQL uses `EXPLAIN` / `EXPLAIN ANALYZE`.
       def explain(analyze : Bool = false) : String
-        if @none_flag
-          return "Saci::Record::Query#none — no SQL executed"
-        end
-        ad = adapter
-        sql = select_sql(ad)
-        prefix = case ad
-                 when :sqlite   then "EXPLAIN QUERY PLAN "
-                 when :postgres then analyze ? "EXPLAIN (ANALYZE, BUFFERS) " : "EXPLAIN "
-                 when :mysql    then analyze ? "EXPLAIN ANALYZE " : "EXPLAIN "
-                 else                "EXPLAIN "
-                 end
-        String.build do |io|
-          io << prefix << sql << '\n'
-          Record.query_compat(@klass.connection, prefix + sql, query_args) do |rs|
-            write_explain_rows(io, rs)
-          end
-        end
-      end
-
-      # Writes column headers + rows for `explain` (plain method: iterating
-      # column metadata inside a query block ICEs this compiler).
-      private def write_explain_rows(io : IO, rs : DB::ResultSet) : Nil
-        total = rs.column_count
-        headers = [] of String
-        i = 0
-        while i < total
-          headers << rs.column_name(i)
-          i += 1
-        end
-        io << headers.join(" | ") << '\n'
-        rs.each do
-          vals = [] of String
-          j = 0
-          while j < total
-            v = Record.read_generic(rs)
-            vals << (v.nil? ? "NULL" : v.to_s)
-            j += 1
-          end
-          io << vals.join(" | ") << '\n'
-        end
+        as_base.base_explain(analyze)
       end
 
       private def read_generic_row(rs : DB::ResultSet) : Array(Value)
-        vals = [] of Value
-        i = 0
-        total = rs.column_count
-        while i < total
-          vals << Record.read_generic(rs)
-          i += 1
-        end
-        vals
+        as_base.base_read_generic_row(rs)
       end
 
       private def query_args : Array(Value)
-        return @params if extras_having_params.empty?
-        result = Array(Value).new(@params.size + extras_having_params.size)
-        result.concat(@params)
-        result.concat(extras_having_params)
-        result
-      end
-
-      private def write_joined(io : IO, values : Array(String), separator : String) : Nil
-        first = true
-        values.each do |value|
-          io << separator unless first
-          first = false
-          io << value
-        end
-      end
-
-      private def write_where_sql(io : IO, ad : Adapter) : Nil
-        tenant = @klass.__saci_tenant_condition(ad)
-        return if @conditions.empty? && tenant.nil?
-        io << " WHERE "
-        if tenant
-          io << tenant
-          @conditions.each { |c| io << " AND " << c }
-        else
-          write_joined(io, @conditions, " AND ")
-        end
+        as_base.base_query_args
       end
 
       private def where_sql(ad : Adapter = adapter) : String
-        tenant = @klass.__saci_tenant_condition(ad)
-        return "" if @conditions.empty? && tenant.nil?
-        String.build do |io|
-          io << " WHERE "
-          if tenant
-            io << tenant
-            @conditions.each { |c| io << " AND " << c }
-          else
-            write_joined(io, @conditions, " AND ")
-          end
-        end
-      end
-
-      private def write_joins_sql(io : IO, ad : Adapter) : Nil
-        return if extras_joins.empty?
-        io << ' '
-        joined = if extras_joins.size == 1
-                   extras_joins.first
-                 else
-                   String.build do |str|
-                     first = true
-                     extras_joins.each do |j|
-                       str << ' ' unless first
-                       first = false
-                       str << j
-                     end
-                   end
-                 end
-        io << Saci::Tenant.resolve_joins(joined, ad)
+        as_base.base_where_sql(ad)
       end
 
       private def joins_sql(ad : Adapter = adapter) : String
-        return "" if extras_joins.empty?
-        String.build { |io| write_joins_sql(io, ad) }
+        as_base.base_joins_sql(ad)
       end
 
       private def group_sql : String
-        return "" if extras_group_cols.empty?
-        String.build do |io|
-          io << " GROUP BY "
-          write_joined(io, extras_group_cols, ", ")
-        end
+        as_base.base_group_sql
       end
 
       private def having_sql : String
-        return "" if extras_having.empty?
-        String.build do |io|
-          io << " HAVING "
-          write_joined(io, extras_having, " AND ")
-        end
+        as_base.base_having_sql
       end
 
       private def order_sql : String
-        return "" if @order.empty?
-        String.build do |io|
-          io << " ORDER BY "
-          write_joined(io, @order, ", ")
-        end
-      end
-
-      private def write_limit_sql(io : IO, ad : Adapter, limit_override : Int32? = nil) : Nil
-        if l = limit_override || @limit
-          io << " LIMIT " << l
-          if o = @offset
-            io << " OFFSET " << o
-          end
-        elsif o = @offset
-          # MySQL has no `LIMIT -1` — use the maximum unsigned BIGINT.
-          if ad == :mysql
-            io << " LIMIT 18446744073709551615 OFFSET " << o
-          else
-            io << " LIMIT -1 OFFSET " << o
-          end
-        end
+        as_base.base_order_sql
       end
 
       private def limit_sql(ad : Adapter) : String
-        return "" unless @limit || @offset
-        String.build { |io| write_limit_sql(io, ad) }
+        as_base.base_limit_sql(ad)
       end
 
-      # SQL comments (`annotate`) — sanitized so a comment cannot close
-      # itself early.
       private def annotation_sql : String
-        return "" if extras_annotations.empty?
-        String.build do |io|
-          extras_annotations.each do |a|
-            io << "/* " << a.gsub("*/", "* /") << " */ "
-          end
-        end
+        as_base.base_annotation_sql
       end
 
       private def from_sql(ad : Adapter) : String
-        extras_from_clause || Record.quote(@klass.table_name, ad)
+        as_base.base_from_sql(ad)
       end
 
-      # SQLite has no row locks (no-op fallback); PostgreSQL/MySQL emit the clause.
       private def lock_sql(ad : Adapter) : String
-        clause = extras_lock_clause
-        return "" if clause.nil?
-        if emitted = Record.locking_clause(ad, clause)
-          " #{emitted}"
-        else
-          ""
-        end
+        as_base.base_lock_sql(ad)
       end
 
-      private def write_select_columns(io : IO, ad : Adapter, columns : Array(String)?, extra_columns : Array(String)?) : Nil
-        if s = extras_select_cols
-          write_joined(io, s, ", ")
-        else
-          table = @klass.table_name
-          if cols = columns
-            first = true
-            cols.each do |n|
-              io << ", " unless first
-              first = false
-              Record.quote_into(io, table, ad)
-              io << '.'
-              Record.quote_into(io, n, ad)
-            end
-          else
-            first = true
-            @klass.__saci_column_names.each do |(n, _)|
-              io << ", " unless first
-              first = false
-              Record.quote_into(io, table, ad)
-              io << '.'
-              Record.quote_into(io, n, ad)
-            end
-          end
-        end
-        if extra = extra_columns
-          extra.each { |e| io << ", " << e }
-        end
-      end
-
-      private def decimal_digits(n : Int32) : Int32
-        v = n.abs
-        if v < 10
-          1
-        elsif v < 100
-          2
-        elsif v < 1_000
-          3
-        elsif v < 10_000
-          4
-        elsif v < 100_000
-          5
-        elsif v < 1_000_000
-          6
-        elsif v < 10_000_000
-          7
-        elsif v < 100_000_000
-          8
-        elsif v < 1_000_000_000
-          9
-        else
-          10
-        end
-      end
-
-      private def select_sql_capacity(ad : Adapter, columns : Array(String)?, extra_columns : Array(String)?, limit_override : Int32? = nil) : Int32
-        cap = 7
-        cap += 9 if @distinct_flag
-        first = true
-        if s = extras_select_cols
-          s.each do |f|
-            cap += 2 unless first
-            first = false
-            cap += f.bytesize
-          end
-        else
-          table_len = Record.quoted_identifier_size(@klass.table_name, ad)
-          if cols = columns
-            cols.each do |n|
-              cap += 2 unless first
-              first = false
-              cap += table_len + 1 + Record.quoted_identifier_size(n, ad)
-            end
-          else
-            @klass.__saci_column_names.each do |(n, _)|
-              cap += 2 unless first
-              first = false
-              cap += table_len + 1 + Record.quoted_identifier_size(n, ad)
-            end
-          end
-        end
-        if extra = extra_columns
-          extra.each { |e| cap += 2 + e.bytesize }
-        end
-        cap += 6
-        if from = extras_from_clause
-          cap += from.bytesize
-        else
-          cap += Record.quoted_identifier_size(@klass.table_name, ad)
-        end
-        unless extras_joins.empty?
-          cap += 1 + 32
-          extras_joins.each_with_index { |j, i| cap += j.bytesize + (i > 0 ? 1 : 0) }
-        end
-        if !@conditions.empty? || @klass.__saci_tenant_column
-          cap += 7
-          cap += 48 if @klass.__saci_tenant_column
-          @conditions.each_with_index do |c, i|
-            cap += 5 if i > 0 || @klass.__saci_tenant_column
-            cap += c.bytesize
-          end
-        end
-        unless extras_group_cols.empty?
-          cap += 10
-          extras_group_cols.each_with_index { |g, i| cap += g.bytesize + (i > 0 ? 2 : 0) }
-        end
-        unless extras_having.empty?
-          cap += 8
-          extras_having.each_with_index { |h, i| cap += h.bytesize + (i > 0 ? 5 : 0) }
-        end
-        unless @order.empty?
-          cap += 10
-          @order.each_with_index { |o, i| cap += o.bytesize + (i > 0 ? 2 : 0) }
-        end
-        if l = limit_override || @limit
-          cap += 7 + decimal_digits(l)
-          if o = @offset
-            cap += 8 + decimal_digits(o)
-          end
-        elsif o = @offset
-          cap += (ad == :mysql ? 37 : 15) + decimal_digits(o)
-        end
-        extras_annotations.each { |a| cap += a.bytesize + 8 }
-        cap += 32 if extras_lock_clause
-        cap
-      end
-
-      # Structural key for the SQL text cache; nil when the query cannot be
-      # cached safely (raw SQL/values embedded in SQL, tenant scoping, disabled
-      # cache).
-      private def sql_cache_shape(ad : Adapter, kind : Char, columns : Array(String)? = nil, extra_columns : Array(String)? = nil, limit_override : Int32? = nil, distinct_projection : Bool = true) : SqlCache::ShapeKey?
-        return nil unless Saci::Record.sql_cache_enabled
-        return nil if @__saci_cache_unsafe
-        return nil unless @klass.__saci_tenant_column.nil?
-        unless extras_joins.empty?
-          extras_joins.each do |j|
-            return nil if j.includes?(Saci::Tenant::JOIN_OPEN)
-          end
-        end
-        adapter_code = Record.adapter_cache_code(ad)
-        if kind == 's'
-          flags = 0_u8
-          flags |= 1_u8 if @distinct_flag
-          flags |= 2_u8 unless extras_select_cols.nil?
-          flags |= 4_u8 unless columns.nil?
-          flags |= 8_u8 unless extra_columns.nil?
-          flags |= 16_u8 unless extras_from_clause.nil?
-          flags |= 32_u8 unless extras_lock_clause.nil?
-          SqlCache::ShapeKey.new('s', adapter_code, flags, @limit, @offset, limit_override,
-            @conditions, @order, extras_joins, extras_group_cols, extras_having, extras_annotations,
-            extras_select_cols, columns, extra_columns, extras_from_clause, extras_lock_clause)
-        elsif kind == 't'
-          flags = 0_u8
-          flags |= 1_u8 if @distinct_flag
-          flags |= 2_u8 if distinct_projection
-          SqlCache::ShapeKey.new('t', adapter_code, flags, nil, @offset, limit_override,
-            @conditions, @order, extras_joins, extras_group_cols, extras_having, extras_annotations,
-            extras_select_cols, nil, nil, extras_from_clause, extras_lock_clause)
-        else
-          flags = 0_u8
-          flags |= 1_u8 if @distinct_flag
-          flags |= 2_u8 unless extras_from_clause.nil?
-          flags |= 4_u8 unless __saci_eager_loads.empty?
-          SqlCache::ShapeKey.new('c', adapter_code, flags, nil, nil, nil,
-            @conditions, EMPTY_STRINGS, extras_joins, EMPTY_STRINGS, extras_having, extras_annotations,
-            extras_select_cols, nil, nil, extras_from_clause, nil)
-        end
-      end
-
-      # `columns` overrides the model's columns in the default select list
-      # (STI loads add the columns subclasses declare).
       private def select_sql(ad : Adapter, columns : Array(String)? = nil, extra_columns : Array(String)? = nil, limit_override : Int32? = nil) : String
-        if key = sql_cache_shape(ad, 's', columns, extra_columns, limit_override)
-          cache = @klass.__saci_sql_cache
-          if cached = cache.fetch_shape(key)
-            return cached
-          end
-          sql = build_select_sql(ad, columns, extra_columns, limit_override)
-          cache.store_shape(key, sql)
-          sql
-        else
-          build_select_sql(ad, columns, extra_columns, limit_override)
-        end
+        as_base.base_select_sql(ad, columns, extra_columns, limit_override)
       end
 
       private def build_select_sql(ad : Adapter, columns : Array(String)? = nil, extra_columns : Array(String)? = nil, limit_override : Int32? = nil) : String
-        String.build(select_sql_capacity(ad, columns, extra_columns, limit_override)) do |io|
-          ann = annotation_sql
-          io << ann unless ann.empty?
-          io << "SELECT "
-          io << "DISTINCT " if @distinct_flag
-          write_select_columns(io, ad, columns, extra_columns)
-          io << " FROM "
-          if from = extras_from_clause
-            io << from
-          else
-            Record.quote_into(io, @klass.table_name, ad)
-          end
-          write_joins_sql(io, ad)
-          write_where_sql(io, ad)
-          unless extras_group_cols.empty?
-            io << " GROUP BY "
-            write_joined(io, extras_group_cols, ", ")
-          end
-          unless extras_having.empty?
-            io << " HAVING "
-            write_joined(io, extras_having, " AND ")
-          end
-          unless @order.empty?
-            io << " ORDER BY "
-            write_joined(io, @order, ", ")
-          end
-          write_limit_sql(io, ad, limit_override)
-          if clause = extras_lock_clause
-            if emitted = Record.locking_clause(ad, clause)
-              io << ' ' << emitted
-            end
-          end
-        end
-      end
-
-      # Lightweight existence/cardinality probe: selects a constant instead of
-      # hydrating models (or preloading includes/eager associations).
-      private def truthy_sql(ad : Adapter, limit_override : Int32, distinct_projection : Bool = true) : String
-        if shape = sql_cache_shape(ad, 't', nil, nil, limit_override, distinct_projection)
-          cache = @klass.__saci_sql_cache
-          if cached = cache.fetch_shape(shape)
-            return cached
-          end
-          sql = build_truthy_sql(ad, limit_override, distinct_projection)
-          cache.store_shape(shape, sql)
-          sql
-        else
-          build_truthy_sql(ad, limit_override, distinct_projection)
-        end
-      end
-
-      private def build_truthy_sql(ad : Adapter, limit_override : Int32, distinct_projection : Bool = true) : String
-        String.build do |io|
-          ann = annotation_sql
-          io << ann unless ann.empty?
-          io << "SELECT "
-          if @distinct_flag && distinct_projection
-            io << "DISTINCT "
-            if sc = extras_select_cols
-              write_joined(io, sc, ", ")
-            else
-              first = true
-              @klass.__saci_column_names.each do |(n, _)|
-                io << ", " unless first
-                first = false
-                Record.quote_into(io, @klass.table_name, ad)
-                io << '.'
-                Record.quote_into(io, n, ad)
-              end
-            end
-          else
-            io << '1'
-          end
-          io << " FROM "
-          if from = extras_from_clause
-            io << from
-          else
-            Record.quote_into(io, @klass.table_name, ad)
-          end
-          write_joins_sql(io, ad)
-          write_where_sql(io, ad)
-          unless extras_group_cols.empty?
-            io << " GROUP BY "
-            write_joined(io, extras_group_cols, ", ")
-          end
-          unless extras_having.empty?
-            io << " HAVING "
-            write_joined(io, extras_having, " AND ")
-          end
-          unless @order.empty?
-            io << " ORDER BY "
-            write_joined(io, @order, ", ")
-          end
-          write_limit_sql(io, ad, limit_override)
-          if clause = extras_lock_clause
-            if emitted = Record.locking_clause(ad, clause)
-              io << ' ' << emitted
-            end
-          end
-        end
+        as_base.base_build_select_sql(ad, columns, extra_columns, limit_override)
       end
 
       private def __saci_fetch_truthy(limit_override : Int32, distinct_projection : Bool = true) : Int32
-        sql = truthy_sql(adapter, limit_override, distinct_projection)
-        count = 0
-        Record.query_compat(@klass.connection, sql, query_args) do |rs|
-          while rs.move_next
-            count += 1
-            break if count >= limit_override
-          end
-        end
-        count
+        as_base.base_fetch_truthy(limit_override, distinct_projection)
       end
 
       private def count_sql(ad : Adapter) : String
-        if key = sql_cache_shape(ad, 'c')
-          cache = @klass.__saci_sql_cache
-          if cached = cache.fetch_shape(key)
-            return cached
-          end
-          sql = build_count_sql(ad)
-          cache.store_shape(key, sql)
-          sql
-        else
-          build_count_sql(ad)
-        end
-      end
-
-      private def count_distinct_exprs(ad : Adapter) : Array(String)?
-        if @distinct_flag
-          if sc = extras_select_cols
-            exprs = sc.map { |e| e.sub(/\s+AS\s+[A-Za-z_][A-Za-z0-9_]*\s*\z/i, "") }
-            return exprs unless exprs.empty?
-          end
-          return primary_key_count_exprs(ad)
-        end
-        if !__saci_eager_loads.empty? && !extras_joins.empty?
-          return primary_key_count_exprs(ad)
-        end
-        nil
-      end
-
-      private def primary_key_count_exprs(ad : Adapter) : Array(String)?
-        pk = @klass.__saci_primary_key
-        return nil unless @klass.__saci_column_names.any? { |(n, _)| n == pk }
-        [qualified(pk, ad)]
-      end
-
-      private def write_count_from(io : IO, ad : Adapter) : Nil
-        if from = extras_from_clause
-          io << from
-        else
-          Record.quote_into(io, @klass.table_name, ad)
-        end
-        write_joins_sql(io, ad)
-        write_where_sql(io, ad)
-        unless extras_having.empty?
-          io << " HAVING "
-          write_joined(io, extras_having, " AND ")
-        end
-      end
-
-      private def build_count_sql(ad : Adapter) : String
-        String.build do |io|
-          ann = annotation_sql
-          io << ann unless ann.empty?
-          if exprs = count_distinct_exprs(ad)
-            multi = exprs.size > 1 || exprs.any? { |e| e.includes?(",") }
-            if ad == :sqlite && multi
-              io << "SELECT COUNT(*) FROM (SELECT DISTINCT "
-              write_joined(io, exprs, ", ")
-              io << " FROM "
-              write_count_from(io, ad)
-              io << ") AS " << Record.quote("__saci_distinct_count", ad)
-            elsif ad == :postgres && multi
-              io << "SELECT COUNT(DISTINCT ("
-              write_joined(io, exprs, ", ")
-              io << ")) FROM "
-              write_count_from(io, ad)
-            else
-              io << "SELECT COUNT(DISTINCT "
-              write_joined(io, exprs, ", ")
-              io << ") FROM "
-              write_count_from(io, ad)
-            end
-          else
-            io << "SELECT COUNT(*) FROM "
-            write_count_from(io, ad)
-          end
-        end
+        as_base.base_count_sql(ad)
       end
 
       private def update_sql(ad : Adapter, sets : String) : String
-        String.build do |io|
-          io << "UPDATE "
-          Record.quote_into(io, @klass.table_name, ad)
-          io << " SET " << sets
-          write_where_sql(io, ad)
-        end
+        as_base.base_update_sql(ad, sets)
       end
 
       private def delete_sql(ad : Adapter) : String
-        String.build do |io|
-          io << "DELETE FROM "
-          Record.quote_into(io, @klass.table_name, ad)
-          write_where_sql(io, ad)
-        end
+        as_base.base_delete_sql(ad)
       end
     end
 

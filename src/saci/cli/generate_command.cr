@@ -1385,6 +1385,7 @@ module Saci
         path = "spec/system/#{base}_test.cr"
         write_file(path, <<-CRYSTAL)
         require "../spec_helper"
+        require "saci/system_test"
 
         describe "#{class_name} system" do
           it "drives the page in a browser" do

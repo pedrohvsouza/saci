@@ -397,11 +397,11 @@ module Saci
     end
 
     # Controller route with a name for member/collection scopes.
-    def add_controller_route(http_method : String, pattern : String, controller : Controller.class, action : Symbol,
+    def add_controller_route(http_method : String, pattern : String, controller : T.class, action : Symbol,
                              constraints : Hash(String, Regex)? = nil, defaults : Hash(String, String)? = nil,
-                             name : String? = nil) : Nil
+                             name : String? = nil) : Nil forall T
       add(http_method, pattern, constraints, defaults, name: name, controller: controller, action: action) do |ctx, params|
-        dispatch(controller, action, ctx, params)
+        dispatch_typed(controller, action, ctx, params)
       end
     end
 
@@ -413,38 +413,38 @@ module Saci
       add(http_method, pattern, constraints, defaults, name: name.to_s, controller: controller, action: action, &handler)
     end
 
-    def get(path : String, controller : Controller.class, action : Symbol, constraints : Hash(String, Regex)? = nil,
-            defaults : Hash(String, String)? = nil, as name_as : String | Symbol? = nil) : Nil
+    def get(path : String, controller : T.class, action : Symbol, constraints : Hash(String, Regex)? = nil,
+            defaults : Hash(String, String)? = nil, as name_as : String | Symbol? = nil) : Nil forall T
       add("GET", path, constraints, defaults, name: normalize_name(name_as), controller: controller, action: action) do |ctx, params|
-        dispatch(controller, action, ctx, params)
+        dispatch_typed(controller, action, ctx, params)
       end
     end
 
-    def post(path : String, controller : Controller.class, action : Symbol, constraints : Hash(String, Regex)? = nil,
-             defaults : Hash(String, String)? = nil, as name_as : String | Symbol? = nil) : Nil
+    def post(path : String, controller : T.class, action : Symbol, constraints : Hash(String, Regex)? = nil,
+             defaults : Hash(String, String)? = nil, as name_as : String | Symbol? = nil) : Nil forall T
       add("POST", path, constraints, defaults, name: normalize_name(name_as), controller: controller, action: action) do |ctx, params|
-        dispatch(controller, action, ctx, params)
+        dispatch_typed(controller, action, ctx, params)
       end
     end
 
-    def put(path : String, controller : Controller.class, action : Symbol, constraints : Hash(String, Regex)? = nil,
-            defaults : Hash(String, String)? = nil, as name_as : String | Symbol? = nil) : Nil
+    def put(path : String, controller : T.class, action : Symbol, constraints : Hash(String, Regex)? = nil,
+            defaults : Hash(String, String)? = nil, as name_as : String | Symbol? = nil) : Nil forall T
       add("PUT", path, constraints, defaults, name: normalize_name(name_as), controller: controller, action: action) do |ctx, params|
-        dispatch(controller, action, ctx, params)
+        dispatch_typed(controller, action, ctx, params)
       end
     end
 
-    def patch(path : String, controller : Controller.class, action : Symbol, constraints : Hash(String, Regex)? = nil,
-              defaults : Hash(String, String)? = nil, as name_as : String | Symbol? = nil) : Nil
+    def patch(path : String, controller : T.class, action : Symbol, constraints : Hash(String, Regex)? = nil,
+              defaults : Hash(String, String)? = nil, as name_as : String | Symbol? = nil) : Nil forall T
       add("PATCH", path, constraints, defaults, name: normalize_name(name_as), controller: controller, action: action) do |ctx, params|
-        dispatch(controller, action, ctx, params)
+        dispatch_typed(controller, action, ctx, params)
       end
     end
 
-    def delete(path : String, controller : Controller.class, action : Symbol, constraints : Hash(String, Regex)? = nil,
-               defaults : Hash(String, String)? = nil, as name_as : String | Symbol? = nil) : Nil
+    def delete(path : String, controller : T.class, action : Symbol, constraints : Hash(String, Regex)? = nil,
+               defaults : Hash(String, String)? = nil, as name_as : String | Symbol? = nil) : Nil forall T
       add("DELETE", path, constraints, defaults, name: normalize_name(name_as), controller: controller, action: action) do |ctx, params|
-        dispatch(controller, action, ctx, params)
+        dispatch_typed(controller, action, ctx, params)
       end
     end
 
@@ -475,7 +475,7 @@ module Saci
     end
 
     # `root` is named `root` (`admin_root` inside a namespace).
-    def root(controller : Controller.class, action : Symbol, as name_as : String | Symbol? = nil) : Nil
+    def root(controller : T.class, action : Symbol, as name_as : String | Symbol? = nil) : Nil forall T
       helper = name_as ? normalize_name(name_as) : prefixed_name("root")
       get("/", controller, action, as: helper)
     end
@@ -801,8 +801,8 @@ module Saci
 
     # Catch-all for otherwise unmatched requests (any method/path).
     # Register last; a plain `get "/*path"` route works too but only for GET.
-    def fallback(controller : Controller.class, action : Symbol) : Nil
-      @fallback = Handler.new { |ctx, p| dispatch(controller, action, ctx, p); nil }
+    def fallback(controller : T.class, action : Symbol) : Nil forall T
+      @fallback = Handler.new { |ctx, p| dispatch_typed(controller, action, ctx, p); nil }
     end
 
     def fallback(&handler : HTTP::Server::Context, Params ->) : Nil
@@ -886,12 +886,19 @@ module Saci
       end
     end
 
-    private def dispatch(controller : Controller.class, action : Symbol, ctx : HTTP::Server::Context, params : Params) : Nil
-      Saci::Tenant.isolate { dispatch_action(controller, action, ctx, params) }
+    private def dispatch_typed(controller : T.class, action : Symbol, ctx : HTTP::Server::Context, params : Params) : Nil forall T
+      dispatch_controller(controller.new(ctx, params, action), controller.name, action, ctx, params)
     end
 
-    private def dispatch_action(controller : Controller.class, action : Symbol, ctx : HTTP::Server::Context, params : Params) : Nil
-      ctrl = controller.new(ctx, params, action)
+    private def dispatch(controller : Controller.class, action : Symbol, ctx : HTTP::Server::Context, params : Params) : Nil
+      dispatch_controller(controller.new(ctx, params, action), controller.name, action, ctx, params)
+    end
+
+    private def dispatch_controller(ctrl : Controller, controller_name : String, action : Symbol, ctx : HTTP::Server::Context, params : Params) : Nil
+      Saci::Tenant.isolate { run_controller_action(ctrl, controller_name, action, ctx) }
+    end
+
+    private def run_controller_action(ctrl : Controller, controller_name : String, action : Symbol, ctx : HTTP::Server::Context) : Nil
       # Secure defaults first so filters/actions can override them.
       SecureHeaders.apply!(ctx.response)
       begin
@@ -916,7 +923,7 @@ module Saci
         ctx.saci_error_response = true
         ctx.response.status_code = 500
         ctx.response.content_type = "application/json"
-        ctx.response.print({error: "No response from action #{controller}##{action} (missing render/redirect?)"}.to_json)
+        ctx.response.print({error: "No response from action #{controller_name}##{action} (missing render/redirect?)"}.to_json)
       end
     end
 

@@ -1,11 +1,12 @@
-require "http/client"
+require "http/request"
+require "http/client/response"
 require "json"
 require "socket"
 require "uri"
 
 module Saci
   # Live-request test helper for request specs; exercises the full stack over
-  # real HTTP.
+  # real HTTP without pulling `http/client` (and its TLS stack) into core.
   #
   # ```
   # Saci::TestSession.serve(router) do |app|
@@ -18,8 +19,10 @@ module Saci
   # the session `Controller#login` would and enables the cookie jar; `cookies`
   # are sent with every request. `track_cookies` updates the jar from
   # `Set-Cookie` responses so logout/rotation sticks.
-  # NOTE: the underlying `HTTP::Client` is not shareable; use one per fiber.
+  # NOTE: the underlying TCP socket is not shareable; use one per fiber.
   class TestSession
+    alias BodyType = String | Bytes | IO | Nil
+
     getter host : String
     getter port : Int32
     getter application : Application
@@ -29,6 +32,8 @@ module Saci
     # Stores `Set-Cookie` responses in `cookies`. Off by default, so specs
     # that do not use the jar see every request without a session.
     property? track_cookies : Bool = false
+
+    @socket : TCPSocket? = nil
 
     # `port: 0` picks an ephemeral port (see `port` afterwards).
     def initialize(router : Router, host : String = "127.0.0.1", port : Int32 = 0,
@@ -40,7 +45,6 @@ module Saci
         request_timeout: config.request_timeout,
         keep_alive_timeout: config.keep_alive_timeout)
       @port = @server.bind_tcp(host, port).port
-      @client = HTTP::Client.new(host, @port)
       spawn { @server.listen }
       wait_until_ready!
     end
@@ -59,7 +63,7 @@ module Saci
     # encodes a Hash/NamedTuple URL-encoded with the form Content-Type;
     # `json:` serializes any JSON-serializable value with application/json.
     def request(method : String, path : String, headers : HTTP::Headers? = nil,
-                body : HTTP::Client::BodyType = nil, *,
+                body : BodyType = nil, *,
                 form : Hash(String, String) | NamedTuple | Nil = nil,
                 json = NOT_GIVEN) : HTTP::Client::Response
       headers, body = apply_body_options(headers, body, form, json)
@@ -74,29 +78,29 @@ module Saci
       exec("HEAD", path, headers)
     end
 
-    def options(path : String, headers : HTTP::Headers? = nil, body : HTTP::Client::BodyType = nil) : HTTP::Client::Response
+    def options(path : String, headers : HTTP::Headers? = nil, body : BodyType = nil) : HTTP::Client::Response
       exec("OPTIONS", path, headers, body)
     end
 
-    def post(path : String, headers : HTTP::Headers? = nil, body : HTTP::Client::BodyType = nil, *,
+    def post(path : String, headers : HTTP::Headers? = nil, body : BodyType = nil, *,
              form : Hash(String, String) | NamedTuple | Nil = nil,
              json = NOT_GIVEN) : HTTP::Client::Response
       request("POST", path, headers, body, form: form, json: json)
     end
 
-    def put(path : String, headers : HTTP::Headers? = nil, body : HTTP::Client::BodyType = nil, *,
+    def put(path : String, headers : HTTP::Headers? = nil, body : BodyType = nil, *,
             form : Hash(String, String) | NamedTuple | Nil = nil,
             json = NOT_GIVEN) : HTTP::Client::Response
       request("PUT", path, headers, body, form: form, json: json)
     end
 
-    def patch(path : String, headers : HTTP::Headers? = nil, body : HTTP::Client::BodyType = nil, *,
+    def patch(path : String, headers : HTTP::Headers? = nil, body : BodyType = nil, *,
               form : Hash(String, String) | NamedTuple | Nil = nil,
               json = NOT_GIVEN) : HTTP::Client::Response
       request("PATCH", path, headers, body, form: form, json: json)
     end
 
-    def delete(path : String, headers : HTTP::Headers? = nil, body : HTTP::Client::BodyType = nil, *,
+    def delete(path : String, headers : HTTP::Headers? = nil, body : BodyType = nil, *,
                form : Hash(String, String) | NamedTuple | Nil = nil,
                json = NOT_GIVEN) : HTTP::Client::Response
       request("DELETE", path, headers, body, form: form, json: json)
@@ -107,8 +111,8 @@ module Saci
 
     private NOT_GIVEN = NotGiven.new
 
-    private def apply_body_options(headers : HTTP::Headers?, body : HTTP::Client::BodyType,
-                                   form : Hash(String, String) | NamedTuple | Nil, json) : {HTTP::Headers?, HTTP::Client::BodyType}
+    private def apply_body_options(headers : HTTP::Headers?, body : BodyType,
+                                   form : Hash(String, String) | NamedTuple | Nil, json) : {HTTP::Headers?, BodyType}
       if form
         raise ArgumentError.new("pass either form: or json:, not both") unless json.is_a?(NotGiven)
         headers = headers ? headers.dup : HTTP::Headers.new
@@ -169,14 +173,53 @@ module Saci
       @track_cookies = true
     end
 
-    private def exec(method : String, path : String, headers : HTTP::Headers?, body : HTTP::Client::BodyType = nil) : HTTP::Client::Response
-      unless @cookies.empty? || headers.try(&.has_key?("Cookie"))
-        headers = headers ? headers.dup : HTTP::Headers.new
-        @cookies.add_request_headers(headers)
+    private def exec(method : String, path : String, headers : HTTP::Headers?, body : BodyType = nil) : HTTP::Client::Response
+      req_headers = headers ? headers.dup : HTTP::Headers.new
+      unless @cookies.empty? || req_headers.has_key?("Cookie")
+        @cookies.add_request_headers(req_headers)
       end
-      response = @client.exec(method, path, headers, body)
+      req_headers["Host"] ||= "#{@host}:#{@port}"
+      req_headers["Accept-Encoding"] ||= "gzip, deflate" unless req_headers.has_key?("Range")
+      request = HTTP::Request.new(method, path, req_headers, body)
+      response = send_request(request, method == "HEAD")
       store_cookies(response) if @track_cookies
       response
+    end
+
+    private def send_request(request : HTTP::Request, ignore_body : Bool) : HTTP::Client::Response
+      reused = !@socket.nil?
+      sock = @socket || open_socket
+      begin
+        request.to_io(sock)
+        sock.flush
+        response = HTTP::Client::Response.from_io(sock, ignore_body: ignore_body, decompress: true)
+        unless response.keep_alive?
+          close_socket
+        end
+        response
+      rescue ex : IO::Error | Socket::Error
+        close_socket
+        raise ex unless reused && !request.body.is_a?(IO)
+        sock = open_socket
+        request.to_io(sock)
+        sock.flush
+        response = HTTP::Client::Response.from_io(sock, ignore_body: ignore_body, decompress: true)
+        close_socket unless response.keep_alive?
+        response
+      end
+    end
+
+    private def open_socket : TCPSocket
+      sock = TCPSocket.new(@host, @port)
+      sock.tcp_nodelay = true
+      @socket = sock
+    end
+
+    private def close_socket : Nil
+      if sock = @socket
+        @socket = nil
+        sock.close rescue nil
+      end
     end
 
     private def store_cookies(response : HTTP::Client::Response) : Nil
@@ -190,7 +233,7 @@ module Saci
     end
 
     def close : Nil
-      @client.close
+      close_socket
       @server.close
     rescue
       # Already closed — harmless in teardown paths.

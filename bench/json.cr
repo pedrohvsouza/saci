@@ -4,6 +4,7 @@ ENV["SACI_LOG_SETUP"] = "0"
 
 require "json"
 require "../src/saci"
+require "../src/saci/audit"
 
 QUICK = ARGV.includes?("--quick") || ENV["SACI_BENCH_QUICK"]? == "1"
 

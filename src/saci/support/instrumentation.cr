@@ -72,7 +72,7 @@ module Saci
     # * request-scoped `Current` attributes,
     # * an optional per-request zone (`X-Time-Zone` header or `time_zone`
     #   param), which is restored after the action.
-    private def dispatch(controller : Controller.class, action : Symbol, ctx : HTTP::Server::Context, params : Params) : Nil
+    private def dispatch_controller(ctrl : Controller, controller_name : String, action : Symbol, ctx : HTTP::Server::Context, params : Params) : Nil
       observed = Saci::Notifications.process_action_observed?
       request = ctx.request
       request_id = request.headers["X-Request-Id"]?
@@ -83,7 +83,7 @@ module Saci
       started : Time::Instant? = nil
       if observed
         payload = Saci::Notifications::Payload{
-          "controller" => controller.name,
+          "controller" => controller_name,
           "action"     => action.to_s,
           "method"     => request.method,
           "path"       => request.path || "/",
@@ -98,7 +98,7 @@ module Saci
       Saci::Current.time_zone = zone.name if zone
 
       begin
-        Saci::UnitOfWork.run_request(controller.name, action) do
+        Saci::UnitOfWork.run_request(controller_name, action) do
           if zone
             Saci::TimeZone.with_zone(zone) { previous_def }
           else

@@ -1,6 +1,7 @@
 require "spec"
 require "file_utils"
 require "../src/saci"
+require "../src/saci/audit"
 require "../src/saci/testing"
 require "./support/spec_tmp"
 

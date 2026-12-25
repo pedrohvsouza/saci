@@ -1,6 +1,7 @@
 require "spec"
 require "file"
 require "../src/saci"
+require "../src/saci/rich_text"
 require "./support/spec_tmp"
 
 class CreateRichTextPosts < Saci::Record::Migration

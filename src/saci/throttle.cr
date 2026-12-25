@@ -394,5 +394,3 @@ module Saci
     end
   end
 end
-
-require "./throttle_db"

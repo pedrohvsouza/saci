@@ -2,6 +2,7 @@ require "spec"
 require "compress/gzip"
 require "xml"
 require "../src/saci"
+require "../src/saci/sitemap"
 
 class SitemapPagesController < Saci::Controller
   def show

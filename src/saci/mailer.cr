@@ -11,7 +11,6 @@ require "./mailer/context"
 require "./mailer/callbacks"
 require "./mailer/parameterized"
 require "./mailer/dkim"
-require "./mailer/providers"
 require "./mailer/view_helpers"
 
 module Saci
@@ -55,6 +54,27 @@ module Saci
         raise ArgumentError.new("Unknown delivery adapter #{name.inspect} (expected :test, :file, :sendmail, :smtp, :sendgrid, :mailgun, :postmark or :ses)")
       end
       @@adapter_mutex.synchronize { @@delivery_adapter = name }
+    end
+
+    @@provider_deliverer : Proc(Symbol, Mail, Nil)? = nil
+
+    # :nodoc:
+    def self.provider_deliverer : Proc(Symbol, Mail, Nil)?
+      @@adapter_mutex.synchronize { @@provider_deliverer }
+    end
+
+    # :nodoc:
+    def self.provider_deliverer=(handler : Proc(Symbol, Mail, Nil)?) : Nil
+      @@adapter_mutex.synchronize { @@provider_deliverer = handler }
+    end
+
+    # Alias for `delivery_adapter`.
+    def self.delivery_method : Symbol
+      delivery_adapter
+    end
+
+    def self.delivery_method=(name : Symbol) : Nil
+      self.delivery_adapter = name
     end
 
     def self.file_path : String
@@ -360,14 +380,12 @@ module Saci
           raise "sendmail failed with status #{status.exit_code}" unless status.success?
         when :smtp
           SMTP.deliver(self)
-        when :sendgrid
-          SendgridDelivery.new(Mailer.sendgrid_settings).deliver(self)
-        when :mailgun
-          MailgunDelivery.new(Mailer.mailgun_settings).deliver(self)
-        when :postmark
-          PostmarkDelivery.new(Mailer.postmark_settings).deliver(self)
-        when :ses
-          SesDelivery.new(Mailer.ses_settings).deliver(self)
+        when :sendgrid, :mailgun, :postmark, :ses
+          if deliverer = Mailer.provider_deliverer
+            deliverer.call(Mailer.delivery_adapter, self)
+          else
+            raise "Saci::Mailer delivery adapter #{Mailer.delivery_adapter.inspect} requires `require \"saci/mailer/providers\"`"
+          end
         end
       end
 

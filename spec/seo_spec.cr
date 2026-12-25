@@ -1,5 +1,6 @@
 require "spec"
 require "../src/saci"
+require "../src/saci/seo"
 
 class SeoPagesController < Saci::Controller
   def tool

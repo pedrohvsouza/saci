@@ -1,5 +1,6 @@
 require "spec"
 require "../src/saci"
+require "../src/saci/system_test"
 require "./support/spec_tmp"
 
 class SystemTestPageController < Saci::Controller

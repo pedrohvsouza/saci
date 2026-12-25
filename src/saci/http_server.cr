@@ -16,6 +16,31 @@ class HTTP::WebSocket::Protocol
   end
 end
 
+# Avoid pulling `String::Formatter` and `Float::Printer::RyuPrintf` (~300 KB
+# of `.text`) into every Saci binary solely through stdlib `HTTP::LogHandler`'s
+# `Float#humanize` call (which is compiled into `HTTP::Handler+` dispatch even
+# when `HTTP::LogHandler` is unused).
+class HTTP::LogHandler
+  private def elapsed_text(elapsed) : String
+    total_ns = elapsed.total_nanoseconds.to_i64
+    if total_ns >= 60_000_000_000_i64
+      hundredths = (total_ns * 100 // 60_000_000_000_i64)
+      "#{hundredths // 100}.#{(hundredths % 100).to_s.rjust(2, '0')}m"
+    elsif total_ns >= 1_000_000_000_i64
+      hundredths = (total_ns * 100 // 1_000_000_000_i64)
+      "#{hundredths // 100}.#{(hundredths % 100).to_s.rjust(2, '0')}s"
+    elsif total_ns >= 1_000_000_i64
+      hundredths = (total_ns * 100 // 1_000_000_i64)
+      "#{hundredths // 100}.#{(hundredths % 100).to_s.rjust(2, '0')}ms"
+    elsif total_ns >= 1_000_i64
+      hundredths = (total_ns * 100 // 1_000_i64)
+      "#{hundredths // 100}.#{(hundredths % 100).to_s.rjust(2, '0')}µs"
+    else
+      "#{total_ns}ns"
+    end
+  end
+end
+
 # The stdlib allocates a fixed 4096-byte read buffer per WebSocket. Saci makes
 # it configurable (`Saci.config.websocket_buffer_size`): with thousands of
 # idle sockets that buffer is a large share of each connection's memory.

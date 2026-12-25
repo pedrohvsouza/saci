@@ -12,6 +12,18 @@ require "./storage"
 require "./mailbox"
 require "./recurring"
 require "./otp"
+require "./graphql"
+require "./office"
+require "./fetch"
+require "./openapi"
+require "./rich_text"
+require "./audit"
+require "./search"
+require "./sitemap"
+require "./seo"
+require "./mailer/providers"
+require "./system_test"
+require "./ci"
 
 # Existing optional modules whose dependencies are part of the core/stdlib
 # and are therefore safe to load everywhere. `saci/geo` only builds SQL and

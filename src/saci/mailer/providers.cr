@@ -538,15 +538,6 @@ module Saci
       @@provider_mutex.synchronize { @@ses_settings = settings }
     end
 
-    # Alias for `delivery_adapter`.
-    def self.delivery_method : Symbol
-      delivery_adapter
-    end
-
-    def self.delivery_method=(name : Symbol) : Nil
-      self.delivery_adapter = name
-    end
-
     def self.build_delivery_method(name : Symbol) : DeliveryMethod?
       case name
       when :smtp     then SmtpDelivery.new(smtp_settings)
@@ -556,6 +547,16 @@ module Saci
       when :ses      then SesDelivery.new(ses_settings)
       else                nil
       end
+    end
+
+    self.provider_deliverer = ->(adapter : Symbol, mail : Mail) do
+      case adapter
+      when :sendgrid then SendgridDelivery.new(Mailer.sendgrid_settings).deliver(mail)
+      when :mailgun  then MailgunDelivery.new(Mailer.mailgun_settings).deliver(mail)
+      when :postmark then PostmarkDelivery.new(Mailer.postmark_settings).deliver(mail)
+      when :ses      then SesDelivery.new(Mailer.ses_settings).deliver(mail)
+      end
+      nil
     end
   end
 end

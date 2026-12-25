@@ -4,6 +4,7 @@ require "file_utils"
 require "http/server"
 require "openssl"
 require "../src/saci"
+require "../src/saci/fetch"
 
 alias FetchHandler = Proc(HTTP::Request, IO, Int32, Nil)
 
