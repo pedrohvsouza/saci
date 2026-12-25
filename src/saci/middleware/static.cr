@@ -458,59 +458,63 @@ module Saci
       end
 
       private def memory_gzip_variant(file : Path, info : File::Info) : MemoryGzip?
-        compression = settings.memory_gzip
-        return nil unless compression && compression.enabled
-        key = file.to_s
-        if cached = @memory_gzip_cache.get(:acquire)[key]?
-          if cached.mtime == info.modification_time && cached.size == info.size
-            return cached
+        {% if flag?(:without_zlib) %}
+          nil
+        {% else %}
+          compression = settings.memory_gzip
+          return nil unless compression && compression.enabled
+          key = file.to_s
+          if cached = @memory_gzip_cache.get(:acquire)[key]?
+            if cached.mtime == info.modification_time && cached.size == info.size
+              return cached
+            end
+            discard_stale_memory_gzip(key, info)
           end
-          discard_stale_memory_gzip(key, info)
-        end
-        return nil if info.size < compression.min_size
-        raw_content_type = MimeTypes.from_filename(file)
-        content_type = raw_content_type.downcase
-        return nil if content_type.starts_with?("text/event-stream")
-        return nil unless compression.content_types.any? do |candidate|
-                            candidate == "*" || content_type.starts_with?(candidate)
-                          end
-        compressed = begin
-          capacity = (info.size // 2 + 64).clamp(0_i64, Int32::MAX.to_i64).to_i32
-          String.build(capacity) do |io|
-            Compress::Gzip::Writer.open(io, level: compression.level) do |gzip|
-              File.open(key, "rb") do |source|
-                source.read_buffering = false
-                IO.copy(source, gzip)
+          return nil if info.size < compression.min_size
+          raw_content_type = MimeTypes.from_filename(file)
+          content_type = raw_content_type.downcase
+          return nil if content_type.starts_with?("text/event-stream")
+          return nil unless compression.content_types.any? do |candidate|
+                              candidate == "*" || content_type.starts_with?(candidate)
+                            end
+          compressed = begin
+            capacity = (info.size // 2 + 64).clamp(0_i64, Int32::MAX.to_i64).to_i32
+            String.build(capacity) do |io|
+              Compress::Gzip::Writer.open(io, level: compression.level) do |gzip|
+                File.open(key, "rb") do |source|
+                  source.read_buffering = false
+                  IO.copy(source, gzip)
+                end
               end
             end
+          rescue File::Error
+            return nil
           end
-        rescue File::Error
-          return nil
-        end
-        entry = MemoryGzip.new(info.modification_time, info.size, compressed,
-          compressed.bytesize.to_i64, format_etag(info, "-gzip"),
-          HTTP.format_time(info.modification_time), raw_content_type)
-        @memory_gzip_mutex.synchronize do
-          current = @memory_gzip_cache.get(:relaxed)
-          if existing = current[key]?
-            if existing.mtime == info.modification_time && existing.size == info.size
-              return existing
+          entry = MemoryGzip.new(info.modification_time, info.size, compressed,
+            compressed.bytesize.to_i64, format_etag(info, "-gzip"),
+            HTTP.format_time(info.modification_time), raw_content_type)
+          @memory_gzip_mutex.synchronize do
+            current = @memory_gzip_cache.get(:relaxed)
+            if existing = current[key]?
+              if existing.mtime == info.modification_time && existing.size == info.size
+                return existing
+              end
             end
+            updated = current
+            if updated.has_key?(key)
+              updated = updated.dup
+              updated.delete(key)
+            end
+            if updated.size >= 128
+              updated = {} of String => MemoryGzip
+            elsif updated.same?(current)
+              updated = current.dup
+            end
+            updated[key] = entry
+            @memory_gzip_cache.set(updated, :release)
           end
-          updated = current
-          if updated.has_key?(key)
-            updated = updated.dup
-            updated.delete(key)
-          end
-          if updated.size >= 128
-            updated = {} of String => MemoryGzip
-          elsif updated.same?(current)
-            updated = current.dup
-          end
-          updated[key] = entry
-          @memory_gzip_cache.set(updated, :release)
-        end
-        entry
+          entry
+        {% end %}
       end
 
       private def discard_stale_memory_gzip(key : String, info : File::Info) : Nil

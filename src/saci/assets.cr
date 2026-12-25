@@ -1,4 +1,6 @@
-require "compress/gzip"
+{% unless flag?(:without_zlib) %}
+  require "compress/gzip"
+{% end %}
 require "./crypto_primitives"
 require "file_utils"
 require "json"
@@ -259,18 +261,20 @@ module Saci
     end
 
     private def self.precompress(path : String) : Nil
-      ext = File.extname(path).downcase
-      return unless COMPRESSIBLE_EXTENSIONS.includes?(ext)
-      info = File.info?(path)
-      return unless info && info.file? && info.size >= PRECOMPRESS_MIN_SIZE
-      gz_path = "#{path}.gz"
-      Compress::Gzip::Writer.open(gz_path, level: Compress::Gzip::BEST_COMPRESSION) do |gzip|
-        File.open(path, "rb") do |file|
-          IO.copy(file, gzip)
+      {% unless flag?(:without_zlib) %}
+        ext = File.extname(path).downcase
+        return unless COMPRESSIBLE_EXTENSIONS.includes?(ext)
+        info = File.info?(path)
+        return unless info && info.file? && info.size >= PRECOMPRESS_MIN_SIZE
+        gz_path = "#{path}.gz"
+        Compress::Gzip::Writer.open(gz_path, level: Compress::Gzip::BEST_COMPRESSION) do |gzip|
+          File.open(path, "rb") do |file|
+            IO.copy(file, gzip)
+          end
         end
-      end
-      stamp = File.info(path).modification_time
-      File.utime(stamp, stamp, gz_path)
+        stamp = File.info(path).modification_time
+        File.utime(stamp, stamp, gz_path)
+      {% end %}
     end
 
     # `saci assets:clobber`: deletes what `precompile` wrote to *output* —

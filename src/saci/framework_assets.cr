@@ -1,4 +1,6 @@
-require "compress/gzip"
+{% unless flag?(:without_zlib) %}
+  require "compress/gzip"
+{% end %}
 require "./crypto_primitives"
 
 module Saci
@@ -56,11 +58,15 @@ module Saci
 
       # Gzip-compressed body, built lazily.
       def gz_body : String
-        @gz_body ||= String.build(@body.bytesize // 2 + 64) do |io|
-          Compress::Gzip::Writer.open(io) do |gzip|
-            gzip.write(@body.to_slice)
+        {% if flag?(:without_zlib) %}
+          raise "gzip compression is unavailable when compiled with -Dwithout_zlib"
+        {% else %}
+          @gz_body ||= String.build(@body.bytesize // 2 + 64) do |io|
+            Compress::Gzip::Writer.open(io) do |gzip|
+              gzip.write(@body.to_slice)
+            end
           end
-        end
+        {% end %}
       end
     end
 

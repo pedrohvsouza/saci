@@ -39,39 +39,73 @@ module Saci
         private struct OriginMatcher
           getter wildcard : Bool
           getter exact : String
-          getter regex : Regex?
+          getter parts : Array(String)?
 
           def initialize(pattern : String)
             pattern = pattern.strip
             if pattern.empty?
               @wildcard = false
               @exact = ""
-              @regex = nil
+              @parts = nil
             elsif pattern == "*"
               @wildcard = true
               @exact = ""
-              @regex = nil
+              @parts = nil
             else
               down = pattern.downcase
               @wildcard = false
               @exact = down
-              if down.includes?('*')
-                parts = down.split('*')
-                @regex = Regex.new("\\A" + parts.map { |part| Regex.escape(part) }.join("[^/]+") + "\\z")
-              else
-                @regex = nil
-              end
+              @parts = down.includes?('*') ? down.split('*') : nil
             end
           end
 
           def matches?(origin_down : String) : Bool
             return true if @wildcard
             return true if @exact == origin_down
-            if regex = @regex
-              regex.matches?(origin_down)
+            if parts = @parts
+              OriginMatcher.match_glob?(origin_down, parts)
             else
               false
             end
+          end
+
+          # Matches `parts` separated by `*` where each `*` matches `[^/]+`.
+          def self.match_glob?(str : String, parts : Array(String)) : Bool
+            first = parts[0]
+            return false unless str.starts_with?(first)
+            return match_rest?(str, first.bytesize, parts, 1)
+          end
+
+          private def self.match_rest?(str : String, pos : Int32, parts : Array(String), idx : Int32) : Bool
+            part = parts[idx]
+            is_last = idx == parts.size - 1
+            if is_last
+              end_pos = str.bytesize - part.bytesize
+              return false if end_pos <= pos
+              return false unless str.ends_with?(part)
+              return !slice_has_slash?(str, pos, end_pos)
+            end
+            # Wildcard requires at least 1 non-'/' byte before matching `part`.
+            search = pos + 1
+            limit = str.bytesize
+            while search <= limit - part.bytesize
+              found = part.empty? ? search : str.byte_index(part, search)
+              return false unless found
+              return false if slice_has_slash?(str, pos, found)
+              return true if match_rest?(str, found + part.bytesize, parts, idx + 1)
+              search = found + 1
+            end
+            false
+          end
+
+          private def self.slice_has_slash?(str : String, from : Int32, to : Int32) : Bool
+            bytes = str.to_slice
+            i = from
+            while i < to
+              return true if bytes[i] == 47_u8 # '/'
+              i += 1
+            end
+            false
           end
         end
 

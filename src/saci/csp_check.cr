@@ -20,42 +20,6 @@ module Saci
     @@csp_warned_mutex = Mutex.new
     CSP_WARNED_LIMIT = 1000
 
-    @@style_element_re : Regex? = nil
-    @@script_element_re : Regex? = nil
-    @@link_element_re : Regex? = nil
-    @@img_element_re : Regex? = nil
-    @@style_attribute_re : Regex? = nil
-    @@handler_attribute_re : Regex? = nil
-    @@script_close_re : Regex? = nil
-
-    private def self.style_element_re : Regex
-      @@style_element_re ||= Regex.new("<style\\b([^>]*)>", Regex::Options::IGNORE_CASE)
-    end
-
-    private def self.script_element_re : Regex
-      @@script_element_re ||= Regex.new("<script\\b([^>]*)>", Regex::Options::IGNORE_CASE)
-    end
-
-    private def self.link_element_re : Regex
-      @@link_element_re ||= Regex.new("<link\\b([^>]*)>", Regex::Options::IGNORE_CASE)
-    end
-
-    private def self.img_element_re : Regex
-      @@img_element_re ||= Regex.new("<img\\b([^>]*)>", Regex::Options::IGNORE_CASE)
-    end
-
-    private def self.style_attribute_re : Regex
-      @@style_attribute_re ||= Regex.new("<[a-z][a-z0-9-]*\\b[^>]*?\\sstyle\\s*=", Regex::Options::IGNORE_CASE)
-    end
-
-    private def self.handler_attribute_re : Regex
-      @@handler_attribute_re ||= Regex.new("<[a-z][a-z0-9-]*\\b[^>]*?\\son[a-z]+\\s*=", Regex::Options::IGNORE_CASE)
-    end
-
-    private def self.script_close_re : Regex
-      @@script_close_re ||= Regex.new("</script\\s*>", Regex::Options::IGNORE_CASE)
-    end
-
     # nil = automatic (development only).
     def self.csp_warnings? : Bool
       value = @@csp_warnings
@@ -103,14 +67,13 @@ module Saci
       html = strip_script_bodies(html)
 
       if sources = csp_directive(directives, "style-src-elem", "style-src", "default-src")
-        html.scan(style_element_re) do |match|
-          next if csp_inline_allowed?(sources, csp_attribute(match[1], "nonce"))
+        csp_scan_tag(html, "style") do |attrs|
+          next if csp_inline_allowed?(sources, csp_attribute(attrs, "nonce"))
           problems << "has an inline <style> without a nonce, blocked by #{csp_describe(directives, "style-src-elem", "style-src", "default-src")}. " \
                       "Move it to a stylesheet, or add 'nonce' to style-src and nonce=\"<%= csp_nonce %>\" to the tag."
           break
         end
-        html.scan(link_element_re) do |match|
-          attrs = match[1]
+        csp_scan_tag(html, "link") do |attrs|
           next unless (csp_attribute(attrs, "rel") || "").downcase.split.includes?("stylesheet")
           next unless href = csp_attribute(attrs, "href")
           next unless url = csp_external_url(href, host)
@@ -129,7 +92,7 @@ module Saci
       end
 
       if sources = csp_directive(directives, "style-src-attr", "style-src", "default-src")
-        if html.matches?(style_attribute_re) && !csp_inline_allowed?(sources, nil)
+        if csp_has_style_attribute?(html) && !csp_inline_allowed?(sources, nil)
           problems << "has style=\"...\" attributes, which #{csp_describe(directives, "style-src-attr", "style-src", "default-src")} blocks (nonces do not cover attributes). " \
                       "Move the rules into a stylesheet (CSS classes or custom properties set there)."
         end
@@ -137,8 +100,7 @@ module Saci
 
       if sources = csp_directive(directives, "script-src-elem", "script-src", "default-src")
         reported_inline = false
-        html.scan(script_element_re) do |match|
-          attrs = match[1]
+        csp_scan_tag(html, "script") do |attrs|
           if src = csp_attribute(attrs, "src")
             next unless url = csp_external_url(src, host)
             next if csp_url_allowed?(sources, url)
@@ -158,15 +120,15 @@ module Saci
       end
 
       if sources = csp_directive(directives, "script-src-attr", "script-src", "default-src")
-        if html.matches?(handler_attribute_re) && !csp_inline_allowed?(sources, nil)
+        if csp_has_handler_attribute?(html) && !csp_inline_allowed?(sources, nil)
           problems << "has inline event handlers (onclick=...), which #{csp_describe(directives, "script-src-attr", "script-src", "default-src")} blocks. " \
                       "Attach the handlers from a script file instead."
         end
       end
 
       if sources = csp_directive(directives, "img-src", "default-src")
-        html.scan(img_element_re) do |match|
-          next unless src = csp_attribute(match[1], "src")
+        csp_scan_tag(html, "img") do |attrs|
+          next unless src = csp_attribute(attrs, "src")
           next unless url = csp_external_url(src, host)
           next if csp_url_allowed?(sources, url)
           problems << "loads the image #{src} from #{csp_origin(url)}, blocked by #{csp_describe(directives, "img-src", "default-src")}. " \
@@ -180,23 +142,27 @@ module Saci
     # *html* with the content of every `<script>` element removed (tags
     # kept), so the scans above only see real markup.
     def self.strip_script_bodies(html : String) : String
-      re = script_element_re
-      return html unless html.matches?(re)
-      close_re = script_close_re
-      String.build do |io|
+      bytes = html.to_slice
+      size = bytes.size
+      first_open = csp_find_open_tag(bytes, size, 0, "script")
+      return html unless first_open
+      String.build(size) do |io|
         pos = 0
-        while (m = re.match(html, pos))
-          open_end = m.end(0)
-          io << html[pos...open_end]
-          close = close_re.match(html, open_end)
-          unless close
-            pos = html.size
+        open_range = first_open
+        while open_range
+          _tag_start, open_end = open_range
+          io.write(bytes[pos, open_end - pos])
+          close_range = csp_find_script_close(bytes, size, open_end)
+          unless close_range
+            pos = size
             break
           end
-          io << close[0]
-          pos = close.end(0)
+          close_start, close_end = close_range
+          io.write(bytes[close_start, close_end - close_start])
+          pos = close_end
+          open_range = csp_find_open_tag(bytes, size, pos, "script")
         end
-        io << html[pos..] if pos < html.size
+        io.write(bytes[pos, size - pos]) if pos < size
       end
     end
 
@@ -297,10 +263,196 @@ module Saci
       "#{url.scheme}://#{url.host}#{url.port ? ":#{url.port}" : ""}"
     end
 
-    private def self.csp_attribute(attrs : String, name : String) : String?
-      if match = attrs.match(/(?:\A|\s)#{name}\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i)
-        match[1]? || match[2]? || match[3]?
+    private def self.csp_ascii_ws?(b : UInt8) : Bool
+      b == 32_u8 || b == 9_u8 || b == 10_u8 || b == 13_u8 || b == 12_u8 || b == 11_u8
+    end
+
+    private def self.csp_ascii_word?(b : UInt8) : Bool
+      (65_u8 <= b <= 90_u8) || (97_u8 <= b <= 122_u8) || (48_u8 <= b <= 57_u8) || b == 95_u8
+    end
+
+    private def self.csp_ascii_letter?(b : UInt8) : Bool
+      (65_u8 <= b <= 90_u8) || (97_u8 <= b <= 122_u8)
+    end
+
+    private def self.csp_ascii_lower(b : UInt8) : UInt8
+      (65_u8 <= b <= 90_u8) ? (b + 32_u8) : b
+    end
+
+    private def self.csp_match_ci?(bytes : Bytes, size : Int32, pos : Int32, lower_lit : String) : Bool
+      lit = lower_lit.to_slice
+      return false if pos + lit.size > size
+      i = 0
+      while i < lit.size
+        return false unless csp_ascii_lower(bytes[pos + i]) == lit[i]
+        i += 1
       end
+      true
+    end
+
+    private def self.csp_find_open_tag(bytes : Bytes, size : Int32, start : Int32, tag_lower : String) : {Int32, Int32}?
+      i = start
+      tlen = tag_lower.bytesize
+      while i < size
+        if bytes[i] == 60_u8 && csp_match_ci?(bytes, size, i + 1, tag_lower) # '<'
+          after = i + 1 + tlen
+          if after < size && !csp_ascii_word?(bytes[after])
+            gt = after
+            while gt < size && bytes[gt] != 62_u8 # '>'
+              gt += 1
+            end
+            return {i, gt + 1} if gt < size
+            return nil
+          end
+        end
+        i += 1
+      end
+      nil
+    end
+
+    private def self.csp_find_script_close(bytes : Bytes, size : Int32, start : Int32) : {Int32, Int32}?
+      i = start
+      while i + 8 < size
+        if bytes[i] == 60_u8 && bytes[i + 1] == 47_u8 && csp_match_ci?(bytes, size, i + 2, "script")
+          j = i + 8
+          while j < size && csp_ascii_ws?(bytes[j])
+            j += 1
+          end
+          return {i, j + 1} if j < size && bytes[j] == 62_u8
+        end
+        i += 1
+      end
+      nil
+    end
+
+    private def self.csp_scan_tag(html : String, tag_lower : String, & : String ->) : Nil
+      bytes = html.to_slice
+      size = bytes.size
+      tlen = tag_lower.bytesize
+      pos = 0
+      while range = csp_find_open_tag(bytes, size, pos, tag_lower)
+        tag_start, tag_end = range
+        attrs_start = tag_start + 1 + tlen
+        attrs_len = (tag_end - 1) - attrs_start
+        yield String.new(bytes[attrs_start, attrs_len])
+        pos = tag_end
+      end
+    end
+
+    private def self.csp_scan_element_attrs(html : String, & : Bytes, Int32, Int32 -> Bool) : Bool
+      bytes = html.to_slice
+      size = bytes.size
+      i = 0
+      while i < size
+        if bytes[i] == 60_u8 && i + 1 < size && csp_ascii_letter?(bytes[i + 1])
+          j = i + 2
+          while j < size && (csp_ascii_letter?(bytes[j]) || (48_u8 <= bytes[j] <= 57_u8) || bytes[j] == 45_u8)
+            j += 1
+          end
+          if j < size && !csp_ascii_word?(bytes[j])
+            gt = j
+            while gt < size && bytes[gt] != 62_u8
+              gt += 1
+            end
+            if gt < size
+              return true if yield bytes, j, gt
+              i = gt + 1
+              next
+            end
+          end
+        end
+        i += 1
+      end
+      false
+    end
+
+    private def self.csp_has_style_attribute?(html : String) : Bool
+      csp_scan_element_attrs(html) do |bytes, from, to|
+        i = from
+        matched = false
+        while i < to
+          if csp_ascii_ws?(bytes[i]) && csp_match_ci?(bytes, to, i + 1, "style")
+            j = i + 6
+            while j < to && csp_ascii_ws?(bytes[j])
+              j += 1
+            end
+            if j < to && bytes[j] == 61_u8 # '='
+              matched = true
+              break
+            end
+          end
+          i += 1
+        end
+        matched
+      end
+    end
+
+    private def self.csp_has_handler_attribute?(html : String) : Bool
+      csp_scan_element_attrs(html) do |bytes, from, to|
+        i = from
+        matched = false
+        while i < to
+          if csp_ascii_ws?(bytes[i]) && csp_match_ci?(bytes, to, i + 1, "on")
+            j = i + 3
+            letters = 0
+            while j < to && csp_ascii_letter?(bytes[j])
+              letters += 1
+              j += 1
+            end
+            if letters > 0
+              while j < to && csp_ascii_ws?(bytes[j])
+                j += 1
+              end
+              if j < to && bytes[j] == 61_u8 # '='
+                matched = true
+                break
+              end
+            end
+          end
+          i += 1
+        end
+        matched
+      end
+    end
+
+    private def self.csp_attribute(attrs : String, name : String) : String?
+      bytes = attrs.to_slice
+      size = bytes.size
+      nlen = name.bytesize
+      i = 0
+      while i < size
+        if (i == 0 || csp_ascii_ws?(bytes[i - 1])) && csp_match_ci?(bytes, size, i, name)
+          j = i + nlen
+          while j < size && csp_ascii_ws?(bytes[j])
+            j += 1
+          end
+          if j < size && bytes[j] == 61_u8 # '='
+            j += 1
+            while j < size && csp_ascii_ws?(bytes[j])
+              j += 1
+            end
+            return nil if j >= size
+            q = bytes[j]
+            if q == 34_u8 || q == 39_u8 # '"' or '\''
+              start = j + 1
+              k = start
+              while k < size && bytes[k] != q
+                k += 1
+              end
+              return String.new(bytes[start, k - start]) if k < size
+            else
+              start = j
+              k = start
+              while k < size && !csp_ascii_ws?(bytes[k]) && bytes[k] != 62_u8
+                k += 1
+              end
+              return String.new(bytes[start, k - start]) if k > start
+            end
+          end
+        end
+        i += 1
+      end
+      nil
     end
   end
 end

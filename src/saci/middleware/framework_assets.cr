@@ -56,14 +56,18 @@ module Saci
       end
 
       private def gzip_variant?(request : HTTP::Request, asset : Saci::FrameworkAssets::Asset) : Bool
-        config = @config
-        return false unless config
-        settings = config.compression
-        return false unless settings.enabled
-        return false if asset.body.bytesize < settings.min_size
-        content_type = Saci::FrameworkAssets::CONTENT_TYPE.downcase
-        return false unless settings.content_types.any? { |candidate| candidate == "*" || content_type.starts_with?(candidate) }
-        Compression.accepts_gzip?(request)
+        {% if flag?(:without_zlib) %}
+          return false
+        {% else %}
+          config = @config
+          return false unless config
+          settings = config.compression
+          return false unless settings.enabled
+          return false if asset.body.bytesize < settings.min_size
+          content_type = Saci::FrameworkAssets::CONTENT_TYPE.downcase
+          return false unless settings.content_types.any? { |candidate| candidate == "*" || content_type.starts_with?(candidate) }
+          Compression.accepts_gzip?(request)
+        {% end %}
       end
 
       private def not_modified?(request : HTTP::Request, etag : String) : Bool

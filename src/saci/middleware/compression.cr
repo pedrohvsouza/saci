@@ -1,4 +1,6 @@
-require "compress/gzip"
+{% unless flag?(:without_zlib) %}
+  require "compress/gzip"
+{% end %}
 
 module Saci
   module Middleware
@@ -34,7 +36,7 @@ module Saci
       class Settings
         property enabled : Bool = false
         property min_size : Int32 = 1024
-        property level : Int32 = Compress::Gzip::DEFAULT_COMPRESSION
+        property level : Int32 = {% if flag?(:without_zlib) %} 6 {% else %} Compress::Gzip::DEFAULT_COMPRESSION {% end %}
         property content_types : Array(String) = [
           "text/",
           "application/json",
@@ -70,42 +72,46 @@ module Saci
       end
 
       def call(context : HTTP::Server::Context) : Nil
-        return call_next(context) unless enabled?
-        return call_next(context) if context.request.method == "HEAD"
-        return call_next(context) unless Compression.accepts_gzip?(context.request)
+        {% if flag?(:without_zlib) %}
+          return call_next(context)
+        {% else %}
+          return call_next(context) unless enabled?
+          return call_next(context) if context.request.method == "HEAD"
+          return call_next(context) unless Compression.accepts_gzip?(context.request)
 
-        response = context.response
-        return call_next(context) if response.headers.has_key?("Content-Encoding") || response.headers.has_key?("Content-Range")
-        original_output = response.output
-        output = DeferredOutput.new(self, response, original_output)
-        response.output = output
+          response = context.response
+          return call_next(context) if response.headers.has_key?("Content-Encoding") || response.headers.has_key?("Content-Range")
+          original_output = response.output
+          output = DeferredOutput.new(self, response, original_output)
+          response.output = output
 
-        begin
-          call_next(context)
-        ensure
-          response.output = original_output
-        end
-
-        body = output.buffered
-        return unless body
-        if body.size >= settings.min_size && eligible?(response)
-          compressed = IO::Memory.new
-          Compress::Gzip::Writer.open(compressed, level: settings.level) do |gzip|
-            gzip.write(body)
+          begin
+            call_next(context)
+          ensure
+            response.output = original_output
           end
-          payload = compressed.to_slice
-          headers = response.headers
-          headers["Content-Encoding"] = "gzip"
-          headers["Content-Length"] = payload.size.to_s
-          headers.delete("Accept-Ranges")
-          if (etag = headers["ETag"]?) && etag.starts_with?('"')
-            headers["ETag"] = "W/#{etag}"
+
+          body = output.buffered
+          return unless body
+          if body.size >= settings.min_size && eligible?(response)
+            compressed = IO::Memory.new
+            Compress::Gzip::Writer.open(compressed, level: settings.level) do |gzip|
+              gzip.write(body)
+            end
+            payload = compressed.to_slice
+            headers = response.headers
+            headers["Content-Encoding"] = "gzip"
+            headers["Content-Length"] = payload.size.to_s
+            headers.delete("Accept-Ranges")
+            if (etag = headers["ETag"]?) && etag.starts_with?('"')
+              headers["ETag"] = "W/#{etag}"
+            end
+            add_vary(response, "Accept-Encoding")
+            original_output.write(payload)
+          else
+            original_output.write(body)
           end
-          add_vary(response, "Accept-Encoding")
-          original_output.write(payload)
-        else
-          original_output.write(body)
-        end
+        {% end %}
       end
 
       # Header-only part of the decision (status, encoding, range, type and
