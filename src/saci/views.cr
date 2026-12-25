@@ -1,4 +1,4 @@
-require "ecr"
+require "./ecr_macro"
 require "./output_buffer"
 require "./assets"
 require "./asset_tags"
@@ -511,20 +511,11 @@ module Saci
   end
 
   class Controller
-    # Compiled templates keyed by "path|io": `ecr/process` forks a child process
-    # and render macros expand per call site, so this caches across expansions.
-    # :nodoc:
-    ECR_CACHE = {} of Nil => Nil
-
-    # `ECR.embed` running `ecr_process` once per template/build; `ecr_process`
-    # also suppresses whitespace between `<% case %>` and the first `<% when %>`.
+    # Expands an `.ecr` template into `io_name` using Saci's pure-Crystal
+    # macro ECR compiler (no subprocess compilation).
     # :nodoc:
     macro __saci_embed(path, io_name)
-      {% key = path + "|" + io_name %}
-      {% unless ::Saci::Controller::ECR_CACHE[key] %}
-        {% ::Saci::Controller::ECR_CACHE[key] = run("./ecr_process", path, io_name) %}
-      {% end %}
-      {{ ::Saci::Controller::ECR_CACHE[key] }}
+      ::ECR.embed({{path}}, {{io_name}})
     end
 
     # Declares view-facing instance variables with typed defaults so Crystal

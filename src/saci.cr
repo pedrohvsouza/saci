@@ -1,3 +1,4 @@
+require "./saci/ecr_macro"
 require "http/server"
 require "http/server/handlers/websocket_handler"
 require "html"

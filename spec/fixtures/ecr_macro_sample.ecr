@@ -1,0 +1,15 @@
+<h1><%= title %></h1>
+<p><% items.each_with_index do |item, i| %><%= i > 0 ? "," : "" %><%= item %><% end %></p>
+<%%= literal %>
+<%# secret-comment %>
+<% case kind %>
+  <% when :one %>
+matched-one
+  <% when :two %>
+matched-two
+<% end %>
+a > b %> text
+TRIMMED:
+  <%- if true -%>
+OK
+  <%- end %>
