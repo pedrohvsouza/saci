@@ -944,37 +944,15 @@ module Saci
       @performed = true
     end
 
-    # JSON::Builder flushes at the end of a document; keep the response
-    # buffered so after-actions and session cookies are still written with
-    # the headers when the response closes.
-    private class ResponseJsonWriter < IO
-      def initialize(@response : HTTP::Server::Response)
-      end
-
-      def read(slice : Bytes) : Int32
-        raise IO::Error.new("response body is write-only")
-      end
-
-      def write(slice : Bytes) : Nil
-        @response.write(slice)
-      end
-
-      def flush : Nil
-      end
-    end
-
-    # Streams `render json:` straight into the response instead of building a
-    # complete JSON String first. Wrapped outputs (compression, exception
-    # pages) expect a single write and buffer better with the serialized body.
+    # Serializes into a reused buffer instead of a String. `JSON::Builder`
+    # flushes at the end of a document, which a buffer ignores: the response
+    # stays open for after-actions and session cookies.
     private def respond_json(json, content_type : String, status : Int32) : Nil
       response.status_code = status
       response.content_type = content_type
-      if response.output.is_a?(HTTP::Server::Response::Output)
-        JSON.build(ResponseJsonWriter.new(response)) do |builder|
-          json.to_json(builder)
-        end
-      else
-        response.print(json.to_json)
+      ScratchBuffer.open do |buffer|
+        JSON.build(buffer) { |builder| json.to_json(builder) }
+        response.write(buffer.to_slice)
       end
       @performed = true
     end

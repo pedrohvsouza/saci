@@ -117,6 +117,12 @@ module Saci
 
       # Compares DDL as SQLite stores it with freshly generated DDL
       # (whitespace and `IF NOT EXISTS` are not significant).
+      {% if flag?(:saci_without_sqlite) %}
+        private alias DriverError = DB::Error
+      {% else %}
+        private alias DriverError = SQLite3::Exception
+      {% end %}
+
       private def self.same_sql?(stored : String, generated : String) : Bool
         norm = ->(sql : String) { sql.sub(/\bIF\s+NOT\s+EXISTS\s+/i, "").gsub(/\s+/, " ").strip.rstrip(';') }
         norm.call(stored) == norm.call(generated)
@@ -136,7 +142,7 @@ module Saci
           missing = conn.scalar("SELECT count(*) FROM #{q.call(table)} WHERE #{q.call(pk)} NOT IN (SELECT rowid FROM #{fts})").as(Int64)
           missing == 0
         end
-      rescue DB::Error | SQLite3::Exception
+      rescue DB::Error | DriverError
         false
       end
 

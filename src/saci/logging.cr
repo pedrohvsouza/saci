@@ -1,5 +1,6 @@
 require "log"
 require "./crypto_primitives"
+require "./env_cache"
 
 module Saci
   # Central logger (`::Log` wrapper) plus request logging support.
@@ -384,8 +385,10 @@ module Saci
 
   # From `APP_ENV`, defaulting to development. Read live (spec-friendly).
   def self.env : String
-    ENV.fetch("APP_ENV", "development")
+    @@app_env.get || "development"
   end
+
+  @@app_env = EnvValue.new("APP_ENV")
 
   def self.development? : Bool
     env == "development"

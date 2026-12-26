@@ -575,15 +575,13 @@ module Saci
         @__content = __saci_buffered do |__saci_view_io|
           __saci_embed({{views_root + "/" + template + ".ecr"}}, "__saci_view_io")
         end
-        __saci_layout_html = __saci_buffered do |__saci_layout_io|
+        __saci_render_page({{status}}) do |__saci_layout_io|
           __saci_embed({{views_root + "/layouts/" + layout.id.stringify + ".ecr"}}, "__saci_layout_io")
         end
-        render html: __saci_layout_html, status: {{status}}
       {% else %}
-        __saci_view_html = __saci_buffered do |__saci_view_io|
+        __saci_render_page({{status}}) do |__saci_view_io|
           __saci_embed({{views_root + "/" + template + ".ecr"}}, "__saci_view_io")
         end
-        render html: __saci_view_html, status: {{status}}
       {% end %}
     end
 

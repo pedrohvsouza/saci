@@ -32,16 +32,21 @@
 # Without either nothing changes (Boehm's own setting, e.g.
 # `GC_FREE_SPACE_DIVISOR`, stays in effect).
 module Saci::GCTuner
-  lib LibGCTune
-    fun set_free_space_divisor = GC_set_free_space_divisor(value : LibGC::Word)
-    fun get_free_space_divisor = GC_get_free_space_divisor : LibGC::Word
-    fun set_min_bytes_allocd = GC_set_min_bytes_allocd(value : LibC::SizeT)
-    fun get_min_bytes_allocd = GC_get_min_bytes_allocd : LibC::SizeT
-  end
+  {% unless flag?(:gc_none) %}
+    lib LibGCTune
+      fun set_free_space_divisor = GC_set_free_space_divisor(value : LibGC::Word)
+      fun get_free_space_divisor = GC_get_free_space_divisor : LibGC::Word
+      fun set_min_bytes_allocd = GC_set_min_bytes_allocd(value : LibC::SizeT)
+      fun get_min_bytes_allocd = GC_get_min_bytes_allocd : LibC::SizeT
+    end
+  {% end %}
 
   MIN_DIVISOR =  1_u64
   MAX_DIVISOR = 64_u64
   MARGIN      =   1.25
+
+  # Boehm's own free space divisor.
+  DEFAULT_DIVISOR = 3_u64
 
   @@started = Atomic(Bool).new(false)
   @@limit = 0_u64
@@ -216,6 +221,29 @@ module Saci::GCTuner
     @@started.set(false)
   end
 
+  # What the resident set exceeded `limit` by, carried between samples.
+  # Fragmentation, and pages the collector keeps mapped, are not in the live
+  # estimate: without this the process settles above its budget.
+  def self.overshoot(previous : UInt64, rss : UInt64, limit : UInt64) : UInt64
+    if rss > limit
+      Math.min(previous + (rss - limit) // 2, limit)
+    else
+      relief = (limit - rss) // 8
+      previous > relief ? previous - relief : 0_u64
+    end
+  end
+
+  # What the process holds outside the collected heap, remembered at its highest
+  # and let go slowly. The kernel drops code pages when the machine is short of
+  # memory; they come back, so the heap must not grow into that space.
+  def self.outside_heap(previous : UInt64, rss : UInt64, heap_size : UInt64) : UInt64
+    outside = rss > heap_size ? rss - heap_size : 0_u64
+    Math.max(outside, previous - previous // 256)
+  end
+
+  @@overshoot = 0_u64
+  @@outside_heap = 0_u64
+
   # Samples the heap once and applies the divisor for it.
   def self.adjust : Nil
     {% unless flag?(:gc_none) %}
@@ -223,11 +251,25 @@ module Saci::GCTuner
       live = live_estimate(s.heap_size, s.free_bytes, s.bytes_since_gc)
       budget = @@limit
       if @@rss_mode && (resident = rss)
-        budget = heap_budget(@@limit, resident, s.heap_size)
+        @@overshoot = overshoot(@@overshoot, resident, @@limit)
+        @@outside_heap = outside_heap(@@outside_heap, resident, s.heap_size)
+        budget = heap_budget(@@limit, @@outside_heap + s.heap_size, s.heap_size)
+        # Below what the default pacing needs, collecting more often costs CPU
+        # and frees nothing: the memory over the limit is not garbage.
+        floor = live + live // DEFAULT_DIVISOR
+        budget = Math.max(budget > @@overshoot ? budget - @@overshoot : 0_u64, floor)
       end
       wanted = divisor_for(live, budget)
+      if @@rss_mode && wanted < DEFAULT_DIVISOR
+        # The collector also grows the heap by `heap / divisor` whenever a large
+        # object finds no contiguous room: at 1 it doubles, past the limit. The
+        # allowance alone spaces the collections out.
+        wanted = DEFAULT_DIVISOR
+        allowance = Math.max(Math.min(((budget - live) / MARGIN).to_u64, budget // 2), 1_u64)
+      else
+        allowance = wanted == MIN_DIVISOR ? allowance_for(live, budget) : 1_u64
+      end
       LibGCTune.set_free_space_divisor(wanted) if wanted != divisor
-      allowance = wanted == MIN_DIVISOR ? allowance_for(live, budget) : 1_u64
       LibGCTune.set_min_bytes_allocd(allowance) if allowance != min_bytes_allocd
     {% end %}
   end

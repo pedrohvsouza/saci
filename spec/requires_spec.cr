@@ -231,6 +231,46 @@ describe "opt-in feature requires" do
     end
   end
 
+  it "authenticates to PostgreSQL without OpenSSL or SQLite linked" do
+    root = File.expand_path("..", __DIR__)
+    dir = File.join(SPEC_TMP, "requires-compat-openssl-#{Random.rand(1_000_000)}")
+    begin
+      Dir.mkdir_p(File.join(dir, "lib"))
+      File.symlink(root, File.join(dir, "lib", "saci"))
+      File.symlink(File.join(root, "lib", "db"), File.join(dir, "lib", "db"))
+      File.write(File.join(dir, "compat.cr"), <<-CR)
+        require "saci"
+        require "saci/record"
+        require "openssl"
+        require "openssl/hmac"
+
+        key = OpenSSL::PKCS5.pbkdf2_hmac("passwordPASSWORDpassword", "saltSALTsaltSALTsaltSALTsaltSALTsalt", 4096, algorithm: OpenSSL::Algorithm::SHA256, key_size: 40)
+        puts key.hexstring
+        puts OpenSSL::HMAC.digest(:sha256, "key", "The quick brown fox jumps over the lazy dog").hexstring
+        puts OpenSSL::Digest.new("SHA256").update("abc".to_slice).final.hexstring
+        begin
+          OpenSSL::SSL::Context::Client.new
+        rescue ex : OpenSSL::Error
+          puts ex.message.to_s.includes?("sslmode=disable")
+        end
+        CR
+      output = IO::Memory.new
+      path = "lib/saci/compat/without_openssl:lib:" + `crystal env CRYSTAL_PATH`.strip.split(':').reject("lib").join(':')
+      status = Process.run("crystal", [
+        "run", "-Dwithout_openssl", "-Dsaci_without_sqlite", "compat.cr",
+      ], chdir: dir, env: {"CRYSTAL_PATH" => path}, output: output, error: output)
+      raise "crystal run failed:\n#{output}" unless status.success?
+      output.to_s.lines.last(4).should eq([
+        "348c89dbcbd32b2f32d814b8116e84cf2b17347ebc1800181c4e2a1fb8dd53e1c635518c7dac47e9",
+        "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8",
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        "true",
+      ])
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+
   it "names the feature require when a feature is used without it" do
     cases = {
       "job" => {

@@ -69,6 +69,7 @@ Saci's core cryptography (signed/encrypted cookies, sessions, CSRF tokens, asset
 - `-Dwithout_openssl`: omits `libssl` and `libcrypto` (~2 MB RSS) when the app makes no outbound HTTPS requests.
 - `-Dwithout_zlib`: omits `libz` and in-process gzip compression when the reverse proxy handles response compression (precompressed `.gz` files on disk are still served as raw bytes).
 - `-Dsaci_without_bigdecimal`: omits `BigDecimal` / `libgmp` (~200 KB RSS and smaller `Saci::Record::Value` union) when the app has no `Decimal` columns.
+- `-Dsaci_without_sqlite`: omits the SQLite driver and `libsqlite3` when every database is PostgreSQL or MySQL.
 - `-Dsaci_no_dev_page`: omits the local HTML exception page and backtrace/source-excerpt helpers from production binaries.
 
 ```sh
@@ -77,6 +78,17 @@ crystal build src/my_app.cr --release --no-debug \
   -o bin/my_app
 GC_MARKERS=1 ./bin/my_app
 ```
+
+The `pg` shard requires `openssl` for its login, which would link `libssl` and `libcrypto` again. Put Saci's stand-in ahead of the standard library to leave them out:
+
+```sh
+CRYSTAL_PATH="lib/saci/compat/without_openssl:$(crystal env CRYSTAL_PATH)" \
+  crystal build src/my_app.cr --release --no-debug -Dwithout_openssl -o bin/my_app
+```
+
+It authenticates with SCRAM-SHA-256 and does not support TLS to the database: connecting to a server that offers TLS raises unless the URL says `sslmode=disable`. Use it only when the database is reached over a private network.
+
+On crystal-alpha, whose HTTP client has its own TLS, `HTTP::Client` and `Saci::Fetch` keep making HTTPS requests in a `-Dwithout_openssl` build.
 
 Combining these flags with `GC_MARKERS=1` (and optionally `SACI_MEMORY_LIMIT` or `GC_FREE_SPACE_DIVISOR=6`) keeps typical apps around **8–9 MB RSS** even after thousands of requests.
 
@@ -92,6 +104,8 @@ Both `Application#listen` and `Application#listen_gracefully` call `Saci::GCTune
 |---|---|---|---|
 | `SACI_MEMORY_LIMIT` | Total RSS | `SACI_MEMORY_LIMIT=512M` | Budgets the whole process resident set. Reads `/proc/self/statm` on Linux and subtracts non-heap memory (fiber stacks, socket buffers, libraries) from the heap budget. Prefer this when non-heap memory grows (for example many WebSocket connections). |
 | `SACI_GC_HEAP_LIMIT` | GC heap only | `SACI_GC_HEAP_LIMIT=384M` | Budgets the Boehm GC heap directly. |
+
+`SACI_MEMORY_LIMIT` holds what the process takes over the limit (fragmentation, pages the collector keeps) against the heap budget, and never collects more often than Boehm's default pacing needs for the live data. A limit below what the process needs therefore settles at that floor. Set it by measuring: a limit too close to the floor costs CPU on pages that allocate a lot.
 
 Size values accept raw bytes or `K`, `M`, `G` (and `KB`, `MB`, `GB`) suffixes, including decimals such as `1.5G`. When neither variable is set, `Saci::GCTuner` does not start and Boehm's defaults (including `GC_FREE_SPACE_DIVISOR`) remain unchanged.
 

@@ -1,3 +1,5 @@
+require "./scratch_buffer"
+
 module Saci
   module Views
     # The IO every ECR template, layout and partial writes into.
@@ -5,12 +7,15 @@ module Saci
     # ECR block helpers write their body straight to the buffer, so `capture`
     # redirects writes into a separate sink to return the captured text.
     class OutputBuffer < IO
-      DEFAULT_CAPACITY = 1024
-
       @sinks : Array(String::Builder)? = nil
+
+      DEFAULT_CAPACITY = 1024
 
       def initialize(initial_capacity : Int32 = DEFAULT_CAPACITY)
         @root = IO::Memory.new(initial_capacity)
+      end
+
+      def initialize(@root : IO::Memory)
       end
 
       def read(slice : Bytes) : Int32
@@ -51,15 +56,37 @@ module Saci
     @__saci_output_buffers : Array(Views::OutputBuffer)? = nil
 
     def __saci_buffered(& : Views::OutputBuffer ->) : String
-      buffer = Views::OutputBuffer.new
-      stack = (@__saci_output_buffers ||= [] of Views::OutputBuffer)
-      stack.push(buffer)
-      begin
+      __saci_with_output_buffer { |buffer, memory| yield buffer; memory.to_s }
+    end
+
+    # Renders a whole page as the response body, without a String of it.
+    def __saci_render_page(status : Int32 | Symbol, & : Views::OutputBuffer ->) : Nil
+      __saci_with_output_buffer do |buffer, memory|
         yield buffer
-      ensure
-        stack.pop
+        __saci_respond_page(memory.to_slice, normalize_status(status))
       end
-      buffer.contents
+    end
+
+    @[NoInline]
+    private def __saci_respond_page(page : Bytes, status : Int32) : Nil
+      SecureHeaders.warn_csp_violations(request, response, String.new(page)) if SecureHeaders.csp_warnings?
+      response.status_code = status
+      response.content_type = "text/html; charset=utf-8"
+      response.write(page)
+      @performed = true
+    end
+
+    private def __saci_with_output_buffer(& : Views::OutputBuffer, IO::Memory -> T) : T forall T
+      ScratchBuffer.open do |memory|
+        buffer = Views::OutputBuffer.new(memory)
+        stack = (@__saci_output_buffers ||= [] of Views::OutputBuffer)
+        stack.push(buffer)
+        begin
+          yield buffer, memory
+        ensure
+          stack.pop
+        end
+      end
     end
 
     # The markup a block produced: what it wrote to the current buffer

@@ -327,10 +327,10 @@ module Saci
     end
 
     class Client
-      {% if flag?(:without_openssl) %}
-        alias NETWORK_ERRORS = IO::Error
-      {% elsif Crystal.has_constant?("Beryl") %}
+      {% if Crystal.has_constant?("Beryl") %}
         alias NETWORK_ERRORS = Crystal::Beryl::TLS::Error
+      {% elsif flag?(:without_openssl) %}
+        alias NETWORK_ERRORS = IO::Error
       {% else %}
         alias NETWORK_ERRORS = OpenSSL::Error
       {% end %}
@@ -1054,7 +1054,11 @@ module Saci
 
       private def build_tls(ca_file : String?) : HTTP::Client::TLSContext
         return nil unless ca_file
-        {% if flag?(:without_openssl) %}
+        {% if flag?(:without_openssl) && Crystal.has_constant?("Beryl") %}
+          context = HTTP::Client::TLSClientContext.new
+          context.ca_certificates = ca_file
+          context
+        {% elsif flag?(:without_openssl) %}
           raise Error.new("TLS is not available in this build")
         {% else %}
           context = OpenSSL::SSL::Context::Client.new

@@ -9,8 +9,10 @@ require "./notifications"
 module Saci
   # `:json` when `SACI_LOG_FORMAT=json`, otherwise `:text`.
   def self.log_format : Symbol
-    ENV["SACI_LOG_FORMAT"]?.try(&.downcase) == "json" ? :json : :text
+    @@log_format.get.try(&.downcase) == "json" ? :json : :text
   end
+
+  @@log_format = EnvValue.new("SACI_LOG_FORMAT")
 
   def self.log_json? : Bool
     log_format == :json
@@ -119,11 +121,127 @@ module Saci
   end
 
   def self.json_log_backend(io : IO = STDOUT) : ::Log::IOBackend
-    ::Log::IOBackend.new(io, formatter: JsonLogFormatter.new)
+    LogBackend.new(io, formatter: JsonLogFormatter.new)
+  end
+
+  # Delivers entries from its own fiber, like the stdlib's async dispatcher,
+  # and flushes the backend once no entry is waiting: a burst of requests
+  # costs one `write` instead of one per line.
+  # :nodoc:
+  class LogDispatcher
+    include ::Log::Dispatcher
+
+    CAPACITY = 256
+
+    def initialize
+      @channel = Channel({::Log::Entry, ::Log::Backend}).new(CAPACITY)
+      @waiting = Atomic(Int32).new(0)
+      @done = Channel(Nil).new
+      spawn(name: "saci-log") { write_logs }
+    end
+
+    def dispatch(entry : ::Log::Entry, backend : ::Log::Backend) : Nil
+      @waiting.add(1)
+      begin
+        @channel.send({entry, backend})
+      rescue ex
+        @waiting.sub(1)
+        raise ex
+      end
+    end
+
+    private def write_logs : Nil
+      while message = @channel.receive?
+        entry, backend = message
+        begin
+          backend.write(entry)
+        ensure
+          if @waiting.sub(1) == 1 && backend.is_a?(LogBackend)
+            # Let the fibers that are ready log their line first.
+            Fiber.yield
+            backend.flush if @waiting.get == 0
+          end
+        end
+      end
+    ensure
+      @done.send(nil)
+    end
+
+    def close : Nil
+      return if @channel.closed?
+      @channel.close
+      @done.receive
+    end
+  end
+
+  # `Log::IOBackend` that gathers the lines its dispatcher delivers together
+  # and writes them at once (`STDOUT` itself flushes on every newline).
+  class LogBackend < ::Log::IOBackend
+    MAX_PENDING = 32 * 1024
+
+    def initialize(io : IO = STDOUT, *, formatter : ::Log::Formatter)
+      super(io, formatter: formatter, dispatcher: LogDispatcher.new)
+      @pending = IO::Memory.new(1024)
+    end
+
+    def write(entry : ::Log::Entry) : Nil
+      @formatter.format(entry, @pending)
+      @pending << '\n'
+      flush if @pending.bytesize >= MAX_PENDING || !dispatcher.is_a?(LogDispatcher)
+    end
+
+    def flush : Nil
+      return if @pending.empty?
+      begin
+        io.write(@pending.to_slice)
+        io.flush
+      ensure
+        @pending = IO::Memory.new(1024) if @pending.bytesize > MAX_PENDING * 2
+        @pending.clear
+      end
+    end
+
+    def close : Nil
+      super
+      flush
+    end
   end
 
   # Timestamp format of text log lines: `2026/11/14 03:15:02.494236`.
-  LOG_TIME_FORMAT = "%Y/%m/%d %H:%M:%S.%6N"
+  LOG_TIME_FORMAT        = "%Y/%m/%d %H:%M:%S.%6N"
+  LOG_TIME_SECOND_FORMAT = "%Y/%m/%d %H:%M:%S."
+
+  # Formats `LOG_TIME_FORMAT` keeping the text up to the second, which is the
+  # same for every line logged within it.
+  # :nodoc:
+  class LogTimestamp
+    private class Second
+      getter unix : Int64
+      getter text : String
+
+      def initialize(@unix : Int64, @text : String)
+      end
+    end
+
+    @second : Second? = nil
+
+    def format(time : Time, io : IO) : Nil
+      unix = time.to_unix
+      second = @second
+      unless second && second.unix == unix
+        second = Second.new(unix, time.to_local.to_s(LOG_TIME_SECOND_FORMAT))
+        @second = second
+      end
+      io << second.text
+      digits = uninitialized StaticArray(UInt8, 6)
+      micros = time.nanosecond // 1000
+      5.downto(0) do |i|
+        digits[i] = 48_u8 + (micros % 10).to_u8
+        micros //= 10
+      end
+      io.write_string(digits.to_slice)
+    end
+  end
 
   # Derives model/operation labels (for example
   # `UserAccess Load` or `Sector Create`) from SQL statements for text query
@@ -144,6 +262,23 @@ module Saci
 
       def punct?(char : String) : Bool
         @kind == :punct && @value == char
+      end
+    end
+
+    CACHE_SIZE    =  256
+    CACHED_LENGTH = 4096
+
+    @@cache = {} of String => String?
+    @@cache_mutex = Mutex.new
+
+    # `.for`, remembered: an app runs the same few statements over and over.
+    def self.cached(sql : String) : String?
+      return self.for(sql) if sql.bytesize > CACHED_LENGTH
+      @@cache_mutex.synchronize do
+        @@cache.fetch(sql) do
+          @@cache.clear if @@cache.size >= CACHE_SIZE
+          @@cache[sql] = self.for(sql)
+        end
       end
     end
 
@@ -511,10 +646,13 @@ module Saci
     CYAN   = "\e[36m"
 
     def initialize(@color : Bool = false)
+      @timestamp = LogTimestamp.new
     end
 
     def format(entry : ::Log::Entry, io : IO) : Nil
-      paint(io, entry.timestamp.to_local.to_s(LOG_TIME_FORMAT), DIM)
+      io << DIM if @color
+      @timestamp.format(entry.timestamp, io)
+      io << RESET if @color
       io << ' '
       paint(io, entry.severity.label.ljust(5), severity_color(entry.severity))
       io << ' '
@@ -535,7 +673,7 @@ module Saci
 
     private def format_query(entry : ::Log::Entry, io : IO) : Nil
       base = entry.data[:name]?.try(&.to_s)
-      base = SqlQueryLabel.for(entry.message) if base.nil? || base.empty?
+      base = SqlQueryLabel.cached(entry.message) if base.nil? || base.empty?
       base ||= "SQL"
       label = String.build do |str|
         str << base
@@ -617,7 +755,7 @@ module Saci
   end
 
   def self.text_log_backend(io : IO = STDOUT, color : Bool = log_color?(io)) : ::Log::IOBackend
-    ::Log::IOBackend.new(io, formatter: TextLogFormatter.new(color))
+    LogBackend.new(io, formatter: TextLogFormatter.new(color))
   end
 
   # Installs the default backend for every source: text (colored on a
@@ -724,6 +862,7 @@ module Saci
   # default) or `SACI_LOG_QUERY_BINDS=1`/`0`.
   # -1 = auto (ENV / development?), 0 = false, 1 = true.
   @@log_query_binds = Atomic(Int8).new(-1_i8)
+  @@log_query_binds_env = EnvValue.new("SACI_LOG_QUERY_BINDS")
 
   def self.log_queries : Bool
     @@log_queries_mutex.synchronize { @@log_queries }
@@ -744,7 +883,7 @@ module Saci
   def self.log_query_binds? : Bool
     override = @@log_query_binds.get
     return override == 1_i8 if override >= 0_i8
-    case ENV["SACI_LOG_QUERY_BINDS"]?.try(&.downcase)
+    case @@log_query_binds_env.get.try(&.downcase)
     when "1", "true", "on", "yes"  then true
     when "0", "false", "off", "no" then false
     else

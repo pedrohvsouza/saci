@@ -1,3 +1,4 @@
+require "./header_keys"
 require "./permissions_policy"
 require "./csp_nonce"
 require "./csp_check"
@@ -31,7 +32,7 @@ module Saci
     HSTS_HEADER = "Strict-Transport-Security"
 
     @@headers : Hash(String, String) = DEFAULTS.dup
-    @@snapshot : Hash(String, String) = DEFAULTS.dup
+    @@snapshot : Array(Tuple(HTTP::Headers::Key, String, Bool))? = nil
     @@mutex = Mutex.new
 
     # nil = automatic (follows `Saci.force_ssl`); true/false force it.
@@ -50,7 +51,7 @@ module Saci
         begin
           yield @@headers
         ensure
-          @@snapshot = @@headers.dup
+          @@snapshot = nil
         end
       end
     end
@@ -62,7 +63,7 @@ module Saci
     def self.headers=(value : Hash(String, String)) : Nil
       @@mutex.synchronize do
         @@headers = value.dup
-        @@snapshot = @@headers.dup
+        @@snapshot = nil
       end
     end
 
@@ -80,7 +81,7 @@ module Saci
     def self.reset! : Nil
       @@mutex.synchronize do
         @@headers = DEFAULTS.dup
-        @@snapshot = @@headers.dup
+        @@snapshot = nil
         @@hsts = nil
         @@hsts_max_age = 31_536_000
         @@hsts_include_subdomains = true
@@ -98,18 +99,32 @@ module Saci
       # `HTTP::Server` reuses one Response per keep-alive connection; clear the
       # previous request's nonce.
       response.saci_csp_nonce = nil
-      snapshot = @@mutex.synchronize { @@snapshot }
-      snapshot.each do |name, value|
-        next if response.headers.has_key?(name)
-        response.headers[name] = if name == CSP_HEADER
-                                   interpolate_csp_nonce(value, response)
-                                 else
-                                   value
-                                 end
+      headers = response.headers
+      snapshot.each do |key, value, nonce|
+        if nonce
+          next if headers.has_key?(key.name)
+          value = interpolate_csp_nonce(value, response)
+        end
+        headers.__saci_set_default(key, value)
       end
       apply_permissions_policy(response)
       apply_hsts(response)
       apply_vite_dev_csp!(response)
+    end
+
+    # The configured headers, validated once, and whether each needs a nonce.
+    private def self.snapshot : Array(Tuple(HTTP::Headers::Key, String, Bool))
+      if current = @@snapshot
+        return current
+      end
+      @@mutex.synchronize do
+        checked = HTTP::Headers.new
+        @@snapshot = @@headers.map do |name, value|
+          checked[name] = value
+          nonce = name == CSP_HEADER && (value.includes?(CSP_NONCE_PLACEHOLDER) || value.includes?(CSP_NONCE_PLACEHOLDER_ALT))
+          {HTTP::Headers::Key.new(name), value, nonce}
+        end
+      end
     end
 
     # Allows the Vite dev server's origin in the response's CSP (and its

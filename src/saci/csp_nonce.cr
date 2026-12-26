@@ -66,9 +66,26 @@ module Saci
     def self.interpolate_csp_nonce(policy : String, response : HTTP::Server::Response) : String
       return policy unless policy.includes?(CSP_NONCE_PLACEHOLDER) || policy.includes?(CSP_NONCE_PLACEHOLDER_ALT)
       nonce = nonce_for(response)
-      policy
-        .gsub(CSP_NONCE_PLACEHOLDER, "'nonce-#{nonce}'")
-        .gsub(CSP_NONCE_PLACEHOLDER_ALT, nonce)
+      String.build(policy.bytesize + 64) do |io|
+        rest = policy.to_slice
+        until rest.empty?
+          if starts_with?(rest, CSP_NONCE_PLACEHOLDER)
+            io << "'nonce-" << nonce << '\''
+            rest += CSP_NONCE_PLACEHOLDER.bytesize
+          elsif starts_with?(rest, CSP_NONCE_PLACEHOLDER_ALT)
+            io << nonce
+            rest += CSP_NONCE_PLACEHOLDER_ALT.bytesize
+          else
+            following = rest.index(offset: 1) { |byte| byte === '\'' || byte === '{' } || rest.size
+            io.write_string(rest[0, following])
+            rest += following
+          end
+        end
+      end
+    end
+
+    private def self.starts_with?(bytes : Bytes, prefix : String) : Bool
+      bytes.size >= prefix.bytesize && bytes[0, prefix.bytesize] == prefix.to_slice
     end
 
     # Sets a CSP header, interpolating a nonce if the policy asks for one.

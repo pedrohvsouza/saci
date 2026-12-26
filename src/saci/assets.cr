@@ -2,6 +2,7 @@
   require "compress/gzip"
 {% end %}
 require "./crypto_primitives"
+require "./html_escape"
 require "file_utils"
 require "json"
 require "set"
@@ -47,6 +48,12 @@ module Saci
     @@manifest_path : Atomic(String?) = Atomic(String?).new(nil)
     @@state = Atomic(ManifestState).new(ManifestState.new)
     @@mutex = Mutex.new
+    @@candidates : Tuple(String, Array(String))? = nil
+    @@trusted_until = Atomic(Int64).new(0_i64)
+
+    # In production the manifest only changes with a deploy: how long a check of
+    # the file holds, instead of one for each asset on a page.
+    PRODUCTION_CHECK_INTERVAL = 1.second
 
     # Project root used for manifest discovery. Defaults to the compile-time
     # working directory (the project root, matching `render_template`).
@@ -84,6 +91,7 @@ module Saci
     end
 
     private def self.reset_manifest_locked : Nil
+      @@trusted_until.set(0_i64, :release)
       current = @@state.get(:relaxed)
       @@state.set(ManifestState.new(nil, nil, current.absent, current.revision), :release)
     end
@@ -92,18 +100,36 @@ module Saci
       if configured = @@manifest_path.get(:acquire)
         return configured
       end
+      manifest_candidates.find { |candidate| File.file?(candidate) }
+    end
+
+    private def self.manifest_candidates : Array(String)
       root = @@root.get(:acquire)
-      MANIFEST_NAMES.each do |name|
-        candidate = File.join(root, "public", "assets", name)
-        return candidate if File.file?(candidate)
+      if (cached = @@candidates) && cached[0] == root
+        return cached[1]
       end
-      fallback = File.join(root, "manifest.json")
-      File.file?(fallback) ? fallback : nil
+      paths = MANIFEST_NAMES.map { |name| File.join(root, "public", "assets", name) }
+      paths << File.join(root, "manifest.json")
+      @@candidates = {root, paths}
+      paths
     end
 
     # Loaded manifest (logical path => fingerprinted path). Empty when no
     # manifest is configured/found. Automatically refreshes on mtime change.
     def self.manifest : Hash(String, String)
+      return check_manifest unless Saci.production?
+      now = Time.instant.duration_since(CLOCK_START).total_milliseconds.to_i64
+      if now < @@trusted_until.get(:acquire) && (cached = @@state.get(:acquire).manifest)
+        return cached
+      end
+      manifest = check_manifest
+      @@trusted_until.set(now + PRODUCTION_CHECK_INTERVAL.total_milliseconds.to_i64, :release)
+      manifest
+    end
+
+    CLOCK_START = Time.instant
+
+    private def self.check_manifest : Hash(String, String)
       path = manifest_path
       unless path && File.file?(path)
         state = @@state.get(:acquire)

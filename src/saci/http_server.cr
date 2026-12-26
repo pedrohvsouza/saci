@@ -2,6 +2,7 @@ require "base64"
 require "http/server"
 require "http/web_socket/protocol"
 require "./crypto_primitives"
+require "./http_memory"
 
 # Avoid pulling `OpenSSL::Digest` (`EVP_Digest*`) into binaries solely for the
 # RFC 6455 WebSocket `Sec-WebSocket-Accept` handshake.
@@ -89,6 +90,7 @@ module Saci
       if io.is_a?(TCPSocket)
         begin
           io.tcp_nodelay = true
+          io.__saci_gather_writes = true
         rescue Socket::Error
           # The client already hung up; the stdlib handles the closed socket.
         end

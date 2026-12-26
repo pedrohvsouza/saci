@@ -1,8 +1,10 @@
 require "db"
 require "./record/pool_fix"
 require "./record/database_uri"
-require "sqlite3"
-require "./record/sqlite_fix"
+{% unless flag?(:saci_without_sqlite) %}
+  require "sqlite3"
+  require "./record/sqlite_fix"
+{% end %}
 require "json"
 {% unless flag?(:saci_without_bigdecimal) %}
   require "big"
@@ -430,10 +432,14 @@ module Saci
           raise NotImplementedError.new("exec_script on PostgreSQL needs the pg driver: add `require \"pg\"` to your app")
         {% end %}
       when :sqlite
-        sq = conn.as?(SQLite3::Connection) || raise ArgumentError.new("exec_script needs a SQLite connection (got #{conn.class})")
-        unless LibSQLite3.exec(sq.to_unsafe, sql, nil, nil, nil) == 0
-          raise SQLite3::Exception.new(sq)
-        end
+        {% if flag?(:saci_without_sqlite) %}
+          raise NotImplementedError.new("exec_script on SQLite needs a build without -Dsaci_without_sqlite")
+        {% else %}
+          sq = conn.as?(SQLite3::Connection) || raise ArgumentError.new("exec_script needs a SQLite connection (got #{conn.class})")
+          unless LibSQLite3.exec(sq.to_unsafe, sql, nil, nil, nil) == 0
+            raise SQLite3::Exception.new(sq)
+          end
+        {% end %}
       when :mysql
         split_sql_statements(sql).each do |statement|
           next if statement.strip.empty?
