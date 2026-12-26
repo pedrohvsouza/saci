@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.15.1 — 2026-12-26
+
+**Performance & memory:**
+- **Less memory per connection and per response.** Response buffers, page and
+  JSON bodies, and response heads are built in small shared pools; a 32 KiB
+  stack buffer no longer sits in every connection's frame.
+- **Fewer system calls.** A response whose body does not fit in the socket
+  buffer leaves in one call with its head, and log lines written under load are
+  grouped.
+- **Cheaper requests.** Header names hash eight bytes at a time; security
+  headers are validated once; `APP_ENV` and log settings are not read from the
+  environment on each request; SQL log labels are remembered; `HTML.escape`
+  returns text with nothing to escape as it is.
+- **Asset manifest checked once a second in production** instead of once for
+  each asset on a page. Development and test still check every time.
+- **`SACI_MEMORY_LIMIT` is respected.** The tuner no longer lets the heap double
+  or grow into space the kernel freed for a moment.
+- **`-Dsaci_without_sqlite`** leaves the SQLite driver out, and
+  `compat/without_openssl` lets apps using the `pg` shard build with
+  `-Dwithout_openssl`.
+
+**Fixes:**
+- `Saci::Fetch` in a `-Dwithout_openssl` build on crystal-alpha treats TLS
+  failures as network errors and accepts `ca_file:`.
+
 ## 0.15.0 — 2026-12-25
 
 A major compile-time and memory-footprint release: cold builds drop by
